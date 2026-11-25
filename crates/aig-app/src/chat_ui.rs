@@ -13,7 +13,8 @@ use crate::state::OpenSession;
 // ---------------------------------------------------------------------------
 
 pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
-    // Fold controls
+    // Fold controls + export
+    let mut export_clicked = false;
     ui.horizontal(|ui| {
         let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
         if ui
@@ -26,6 +27,20 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
         if ui.button("Unfold all").clicked() {
             session.fold_all(false, std::iter::empty());
         }
+        if ui
+            .button("Export ⤓")
+            .on_hover_text("Save this session as a Markdown file")
+            .clicked()
+        {
+            export_clicked = true;
+        }
+        if session.summary.is_live() {
+            ui.label(
+                egui::RichText::new("● live")
+                    .small()
+                    .color(theme.live),
+            );
+        }
         ui.separator();
         ui.weak(format!(
             "{} entries · {}",
@@ -33,6 +48,28 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             session.summary.file_path.display()
         ));
     });
+    if export_clicked {
+        let md = aig_core::export_markdown(&session.summary.title, &session.entries);
+        let file_name = format!("{}.md", session.summary.session_id);
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Export session as Markdown")
+            .set_file_name(file_name)
+            .save_file()
+        {
+            if let Err(e) = std::fs::write(&path, md) {
+                session.export_error = Some(format!("{path:?}: {e}"));
+            }
+        }
+    }
+    if let Some(err) = session.export_error.take() {
+        egui::Frame::new()
+            .fill(theme.tool_error)
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("export failed: {err}")).color(theme.warning));
+            });
+    }
     ui.add_space(4.0);
     ui.separator();
 

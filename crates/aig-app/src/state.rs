@@ -17,6 +17,8 @@ pub struct OpenSession {
     pub auto_scroll: bool,
     /// Transcript size at last load; used to detect growth (attach mode).
     pub loaded_size: u64,
+    /// Last export error, shown once above the transcript.
+    pub export_error: Option<String>,
 }
 
 impl OpenSession {
@@ -140,6 +142,7 @@ impl AigState {
             folded: Default::default(),
             auto_scroll: false,
             loaded_size,
+            export_error: None,
         });
         self.active_session = Some(self.open_sessions.len() - 1);
     }

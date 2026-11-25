@@ -7,11 +7,13 @@
 
 pub mod config;
 pub mod ecosystem;
+pub mod export;
 pub mod paths;
 pub mod sessions;
 
 pub use config::{ConfigSnapshot, ModelInfo, ModelSource};
 pub use ecosystem::{CommandInfo, Ecosystem, HookInfo, McpServer, SkillInfo, SubagentInfo};
+pub use export::export_markdown;
 pub use paths::ClaudePaths;
 pub use sessions::{
     ContentBlock, MessageEntry, MessageKind, ProjectInfo, SessionIndex, SessionSummary,
