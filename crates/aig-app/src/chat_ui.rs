@@ -319,37 +319,65 @@ fn block_ui(
         }
         ContentBlock::ToolUse { name, input, .. } => {
             let summary = tool_summary(name, input);
-            collapsible(
-                ui,
-                theme,
-                id,
-                format!("Tool: {name}  {summary}"),
-                folded,
-                |ui| {
-                    // Show key input fields nicely; fall back to raw JSON.
-                    if let Some(obj) = input.as_object() {
-                        for (k, v) in obj {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new(k).monospace().color(theme.accent),
-                                );
-                                let vs = match v {
-                                    serde_json::Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                ui.label(
-                                    egui::RichText::new(truncate_chars(&vs, 200))
-                                        .monospace()
-                                        .color(theme.text_dim),
-                                );
-                            });
-                        }
-                    } else {
-                        raw_json(ui, theme, input);
-                    }
-                },
-                theme.tool_card,
-            );
+            match edit_payload(name, input) {
+                Some(EditPayload::Diff { old, new, lang }) => {
+                    let (add, rem) = aig_render::diff::diff_counts(&old, &new);
+                    collapsible(
+                        ui,
+                        theme,
+                        id,
+                        format!("Tool: {name}  {summary}  (+{add} −{rem})"),
+                        folded,
+                        |ui| aig_render::diff::diff_view(ui, theme, &old, &new),
+                        theme.tool_card,
+                    );
+                    let _ = lang;
+                }
+                Some(EditPayload::Content { content, lang }) => {
+                    collapsible(
+                        ui,
+                        theme,
+                        id,
+                        format!("Tool: {name}  {summary}"),
+                        folded,
+                        |ui| aig_render::code::code_block(ui, theme, &content, &lang, true),
+                        theme.tool_card,
+                    );
+                }
+                None => {
+                    collapsible(
+                        ui,
+                        theme,
+                        id,
+                        format!("Tool: {name}  {summary}"),
+                        folded,
+                        |ui| {
+                            // Show key input fields nicely; fall back to raw JSON.
+                            if let Some(obj) = input.as_object() {
+                                for (k, v) in obj {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(k).monospace().color(theme.accent),
+                                        );
+                                        let vs = match v {
+                                            serde_json::Value::String(s) => s.clone(),
+                                            other => other.to_string(),
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(truncate_chars(&vs, 200))
+                                                .monospace()
+                                                .color(theme.text_dim),
+                                        );
+                                    });
+                                }
+                            } else {
+                                raw_json(ui, theme, input);
+                            }
+                        },
+                        theme.tool_card,
+                    );
+                }
+            }
         }
         ContentBlock::ToolResult {
             content,
@@ -463,6 +491,51 @@ fn tool_summary(name: &str, input: &serde_json::Value) -> String {
     }
     let _ = name;
     String::new()
+}
+
+/// What a mutating tool call carries, for rich rendering.
+enum EditPayload {
+    /// old -> new text, plus a syntax language guess.
+    Diff { old: String, new: String, lang: String },
+    /// Whole new file content (Write).
+    Content { content: String, lang: String },
+}
+
+fn edit_payload(name: &str, input: &serde_json::Value) -> Option<EditPayload> {
+    let file_lang = || {
+        input
+            .get("file_path")
+            .and_then(|v| v.as_str())
+            .and_then(|p| p.rsplit('.').next())
+            .unwrap_or("")
+            .to_string()
+    };
+    let str_field = |k: &str| {
+        input
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(String::from)
+    };
+    match name {
+        "Edit" | "NotebookEdit" => {
+            let old = str_field("old_string")
+                .or_else(|| str_field("old_source"))
+                .unwrap_or_default();
+            let new = str_field("new_string")
+                .or_else(|| str_field("new_source"))
+                .unwrap_or_default();
+            (!old.is_empty() || !new.is_empty()).then(|| EditPayload::Diff {
+                old,
+                new,
+                lang: file_lang(),
+            })
+        }
+        "Write" => str_field("content").map(|content| EditPayload::Content {
+            content,
+            lang: file_lang(),
+        }),
+        _ => None,
+    }
 }
 
 fn truncate_chars(s: &str, n: usize) -> String {

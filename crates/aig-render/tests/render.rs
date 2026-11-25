@@ -72,3 +72,31 @@ fn all_builtin_themes_apply() {
         pref.theme().apply(&ctx);
     }
 }
+
+#[test]
+fn diff_view_renders_both_themes() {
+    for dark in [true, false] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = if dark {
+            ThemePreference::Dark.theme()
+        } else {
+            ThemePreference::Light.theme()
+        };
+        theme.apply(&ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                aig_render::diff::diff_view(
+                    ui,
+                    &theme,
+                    "fn main() {\n    old();\n}",
+                    "fn main() {\n    new();\n    extra();\n}",
+                );
+                // Adversarial: empty sides, no trailing newline, huge input.
+                aig_render::diff::diff_view(ui, &theme, "", "all new");
+                aig_render::diff::diff_view(ui, &theme, "gone", "");
+                aig_render::diff::diff_view(ui, &theme, &"x\n".repeat(5000), &"y\n".repeat(5000));
+            });
+        });
+    }
+}

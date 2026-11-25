@@ -2,6 +2,7 @@
 //! blocks with syntax highlighting.
 
 pub mod code;
+pub mod diff;
 pub mod markdown;
 pub mod theme;
 
