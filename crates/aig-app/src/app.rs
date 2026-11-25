@@ -4,7 +4,7 @@ use egui::{Key, RichText};
 
 use aig_render::{Theme, ThemePreference, BUILTIN_THEMES};
 
-use crate::{chat_ui, prefs, sidebar, state::AigState, watcher};
+use crate::{chat_ui, palette, prefs, sidebar, state::AigState, watcher};
 
 pub struct AigApp {
     state: AigState,
@@ -13,6 +13,8 @@ pub struct AigApp {
     new_chat_dir: String,
     show_new_chat: bool,
     watcher: Option<watcher::SessionWatcher>,
+    palette_query: String,
+    palette_open: bool,
 }
 
 impl AigApp {
@@ -51,6 +53,8 @@ impl AigApp {
             new_chat_dir: String::new(),
             show_new_chat: false,
             watcher,
+            palette_query: String::new(),
+            palette_open: false,
         }
     }
 
@@ -88,12 +92,11 @@ impl eframe::App for AigApp {
             self.state.refresh();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
-            // TODO Phase 4: command palette. Theme toggle for now.
-            self.state.theme_pref = if self.state.theme_pref == ThemePreference::Dark {
-                ThemePreference::Light
-            } else {
-                ThemePreference::Dark
-            };
+            self.palette_query.clear();
+            self.palette_open = true;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && self.palette_open {
+            self.palette_open = false;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
             self.state.show_prefs = !self.state.show_prefs;
@@ -115,6 +118,7 @@ impl eframe::App for AigApp {
         if self.show_new_chat {
             self.new_chat_dialog(ctx);
         }
+        self.palette_window(ctx);
 
         // Live chats need repaints while running.
         if self.state.chats.iter().any(|c| c.busy) {
@@ -246,6 +250,114 @@ impl AigApp {
             }
         }
         self.welcome(ui);
+    }
+
+    fn palette_window(&mut self, ctx: &egui::Context) {
+        if !self.palette_open {
+            return;
+        }
+        let mut open = self.palette_open;
+        let mut activated: Option<palette::PaletteAction> = None;
+        egui::Window::new("Command palette")
+            .open(&mut open)
+            .default_size([520.0, 360.0])
+            .default_pos([
+                ctx.content_rect().width() / 2.0 - 260.0,
+                ctx.content_rect().height() / 5.0,
+            ])
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text("Search sessions, projects, actions…")
+                        .desired_width(ui.available_width()),
+                );
+                ui.separator();
+                let matches = palette::filter_items(
+                    palette::build_items(&self.state),
+                    &self.palette_query,
+                    25,
+                );
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (i, m) in matches.iter().enumerate() {
+                        let row = egui::Grid::new(egui::Id::new("palette_row").with(i))
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(&m.item.label).color(self.theme.text));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(&m.item.hint)
+                                                .small()
+                                                .color(self.theme.text_faint),
+                                        );
+                                    },
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if row.clicked() {
+                            activated = Some(m.item.action.clone());
+                        }
+                    }
+                    if matches.is_empty() {
+                        ui.label(RichText::new("No matches").color(self.theme.text_faint));
+                    }
+                });
+                // Enter activates the top match.
+                if ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any()) {
+                    if let Some(m) = matches.first() {
+                        activated = Some(m.item.action.clone());
+                    }
+                }
+            });
+        self.palette_open = open && activated.is_none();
+        if let Some(action) = activated {
+            self.run_palette_action(action);
+        }
+    }
+
+    fn run_palette_action(&mut self, action: crate::palette::PaletteAction) {
+        use crate::palette::PaletteAction as A;
+        match action {
+            A::NewChat => {
+                self.new_chat_dir = self
+                    .state
+                    .active_project_path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.show_new_chat = true;
+            }
+            A::NewChatIn(dir) => {
+                self.new_chat_dir = dir.display().to_string();
+                self.show_new_chat = true;
+            }
+            A::Preferences => self.state.show_prefs = true,
+            A::ToggleTheme => {
+                self.state.theme_pref = if self.state.theme_pref == ThemePreference::Dark {
+                    ThemePreference::Light
+                } else {
+                    ThemePreference::Dark
+                };
+            }
+            A::Refresh => self.state.refresh(),
+            A::OpenSession(id) => {
+                let summary = self
+                    .state
+                    .index
+                    .projects
+                    .iter()
+                    .flat_map(|p| p.sessions.iter())
+                    .find(|s| s.session_id == id)
+                    .cloned();
+                if let Some(s) = summary {
+                    self.state.open_session(s);
+                }
+            }
+        }
     }
 
     fn new_chat_dialog(&mut self, ctx: &egui::Context) {
