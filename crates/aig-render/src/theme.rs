@@ -1,0 +1,316 @@
+//! Theme system: color tokens, builtin presets, light/dark switching.
+
+use egui::{Color32, Vec2};
+
+/// Full color/spacing token set for the app. All UI colors come from here —
+/// no hardcoded colors in widgets.
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub name: &'static str,
+    pub dark: bool,
+
+    // panels
+    pub bg: Color32,
+    pub panel: Color32,
+    pub sidebar: Color32,
+    pub border: Color32,
+
+    // text
+    pub text: Color32,
+    pub text_dim: Color32,
+    pub text_faint: Color32,
+
+    // accents
+    pub accent: Color32,
+    pub accent_dim: Color32,
+
+    // chat roles
+    pub user_bubble: Color32,
+    pub assistant_bubble: Color32,
+    pub tool_card: Color32,
+    pub tool_error: Color32,
+    pub thinking: Color32,
+
+    // code
+    pub code_bg: Color32,
+    pub code_text: Color32,
+
+    // status
+    pub success: Color32,
+    pub warning: Color32,
+    pub live: Color32,
+
+    pub spacing: Vec2,
+    pub radius: f32,
+}
+
+impl Theme {
+    /// Apply as the egui visuals (fonts stay managed by the app).
+    pub fn apply(&self, ctx: &egui::Context) {
+        let mut v = egui::Visuals::dark();
+        v.panel_fill = self.bg;
+        v.window_fill = self.panel;
+        v.extreme_bg_color = self.code_bg;
+        v.faint_bg_color = self.sidebar;
+        v.widgets.noninteractive.bg_fill = self.panel;
+        v.widgets.inactive.bg_fill = self.panel;
+        v.widgets.hovered.bg_fill = self.accent_dim;
+        v.widgets.active.bg_fill = self.accent;
+        v.widgets.inactive.fg_stroke.color = self.text;
+        v.widgets.noninteractive.fg_stroke.color = self.text_dim;
+        v.widgets.hovered.fg_stroke.color = self.text;
+        v.widgets.active.fg_stroke.color = self.text;
+        v.selection.bg_fill = self.accent_dim;
+        v.selection.stroke.color = self.text;
+        v.override_text_color = Some(self.text);
+        ctx.set_visuals(v);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    SolarizedDark,
+    SolarizedLight,
+    GruvboxDark,
+    TokyoNight,
+    Nord,
+    HighContrast,
+}
+
+pub const BUILTIN_THEMES: &[ThemePreference] = &[
+    ThemePreference::Dark,
+    ThemePreference::Light,
+    ThemePreference::SolarizedDark,
+    ThemePreference::SolarizedLight,
+    ThemePreference::GruvboxDark,
+    ThemePreference::TokyoNight,
+    ThemePreference::Nord,
+    ThemePreference::HighContrast,
+];
+
+impl ThemePreference {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ThemePreference::Dark => "Midnight (dark)",
+            ThemePreference::Light => "Daylight (light)",
+            ThemePreference::SolarizedDark => "Solarized Dark",
+            ThemePreference::SolarizedLight => "Solarized Light",
+            ThemePreference::GruvboxDark => "Gruvbox Dark",
+            ThemePreference::TokyoNight => "Tokyo Night",
+            ThemePreference::Nord => "Nord",
+            ThemePreference::HighContrast => "High Contrast",
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        match self {
+            ThemePreference::Dark => Theme {
+                name: "Midnight",
+                dark: true,
+                bg: c(0x181818),
+                panel: c(0x202020),
+                sidebar: c(0x1d1d1d),
+                border: c(0x333333),
+                text: c(0xe8e8e8),
+                text_dim: c(0x9a9a9a),
+                text_faint: c(0x666666),
+                accent: c(0xd97706),
+                accent_dim: c(0x3a2c14),
+                user_bubble: c(0x2a2118),
+                assistant_bubble: c(0x202020),
+                tool_card: c(0x232323),
+                tool_error: c(0x3a1a1a),
+                thinking: c(0x1c2230),
+                code_bg: c(0x141414),
+                code_text: c(0xdcdcdc),
+                success: c(0x4ade80),
+                warning: c(0xfbbf24),
+                live: c(0x22d3ee),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 6.0,
+            },
+            ThemePreference::Light => Theme {
+                name: "Daylight",
+                dark: false,
+                bg: c(0xffffff),
+                panel: c(0xf5f5f4),
+                sidebar: c(0xf0f0ee),
+                border: c(0xd4d4d4),
+                text: c(0x1c1c1c),
+                text_dim: c(0x555555),
+                text_faint: c(0x999999),
+                accent: c(0xb45309),
+                accent_dim: c(0xf3e3cf),
+                user_bubble: c(0xfdf0dd),
+                assistant_bubble: c(0xffffff),
+                tool_card: c(0xf3f3f1),
+                tool_error: c(0xfde3e3),
+                thinking: c(0xe9eef8),
+                code_bg: c(0xf4f4f2),
+                code_text: c(0x24292e),
+                success: c(0x15803d),
+                warning: c(0xb45309),
+                live: c(0x0e7490),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 6.0,
+            },
+            ThemePreference::SolarizedDark => Theme {
+                name: "Solarized Dark",
+                dark: true,
+                bg: c(0x002b36),
+                panel: c(0x073642),
+                sidebar: c(0x03303d),
+                border: c(0x0a4553),
+                text: c(0x93a1a1),
+                text_dim: c(0x657b83),
+                text_faint: c(0x586e75),
+                accent: c(0x268bd2),
+                accent_dim: c(0x0a4a63),
+                user_bubble: c(0x07404a),
+                assistant_bubble: c(0x002b36),
+                tool_card: c(0x063845),
+                tool_error: c(0x4a2522),
+                thinking: c(0x0b3a4a),
+                code_bg: c(0x00252e),
+                code_text: c(0x839496),
+                success: c(0x859900),
+                warning: c(0xb58900),
+                live: c(0x2aa198),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 4.0,
+            },
+            ThemePreference::SolarizedLight => Theme {
+                name: "Solarized Light",
+                dark: false,
+                bg: c(0xfdf6e3),
+                panel: c(0xeee8d5),
+                sidebar: c(0xf2ecda),
+                border: c(0xdcd6c1),
+                text: c(0x586e75),
+                text_dim: c(0x839496),
+                text_faint: c(0x93a1a1),
+                accent: c(0x268bd2),
+                accent_dim: c(0xd3e8f5),
+                user_bubble: c(0xf5eedb),
+                assistant_bubble: c(0xfdf6e3),
+                tool_card: c(0xf0e9d6),
+                tool_error: c(0xf7dede),
+                thinking: c(0xe9f0f6),
+                code_bg: c(0xf5efdc),
+                code_text: c(0x657b83),
+                success: c(0x859900),
+                warning: c(0xb58900),
+                live: c(0x2aa198),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 4.0,
+            },
+            ThemePreference::GruvboxDark => Theme {
+                name: "Gruvbox Dark",
+                dark: true,
+                bg: c(0x282828),
+                panel: c(0x32302f),
+                sidebar: c(0x2c2a29),
+                border: c(0x3c3836),
+                text: c(0xebdbb2),
+                text_dim: c(0xbdae93),
+                text_faint: c(0x928374),
+                accent: c(0xfe8019),
+                accent_dim: c(0x4a3521),
+                user_bubble: c(0x3a3227),
+                assistant_bubble: c(0x282828),
+                tool_card: c(0x2f2d2b),
+                tool_error: c(0x4c3432),
+                thinking: c(0x2b2f3a),
+                code_bg: c(0x1d2021),
+                code_text: c(0xd5c4a1),
+                success: c(0xb8bb26),
+                warning: c(0xfabd2f),
+                live: c(0x83a598),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 4.0,
+            },
+            ThemePreference::TokyoNight => Theme {
+                name: "Tokyo Night",
+                dark: true,
+                bg: c(0x1a1b26),
+                panel: c(0x24283b),
+                sidebar: c(0x1f2335),
+                border: c(0x2f334d),
+                text: c(0xc0caf5),
+                text_dim: c(0x8189af),
+                text_faint: c(0x565f89),
+                accent: c(0x7aa2f7),
+                accent_dim: c(0x2a3355),
+                user_bubble: c(0x272b40),
+                assistant_bubble: c(0x1a1b26),
+                tool_card: c(0x22263a),
+                tool_error: c(0x3b2733),
+                thinking: c(0x202640),
+                code_bg: c(0x16161e),
+                code_text: c(0xa9b1d6),
+                success: c(0x9ece6a),
+                warning: c(0xe0af68),
+                live: c(0x7dcfff),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 6.0,
+            },
+            ThemePreference::Nord => Theme {
+                name: "Nord",
+                dark: true,
+                bg: c(0x2e3440),
+                panel: c(0x3b4252),
+                sidebar: c(0x343b4a),
+                border: c(0x4c566a),
+                text: c(0xeceff4),
+                text_dim: c(0xb9c2d0),
+                text_faint: c(0x7b88a1),
+                accent: c(0x88c0d0),
+                accent_dim: c(0x3c4f5e),
+                user_bubble: c(0x3d4453),
+                assistant_bubble: c(0x2e3440),
+                tool_card: c(0x37404f),
+                tool_error: c(0x4f3b44),
+                thinking: c(0x35404e),
+                code_bg: c(0x272c36),
+                code_text: c(0xd8dee9),
+                success: c(0xa3be8c),
+                warning: c(0xebcb8b),
+                live: c(0x8fbcbb),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 6.0,
+            },
+            ThemePreference::HighContrast => Theme {
+                name: "High Contrast",
+                dark: true,
+                bg: c(0x000000),
+                panel: c(0x0a0a0a),
+                sidebar: c(0x050505),
+                border: c(0x555555),
+                text: c(0xffffff),
+                text_dim: c(0xcccccc),
+                text_faint: c(0x888888),
+                accent: c(0xffcc00),
+                accent_dim: c(0x333018),
+                user_bubble: c(0x141414),
+                assistant_bubble: c(0x000000),
+                tool_card: c(0x0d0d0d),
+                tool_error: c(0x3a0a0a),
+                thinking: c(0x0a0a14),
+                code_bg: c(0x050505),
+                code_text: c(0xf0f0f0),
+                success: c(0x00ff88),
+                warning: c(0xffcc00),
+                live: c(0x00ddff),
+                spacing: Vec2::new(8.0, 6.0),
+                radius: 0.0,
+            },
+        }
+    }
+}
+
+fn c(rgb: u32) -> Color32 {
+    Color32::from_rgb(((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8)
+}

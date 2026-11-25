@@ -1,0 +1,299 @@
+//! The live `claude` process driver.
+//!
+//! Runs `claude --output-format stream-json --input-format stream-json
+//! --verbose` (optionally `--resume <id>`, `--model <id>`, …) on a background
+//! tokio runtime, pumps stdin/stdout/stderr, and forwards normalized
+//! [`AppEvent`]s over a channel. The UI side never touches the child process
+//! directly; it talks to a [`DriverHandle`].
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+
+use crate::events::{line_to_events, user_turn_line, AppEvent};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverState {
+    /// Not spawned yet.
+    Idle,
+    /// Process running, waiting for or processing a turn.
+    Running,
+    /// Process exited.
+    Exited,
+}
+
+/// Options for spawning a claude session.
+#[derive(Debug, Clone, Default)]
+pub struct DriverOptions {
+    /// Working directory = project directory for the session.
+    pub cwd: Option<PathBuf>,
+    /// Resume an existing session by id.
+    pub resume_session: Option<String>,
+    /// Force a specific model (leave to CLI config when None).
+    pub model: Option<String>,
+    /// Permission mode (`default`, `acceptEdits`, `plan`, `bypassPermissions`).
+    pub permission_mode: Option<String>,
+    /// Token-level streaming deltas.
+    pub include_partial: bool,
+    /// Extra CLI args appended verbatim.
+    pub extra_args: Vec<String>,
+    /// Override the claude executable path (autodetected when None).
+    pub claude_path: Option<PathBuf>,
+}
+
+impl DriverOptions {
+    pub fn to_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--output-format".into(),
+            "stream-json".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--verbose".into(),
+        ];
+        if let Some(id) = &self.resume_session {
+            args.push("--resume".into());
+            args.push(id.clone());
+        }
+        if let Some(m) = &self.model {
+            args.push("--model".into());
+            args.push(m.clone());
+        }
+        if let Some(p) = &self.permission_mode {
+            args.push("--permission-mode".into());
+            args.push(p.clone());
+        }
+        if self.include_partial {
+            args.push("--include-partial-messages".into());
+        }
+        args.extend(self.extra_args.iter().cloned());
+        args
+    }
+}
+
+/// Handle held by the UI thread. Clone-free; the child lives on the runtime
+/// owned by this handle. All operations are non-blocking: they hand work to
+/// the internal tokio runtime and return immediately.
+pub struct DriverHandle {
+    tx: Arc<Mutex<tokio::sync::mpsc::Sender<String>>>,
+    child: Arc<Mutex<Option<Child>>>,
+    state: Arc<AtomicU8>,
+    events: Arc<Mutex<mpsc::Receiver<AppEvent>>>,
+    runtime: Arc<RuntimeGuard>,
+}
+
+const STATE_RUNNING: u8 = 1;
+const STATE_EXITED: u8 = 2;
+
+impl DriverHandle {
+    pub fn state(&self) -> DriverState {
+        match self.state.load(Ordering::Relaxed) {
+            STATE_RUNNING => DriverState::Running,
+            STATE_EXITED => DriverState::Exited,
+            _ => DriverState::Idle,
+        }
+    }
+
+    /// Drain pending events (non-blocking). Call every frame from the UI.
+    pub fn poll_events(&mut self) -> Vec<AppEvent> {
+        let mut out = Vec::new();
+        let rx = self.events.blocking_lock();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// Send a user turn to the CLI's stdin (fire-and-forget on the runtime).
+    pub fn send_user_turn(&self, text: &str) {
+        let tx = self.tx.clone();
+        let line = user_turn_line(text);
+        self.runtime.runtime.spawn(async move {
+            let guard = tx.lock().await;
+            let _ = guard.send(line).await;
+        });
+    }
+
+    /// Terminate the CLI process (kill signal), leaving the session file on
+    /// disk in a resumable state.
+    pub fn stop(&self) {
+        let child = self.child.clone();
+        let state = self.state.clone();
+        self.runtime.runtime.spawn(async move {
+            let mut guard = child.lock().await;
+            if let Some(mut c) = guard.take() {
+                let _ = c.start_kill();
+            }
+            state.store(STATE_EXITED, Ordering::Relaxed);
+        });
+    }
+}
+
+struct RuntimeGuard {
+    runtime: tokio::runtime::Runtime,
+}
+
+/// Spawn a driver. `on_event` is unused for now (events go to the handle's
+/// channel); kept for the future attach-mode watchers.
+pub struct Driver;
+
+impl Driver {
+    /// Start a claude process and return a handle plus an event channel.
+    pub fn spawn(opts: DriverOptions) -> anyhow::Result<DriverHandle> {
+        let claude_path = opts
+            .claude_path
+            .clone()
+            .or_else(aig_core::config::find_claude_cli)
+            .ok_or_else(|| anyhow::anyhow!("claude CLI not found on PATH"))?;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let (ev_tx_std, ev_rx_std) = mpsc::sync_channel::<AppEvent>(1024);
+
+        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(64);
+
+        let mut cmd = Command::new(&claude_path);
+        cmd.args(opts.to_args())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(cwd) = &opts.cwd {
+            cmd.current_dir(cwd);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = runtime.block_on(async { cmd.spawn() })?;
+
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout piped"));
+        let mut stderr = BufReader::new(child.stderr.take().expect("stderr piped"));
+        let child_stdin = child.stdin.take().expect("stdin piped");
+
+        let state = Arc::new(AtomicU8::new(STATE_RUNNING));
+        let state_out = state.clone();
+
+        // stdout pump
+        let ev_tx_stdout = ev_tx_std.clone();
+        runtime.spawn(async move {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match stdout.read_line(&mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim_end();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        for ev in line_to_events(trimmed) {
+                            if ev_tx_stdout.send(ev).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            state_out.store(STATE_EXITED, Ordering::Relaxed);
+            let _ = ev_tx_stdout.send(AppEvent::Exited {
+                success: true,
+                stderr_tail: String::new(),
+            });
+        });
+
+        // stderr pump (kept as a small tail for error display)
+        let ev_tx_err = ev_tx_std.clone();
+        runtime.spawn(async move {
+            let mut buf = String::new();
+            let mut tail = String::new();
+            loop {
+                buf.clear();
+                match stderr.read_line(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        tail.push_str(&buf);
+                        let overflow = tail.len().saturating_sub(4096);
+                        if overflow > 0 {
+                            tail.drain(..overflow);
+                        }
+                    }
+                }
+            }
+            let _ = ev_tx_err.send(AppEvent::Exited {
+                success: false,
+                stderr_tail: tail,
+            });
+        });
+
+        // stdin pump
+        runtime.spawn(async move {
+            let mut stdin = child_stdin;
+            while let Some(line) = stdin_rx.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if stdin.write_all(b"\n").await.is_err() {
+                    break;
+                }
+                let _ = stdin.flush().await;
+            }
+            // dropping stdin signals EOF; CLI exits after finishing.
+            let _ = stdin.shutdown().await;
+        });
+
+        Ok(DriverHandle {
+            tx: Arc::new(Mutex::new(stdin_tx)),
+            child: Arc::new(Mutex::new(Some(child))),
+            state,
+            events: Arc::new(Mutex::new(ev_rx_std)),
+            runtime: Arc::new(RuntimeGuard { runtime }),
+        })
+    }
+}
+
+/// Detect the claude CLI version string (for the About tab). Blocking;
+/// call from a background thread.
+pub fn claude_version(claude_path: Option<PathBuf>) -> Option<String> {
+    let path = claude_path.or_else(aig_core::config::find_claude_cli)?;
+    let out = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_shape() {
+        let opts = DriverOptions {
+            resume_session: Some("abc".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            include_partial: true,
+            ..Default::default()
+        };
+        let args = opts.to_args();
+        assert!(args.contains(&"--resume".to_string()));
+        assert!(args.contains(&"abc".to_string()));
+        assert!(args.contains(&"--include-partial-messages".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+    }
+}

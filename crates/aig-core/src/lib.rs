@@ -1,0 +1,19 @@
+//! aig-core: pure logic for discovering and parsing claude-cli data.
+//!
+//! No UI dependencies. Everything the GUI knows about claude-cli's on-disk
+//! state (settings, sessions, skills, MCP servers, plugins, models) comes
+//! from here. Parsers are intentionally lenient: unknown fields are ignored
+//! and unknown shapes degrade to raw-JSON values instead of errors.
+
+pub mod config;
+pub mod ecosystem;
+pub mod paths;
+pub mod sessions;
+
+pub use config::{ConfigSnapshot, ModelInfo, ModelSource};
+pub use ecosystem::{CommandInfo, Ecosystem, HookInfo, McpServer, SkillInfo, SubagentInfo};
+pub use paths::ClaudePaths;
+pub use sessions::{
+    ContentBlock, MessageEntry, MessageKind, ProjectInfo, SessionIndex, SessionSummary,
+    TranscriptContent, TranscriptEntry, UserContent,
+};

@@ -1,0 +1,491 @@
+//! Central panel: transcript rendering shared by replayed sessions and live
+//! chats, plus the composer for live chats.
+
+use aig_core::{ContentBlock, MessageKind, TranscriptContent, TranscriptEntry, UserContent};
+use aig_render::markdown::markdown;
+use aig_render::theme::Theme;
+
+use crate::chat::ChatTab;
+use crate::state::OpenSession;
+
+// ---------------------------------------------------------------------------
+// Replayed session view
+// ---------------------------------------------------------------------------
+
+pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
+    // Fold controls
+    ui.horizontal(|ui| {
+        let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+        if ui
+            .button("Fold all")
+            .on_hover_text("Collapse every tool run and thinking block")
+            .clicked()
+        {
+            session.fold_all(true, all_ids.into_iter());
+        }
+        if ui.button("Unfold all").clicked() {
+            session.fold_all(false, std::iter::empty());
+        }
+        ui.separator();
+        ui.weak(format!(
+            "{} entries · {}",
+            session.entries.len(),
+            session.summary.file_path.display()
+        ));
+    });
+    ui.add_space(4.0);
+    ui.separator();
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(session.auto_scroll)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for e in &session.entries {
+                entry(ui, theme, e, &mut session.folded);
+            }
+        });
+}
+
+fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
+    entries.iter().filter_map(|e| {
+        if let Some(TranscriptContent::Assistant(blocks)) = &e.content {
+            if blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_)))
+            {
+                return Some(e.uuid.clone());
+            }
+        }
+        None
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Live chat view
+// ---------------------------------------------------------------------------
+
+pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
+    let mut folded = std::collections::HashSet::new();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for e in &chat.entries {
+                entry(ui, theme, e, &mut folded);
+            }
+            if !chat.streaming_text.is_empty() {
+                assistant_frame(theme, ui, |ui| {
+                    markdown_open_tail(ui, theme, &chat.streaming_text);
+                });
+            }
+        });
+    if let Some(err) = &chat.error {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(theme.tool_error)
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("claude process: {err}"))
+                        .color(theme.warning)
+                        .small(),
+                );
+            });
+    }
+
+    // Composer
+    ui.add_space(6.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        let send = egui::Button::new(
+            egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
+        );
+        if ui
+            .add_enabled(!chat.busy, send)
+            .on_hover_text("Shift+Enter")
+            .clicked()
+        {
+            chat.send();
+        }
+        if chat.busy && ui.button("Interrupt").clicked() {
+            chat.stop();
+        }
+        let output = egui::TextEdit::singleline(&mut chat.input)
+            .hint_text("Message claude… (/ commands, @file mentions)")
+            .desired_width(ui.available_width());
+        let resp = ui.add(output);
+        if resp.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            chat.send();
+            resp.request_focus();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.weak(format!(
+            "in {}",
+            chat.cwd
+                .as_ref()
+                .map(|c| c.display().to_string())
+                .unwrap_or_else(|| "?".into())
+        ));
+        if let Some(m) = &chat.model {
+            ui.weak(format!("· {m}"));
+        }
+        if chat.input_tokens > 0 || chat.output_tokens > 0 {
+            ui.weak(format!("· {} in / {} out", chat.input_tokens, chat.output_tokens));
+        }
+        if chat.cost_usd > 0.0 {
+            ui.weak(format!("· ${:.4}", chat.cost_usd));
+        }
+    });
+}
+
+fn markdown_open_tail(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    // Render complete blocks as markdown; keep the trailing partial line raw.
+    let (complete, tail) = split_partial_line(text);
+    markdown(ui, theme, &complete);
+    if !tail.is_empty() {
+        ui.label(egui::RichText::new(tail).color(theme.text));
+    }
+}
+
+fn split_partial_line(text: &str) -> (String, String) {
+    match text.rfind('\n') {
+        Some(pos) => (text[..=pos].to_string(), text[pos + 1..].to_string()),
+        None => (String::new(), text.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entry rendering (shared)
+// ---------------------------------------------------------------------------
+
+pub fn entry(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    e: &TranscriptEntry,
+    folded: &mut std::collections::HashSet<String>,
+) {
+    if e.is_sidechain {
+        // Subagent trace: indented, dimmed, collapsed by default.
+        egui::Frame::new()
+            .fill(theme.sidebar)
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("subagent trace")
+                        .small()
+                        .color(theme.text_faint),
+                );
+                raw_json(ui, theme, &e.raw);
+            });
+        return;
+    }
+
+    match (&e.kind, &e.content) {
+        (MessageKind::User, Some(TranscriptContent::User(content))) => {
+            user_content(ui, theme, content);
+        }
+        (MessageKind::Assistant, Some(TranscriptContent::Assistant(blocks))) => {
+            assistant_frame(theme, ui, |ui| {
+                for (bi, block) in blocks.iter().enumerate() {
+                    block_ui(ui, theme, block, &format!("{}:{bi}", e.uuid), folded);
+                }
+            });
+        }
+        (MessageKind::Summary, Some(TranscriptContent::Summary(s))) => {
+            ui.label(
+                egui::RichText::new(format!("Summary: {s}"))
+                    .small()
+                    .color(theme.text_faint),
+            );
+        }
+        (MessageKind::System, _) => {
+            ui.label(
+                egui::RichText::new("system")
+                    .small()
+                    .color(theme.text_faint),
+            );
+            raw_json(ui, theme, &e.raw);
+        }
+        _ => {
+            ui.label(
+                egui::RichText::new(format!("{} entry", kind_label(e.kind)))
+                    .small()
+                    .color(theme.text_faint),
+            );
+            raw_json(ui, theme, &e.raw);
+        }
+    }
+    ui.add_space(theme.spacing.y);
+}
+
+fn kind_label(k: MessageKind) -> &'static str {
+    match k {
+        MessageKind::User => "user",
+        MessageKind::Assistant => "assistant",
+        MessageKind::System => "system",
+        MessageKind::Summary => "summary",
+        MessageKind::Unknown => "unknown",
+    }
+}
+
+fn user_content(ui: &mut egui::Ui, theme: &Theme, content: &UserContent) {
+    match content {
+        UserContent::Text(t) => {
+            egui::Frame::new()
+                .fill(theme.user_bubble)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(t).color(theme.text).strong());
+                });
+        }
+        UserContent::Blocks(blocks) => {
+            // tool_result lines arrive as user turns; render as result cards.
+            let mut folded = std::collections::HashSet::new();
+            for (i, b) in blocks.iter().enumerate() {
+                if let ContentBlock::ToolResult {
+                    content,
+                    is_error,
+                    ..
+                } = b
+                {
+                    tool_result_card(ui, theme, content, *is_error, &format!("res{i}"), &mut folded);
+                } else if let ContentBlock::Text(t) = b {
+                    ui.label(egui::RichText::new(t).color(theme.text));
+                }
+            }
+        }
+    }
+}
+
+fn assistant_frame(theme: &Theme, ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme.assistant_bubble)
+        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+}
+
+fn block_ui(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    block: &ContentBlock,
+    id: &str,
+    folded: &mut std::collections::HashSet<String>,
+) {
+    match block {
+        ContentBlock::Text(t) => markdown(ui, theme, t),
+        ContentBlock::Thinking(t) => {
+            collapsible(
+                ui,
+                theme,
+                id,
+                format!("Thinking · {} chars", t.chars().count()),
+                folded,
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(t)
+                            .monospace()
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                },
+                theme.thinking,
+            );
+        }
+        ContentBlock::ToolUse { name, input, .. } => {
+            let summary = tool_summary(name, input);
+            collapsible(
+                ui,
+                theme,
+                id,
+                format!("Tool: {name}  {summary}"),
+                folded,
+                |ui| {
+                    // Show key input fields nicely; fall back to raw JSON.
+                    if let Some(obj) = input.as_object() {
+                        for (k, v) in obj {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(k).monospace().color(theme.accent),
+                                );
+                                let vs = match v {
+                                    serde_json::Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                };
+                                ui.label(
+                                    egui::RichText::new(truncate_chars(&vs, 200))
+                                        .monospace()
+                                        .color(theme.text_dim),
+                                );
+                            });
+                        }
+                    } else {
+                        raw_json(ui, theme, input);
+                    }
+                },
+                theme.tool_card,
+            );
+        }
+        ContentBlock::ToolResult {
+            content,
+            is_error,
+            ..
+        } => {
+            tool_result_card(ui, theme, content, *is_error, id, folded);
+        }
+        ContentBlock::Image { media_type, data_b64 } => {
+            ui.label(
+                egui::RichText::new(format!("[image: {media_type}, {} bytes b64]", data_b64.len()))
+                    .small()
+                    .color(theme.text_faint),
+            );
+            // Decoding to a texture is a Phase 4 task.
+        }
+        ContentBlock::Unknown(v) => {
+            collapsible(
+                ui,
+                theme,
+                id,
+                "Unknown block".into(),
+                folded,
+                |ui| raw_json(ui, theme, v),
+                theme.tool_card,
+            );
+        }
+    }
+}
+
+fn tool_result_card(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    content: &str,
+    is_error: bool,
+    id: &str,
+    folded: &mut std::collections::HashSet<String>,
+) {
+    let bg = if is_error { theme.tool_error } else { theme.tool_card };
+    let title = if is_error {
+        format!("Result (error) · {} lines", content.lines().count())
+    } else {
+        format!("Result · {} lines", content.lines().count())
+    };
+    collapsible(ui, theme, id, title, folded, |ui| {
+        // If the result looks like fenced code, render it highlighted.
+        if let Some(lang) = fenced_lang(content) {
+            aig_render::code::code_block(ui, theme, &strip_fence(content), lang, false);
+        } else if content.lines().count() > 3 {
+            aig_render::code::code_block(ui, theme, content, "", false);
+        } else {
+            ui.label(egui::RichText::new(content).color(theme.text_dim));
+        }
+    }, bg);
+}
+
+fn collapsible(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    title: String,
+    folded: &mut std::collections::HashSet<String>,
+    body: impl FnOnce(&mut egui::Ui),
+    bg: egui::Color32,
+) {
+    let is_folded = folded.contains(id);
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let arrow = if is_folded { "▸" } else { "▾" };
+                if ui
+                    .button(
+                        egui::RichText::new(format!("{arrow} {title}"))
+                            .small()
+                            .color(theme.text_dim),
+                    )
+                    .clicked()
+                {
+                    if is_folded {
+                        folded.remove(id);
+                    } else {
+                        folded.insert(id.to_string());
+                    }
+                }
+            });
+            if !is_folded {
+                body(ui);
+            }
+        });
+}
+
+fn raw_json(ui: &mut egui::Ui, theme: &Theme, v: &serde_json::Value) {
+    let text = serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
+    aig_render::code::code_block(ui, theme, &text, "json", false);
+}
+
+fn tool_summary(name: &str, input: &serde_json::Value) -> String {
+    let key_candidates = ["file_path", "path", "pattern", "command", "url", "query", "description"];
+    for k in key_candidates {
+        if let Some(v) = input.get(k) {
+            let s = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            return truncate_chars(&s, 60);
+        }
+    }
+    let _ = name;
+    String::new()
+}
+
+fn truncate_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(n.saturating_sub(1)).collect();
+        format!("{t}…")
+    }
+}
+
+fn fenced_lang(content: &str) -> Option<&str> {
+    let first = content.lines().next()?;
+    let rest = first.strip_prefix("```")?;
+    Some(rest.trim())
+}
+
+fn strip_fence(content: &str) -> String {
+    let mut lines = content.lines();
+    let mut out = String::new();
+    let mut started = false;
+    for line in lines.by_ref() {
+        if !started {
+            if line.starts_with("```") {
+                started = true;
+                continue;
+            } else {
+                return content.to_string();
+            }
+        }
+        if line.trim_end() == "```" {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}

@@ -1,0 +1,8 @@
+//! aig-render: egui widgets for chat rendering — themes, markdown, code
+//! blocks with syntax highlighting.
+
+pub mod code;
+pub mod markdown;
+pub mod theme;
+
+pub use theme::{Theme, ThemePreference, BUILTIN_THEMES};

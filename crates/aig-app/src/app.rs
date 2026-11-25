@@ -1,0 +1,409 @@
+//! Top-level app: toolbar, sidebar, central panel, status bar, theming.
+
+use egui::{Key, RichText};
+
+use aig_render::{Theme, ThemePreference, BUILTIN_THEMES};
+
+use crate::{chat_ui, prefs, sidebar, state::AigState};
+
+pub struct AigApp {
+    state: AigState,
+    theme: Theme,
+    /// New-chat dialog inputs.
+    new_chat_dir: String,
+    show_new_chat: bool,
+}
+
+impl AigApp {
+    pub fn new(cc: &eframe::CreationContext) -> Self {
+        // Nice font fallbacks (emoji/CJK-friendly default stack).
+        let mut fonts = egui::FontDefinitions::default();
+        egui_extras_none(&mut fonts);
+        cc.egui_ctx.set_fonts(fonts);
+
+        let state = AigState::new();
+        let theme = state.theme_pref.theme();
+        theme.apply(&cc.egui_ctx);
+
+        // CLI version detection off the UI thread.
+        {
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                if let Some(v) = aig_ipc::driver::claude_version(None) {
+                    pending::set(v);
+                    ctx.request_repaint();
+                }
+            });
+        }
+
+        AigApp {
+            state,
+            theme,
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+        }
+    }
+
+    fn current_theme_pref(&self) -> ThemePreference {
+        self.state.theme_pref
+    }
+}
+
+impl eframe::App for AigApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Version probe result from the background thread.
+        if let Some(v) = pending::take() {
+            self.state.claude_version = Some(v);
+            self.state.claude_found = true;
+        }
+
+        // Global keys.
+        if ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.state.refresh();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
+            // TODO Phase 4: command palette. Theme toggle for now.
+            self.state.theme_pref = if self.state.theme_pref == ThemePreference::Dark {
+                ThemePreference::Light
+            } else {
+                ThemePreference::Dark
+            };
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+            self.state.show_prefs = !self.state.show_prefs;
+        }
+
+        let theme = self.current_theme_pref().theme();
+        if theme.name != self.theme.name {
+            theme.apply(ctx);
+        }
+        self.theme = theme;
+
+        self.top_bar(ctx);
+        self.body(ctx);
+        self.status_bar(ctx);
+
+        if self.state.show_prefs {
+            prefs::show(&mut self.state, ctx, &self.theme);
+        }
+        if self.show_new_chat {
+            self.new_chat_dialog(ctx);
+        }
+
+        // Live chats need repaints while running.
+        if self.state.chats.iter().any(|c| c.busy) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+impl AigApp {
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                if ui.button("＋ New chat").clicked() {
+                    self.new_chat_dir = self
+                        .state
+                        .active_project_path()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    self.show_new_chat = true;
+                }
+                ui.separator();
+                ui.label(RichText::new("Theme").color(self.theme.text_dim).small());
+                let current = self.state.theme_pref;
+                egui::ComboBox::from_id_salt("theme-picker")
+                    .selected_text(current.label())
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for pref in BUILTIN_THEMES {
+                            ui.selectable_value(
+                                &mut self.state.theme_pref,
+                                *pref,
+                                pref.label(),
+                            );
+                        }
+                    });
+                ui.separator();
+                if ui.button("⚙ Preferences").clicked() {
+                    self.state.show_prefs = true;
+                }
+                ui.separator();
+                ui.weak(&self.state.status);
+                if ui.button("↻ Refresh").clicked() {
+                    self.state.refresh();
+                }
+            });
+            ui.add_space(3.0);
+        });
+    }
+
+    fn body(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("sidebar")
+            .default_width(260.0)
+            .min_width(180.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(self.theme.sidebar)
+                    .inner_margin(egui::Margin::same(8)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("SESSIONS")
+                        .small()
+                        .strong()
+                        .color(self.theme.text_faint),
+                );
+                ui.add_space(4.0);
+                sidebar::show(&mut self.state, ui, &self.theme);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(self.theme.bg))
+            .show(ctx, |ui| {
+                // Session/chat tabs
+                let has_content =
+                    !self.state.open_sessions.is_empty() || !self.state.chats.is_empty();
+                if has_content {
+                    tab_bar(ui, &self.theme, &mut self.state);
+                    ui.separator();
+                }
+                self.central_content(ui);
+            });
+    }
+
+    fn status_bar(&self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(m) = &self.state.config.model {
+                    ui.label(
+                        RichText::new(format!("model: {}", m.id))
+                            .small()
+                            .color(self.theme.text_dim),
+                    );
+                    ui.separator();
+                }
+                match self.state.claude_version.as_deref() {
+                    Some(v) => ui.label(RichText::new(v).small().color(self.theme.text_faint)),
+                    None => ui.label(
+                        RichText::new(if self.state.claude_found {
+                            "claude CLI found"
+                        } else {
+                            "claude CLI not found — live chat unavailable"
+                        })
+                        .small()
+                        .color(if self.state.claude_found {
+                            self.theme.text_faint
+                        } else {
+                            self.theme.warning
+                        }),
+                    ),
+                }
+            });
+        });
+    }
+
+    fn central_content(&mut self, ui: &mut egui::Ui) {
+        // Live chat takes precedence over replayed session.
+        if let Some(ci) = self.state.active_chat {
+            if let Some(chat) = self.state.chats.get_mut(ci) {
+                chat.poll();
+                chat_ui::show_chat(ui, &self.theme, chat);
+                return;
+            }
+        }
+        if let Some(si) = self.state.active_session {
+            if let Some(session) = self.state.open_sessions.get_mut(si) {
+                chat_ui::show_session(ui, &self.theme, session);
+                return;
+            }
+        }
+        self.welcome(ui);
+    }
+
+    fn new_chat_dialog(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_new_chat;
+        egui::Window::new("New live chat")
+            .open(&mut open)
+            .min_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("Project directory (claude runs here):");
+                ui.text_edit_singleline(&mut self.new_chat_dir);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("The CLI's own config decides auth, model and permissions.")
+                        .small()
+                        .color(self.theme.text_faint),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Start").clicked() {
+                        self.start_chat();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_new_chat = false;
+                    }
+                });
+                if !self.state.claude_found {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("claude CLI was not found on PATH.")
+                            .small()
+                            .color(self.theme.warning),
+                    );
+                }
+            });
+        self.show_new_chat = open;
+    }
+
+    fn start_chat(&mut self) {
+        self.show_new_chat = false;
+        let dir = std::path::PathBuf::from(&self.new_chat_dir);
+        let cwd = if dir.is_dir() { Some(dir) } else { None };
+        let opts = aig_ipc::DriverOptions {
+            cwd: cwd.clone(),
+            include_partial: true,
+            ..Default::default()
+        };
+        match crate::chat::ChatTab::start(
+            opts,
+            "live · new".to_string(),
+        ) {
+            Ok(tab) => {
+                self.state.chats.push(tab);
+                self.state.active_chat = Some(self.state.chats.len() - 1);
+                self.state.active_session = None;
+            }
+            Err(e) => {
+                self.state.status = format!("failed to start claude: {e}");
+            }
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("AIG").size(34.0).strong().color(self.theme.text));
+            ui.label(
+                RichText::new("a native GUI for claude code")
+                    .color(self.theme.text_dim),
+            );
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(if self.state.index.total_sessions() == 0 {
+                    "No sessions found yet.\nUse claude-cli in a project, then press F5 to rescan."
+                } else {
+                    "Pick a session on the left, or start a new chat."
+                })
+                .color(self.theme.text_faint),
+            );
+        });
+    }
+}
+
+fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
+    let mut close_session: Option<usize> = None;
+    let mut close_chat: Option<usize> = None;
+
+    ui.horizontal_wrapped(|ui| {
+        for (i, s) in state.open_sessions.iter().enumerate() {
+            let title = truncate(&s.summary.title, 24);
+            let selected = state.active_session == Some(i) && state.active_chat.is_none();
+            if ui
+                .selectable_label(selected, RichText::new(title).small())
+                .clicked()
+            {
+                state.active_session = Some(i);
+                state.active_chat = None;
+            }
+            if ui
+                .small_button(RichText::new("×").color(theme.text_faint))
+                .on_hover_text("close")
+                .clicked()
+            {
+                close_session = Some(i);
+            }
+            ui.add_space(4.0);
+        }
+        for (i, c) in state.chats.iter().enumerate() {
+            let selected = state.active_chat == Some(i);
+            if ui
+                .selectable_label(
+                    selected,
+                    RichText::new(format!("{} {}", if c.busy { "●" } else { "○" }, c.title))
+                        .small(),
+                )
+                .on_hover_text(if c.busy { "running" } else { "idle" })
+                .clicked()
+            {
+                state.active_chat = Some(i);
+                state.active_session = None;
+            }
+            if ui
+                .small_button(RichText::new("×").color(theme.text_faint))
+                .on_hover_text("stop & close")
+                .clicked()
+            {
+                close_chat = Some(i);
+            }
+            ui.add_space(4.0);
+        }
+    });
+
+    if let Some(i) = close_session {
+        state.close_session(i);
+    }
+    if let Some(i) = close_chat {
+        if let Some(c) = state.chats.get_mut(i) {
+            c.stop();
+        }
+        state.chats.remove(i);
+        if state.active_chat == Some(i) {
+            state.active_chat = None;
+        }
+    }
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/// Keep egui's default fonts (which include fallbacks); nothing to extend
+/// yet — placeholder for the Phase 4 CJK/emoji font pass.
+fn egui_extras_none(_fonts: &mut egui::FontDefinitions) {}
+
+// pending_version: a global slot the version-probe thread writes into.
+pub mod pending {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    static VALUE: Mutex<Option<String>> = Mutex::new(None);
+    static SET: AtomicBool = AtomicBool::new(false);
+
+    pub fn set(v: String) {
+        if let Ok(mut g) = VALUE.lock() {
+            *g = Some(v);
+            SET.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn take() -> Option<String> {
+        if !SET.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Ok(mut g) = VALUE.lock() {
+            SET.store(false, Ordering::Release);
+            return g.take();
+        }
+        None
+    }
+}

@@ -1,0 +1,147 @@
+//! Left sidebar: project-grouped session browser.
+
+use egui::RichText;
+
+use aig_core::{ProjectInfo, SessionSummary};
+use aig_render::Theme;
+
+use crate::state::AigState;
+
+pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let mut clicked: Option<SessionSummary> = None;
+    let active_session_id: Option<String> = state
+        .active_session
+        .and_then(|i| state.open_sessions.get(i))
+        .map(|s| s.summary.session_id.clone());
+    let default_open = state.index.projects.len() <= 5;
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        if state.index.projects.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new("No sessions found.").color(theme.text_dim).weak());
+            ui.label(
+                RichText::new(format!(
+                    "Looked in:\n{}",
+                    state.paths.projects_dir.display()
+                ))
+                .small()
+                .color(theme.text_faint),
+            );
+            return;
+        }
+        for project in &state.index.projects {
+            project_group(ui, theme, project, default_open, &active_session_id, &mut clicked);
+        }
+    });
+
+    if let Some(session) = clicked {
+        state.open_session(session);
+    }
+}
+
+fn project_group(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    project: &ProjectInfo,
+    default_open: bool,
+    active_session_id: &Option<String>,
+    clicked: &mut Option<SessionSummary>,
+) {
+    let header = format!(
+        "{}  ({})",
+        shorten_path(&project.path.to_string_lossy()),
+        project.sessions.len()
+    );
+    egui::CollapsingHeader::new(RichText::new(header).color(theme.text_dim).strong())
+        .id_salt(&project.dir_name)
+        .default_open(default_open)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for session in &project.sessions {
+                session_row(ui, theme, session, active_session_id, clicked);
+            }
+        });
+}
+
+fn session_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    session: &SessionSummary,
+    active_session_id: &Option<String>,
+    clicked: &mut Option<SessionSummary>,
+) {
+    let selected = active_session_id.as_deref() == Some(session.session_id.as_str());
+
+    let title = truncate(&session.title, 44);
+    let when = session
+        .last_timestamp
+        .as_deref()
+        .and_then(|t| t.get(..16))
+        .unwrap_or("?")
+        .to_string();
+
+    let resp = ui.add_sized(
+        [ui.available_width(), 0.0],
+        egui::Button::selectable(
+            selected,
+            egui::RichText::new(title).color(if selected { theme.bg } else { theme.text }),
+        ),
+    );
+    if resp.clicked() {
+        *clicked = Some(session.clone());
+    }
+    resp.on_hover_text(format!(
+        "{}\n{}\n{} · {} lines · {}",
+        session.title,
+        session.file_path.display(),
+        session
+            .models
+            .first()
+            .map(String::as_str)
+            .unwrap_or("unknown model"),
+        session.line_count,
+        humansize(session.size_bytes),
+    ));
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+        ui.label(
+            RichText::new(when)
+                .small()
+                .color(if selected { theme.text_dim } else { theme.text_faint }),
+        );
+    });
+}
+
+fn shorten_path(p: &str) -> String {
+    if let Some(home_tail) = p.strip_prefix(&home_prefix()) {
+        format!("~{home_tail}")
+    } else {
+        p.to_string()
+    }
+}
+
+fn home_prefix() -> String {
+    directories::UserDirs::new()
+        .map(|d| d.home_dir().to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(n.saturating_sub(1)).collect();
+        format!("{t}…")
+    }
+}
+
+fn humansize(bytes: u64) -> String {
+    const K: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= K * K {
+        format!("{:.1} MB", b / (K * K))
+    } else if b >= K {
+        format!("{:.0} KB", b / K)
+    } else {
+        format!("{bytes} B")
+    }
+}

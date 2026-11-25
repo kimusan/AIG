@@ -1,0 +1,235 @@
+# AIG — A Native Rust GUI Frontend for claude-cli
+
+> Design & implementation plan · Status: agreed with user · Toolkit: **egui** · Integration: **full stream-json driver**
+
+## 1. Vision & Goals
+
+A fast, native, cross-platform (Windows/Linux) desktop GUI that is a **frontend to the existing `claude` CLI binary** — not a reimplementation of the agent. It reuses everything the CLI already has: config, auth, models (including custom endpoints), skills, MCP servers, plugins, hooks, slash commands, and the on-disk session history. The GUI adds what a terminal can't do well: a project-grouped session browser, rich markdown/code rendering, folding, diffs, theming, and an ecosystem inspector.
+
+**Non-goals (deliberately):** re-implementing the agent loop, talking to the Anthropic API directly (no API keys in the GUI — the CLI owns auth), or being an IDE. If `claude` isn't installed, the GUI says so and offers a link.
+
+**Quality targets:**
+- Cold start < 300ms, session list of 5,000+ sessions scrolls at 60fps
+- RSS < 100MB idle (egui apps typically idle at 30–60MB), < 150MB with a large session open
+- Single static binary per platform (~10–15MB), no runtime deps, no webview, no Electron-style memory tax
+
+## 2. Key Technology Decision: GUI Toolkit
+
+| Option | Verdict |
+|---|---|
+| **egui / eframe** ✅ CHOSEN | Immediate-mode, GPU-rendered, tiny binaries, trivially cross-platform (winit → Win32/X11/Wayland), best-in-class for log/scroll-heavy chat views, very low memory. Weakness: "programmer-styled" out of the box — we invest in a design system to fix that. |
+| iced | Beautiful Elm-style, but retained-mode makes 10k-message virtualized chat panes harder; smaller widget ecosystem. |
+| Tauri | Webview = memory overhead + Linux webkit fragility; violates "native, low memory". |
+| Slint | Nice, but licensing (GPL/commercial) and younger ecosystem. |
+
+**Decision: egui (eframe) + egui_extras, wgpu/glow backend.** Supporting crates:
+- `tokio` (async process I/O), `serde`/`serde_json`, `notify` (file watching), `pulldown-cmark` (markdown), `syntect` (syntax highlighting — Sublime grammars, fast, offline), `similar` (diffs), `arboard` (clipboard/images), `native-dialog`/`rfd` (file pickers), `open` (xdg-open / ShellExecute), `directories` (platform paths).
+
+## 3. claude-cli Data Source Map (what the GUI reads)
+
+Everything below is read-only parsed or spawned — the CLI remains the source of truth.
+
+| Domain | Source(s) | Notes |
+|---|---|---|
+| **Global config** | `~/.claude/settings.json`, `~/.claude.json` (state: projects, per-project history, `lastSessionId`, global `mcpServers`, account info) | Merge precedence: enterprise > CLI args > project local > project > user |
+| **Project config** | `<project>/.claude/settings.json`, `.claude/settings.local.json`, `<project>/CLAUDE.md`, `<project>/.mcp.json` | |
+| **Sessions** | `~/.claude/projects/<encoded-cwd>/*.jsonl` — one JSONL per session; each line: `sessionId, uuid, parentUuid, type (user/assistant/system/summary), message, timestamp, cwd, gitBranch, version, isSidechain, userType` | The **encoded-cwd** directory name is how sessions map to project folders; decoding it gives the grouping key. Sessions with `isSidechain` are subagent traces. `summary` lines hold short titles. |
+| **Models** | `settings.json` `"model"`, `ANTHROPIC_MODEL` env, custom endpoints via `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` / `_USE_VERTEX`, `ANTHROPIC_SMALL_FAST_MODEL` | Plus the **init message** of a stream-json session reports the resolved model — the GUI displays the *effective* model, not just the config. |
+| **Skills** | `~/.claude/skills/*/SKILL.md`, `<project>/.claude/skills/*/SKILL.md`, plugin-provided skills | Parse YAML frontmatter (`name`, `description`, `allowed-tools`, etc.). |
+| **MCP servers** | `~/.claude.json` (`mcpServers`), `<project>/.mcp.json`, project-local settings; live status from `claude mcp list` and the stream-json init message (`mcp_servers` with connected/failed state) | |
+| **Plugins** | `~/.claude/plugins/` (marketplaces + installed plugin caches, enabled/disabled registry) | Also exposes commands/skills/agents/hooks from plugins — the GUI surfaces the full tree. |
+| **Slash commands** | Built-ins (reported in init message), `~/.claude/commands/*.md`, `<project>/.claude/commands/*.md`, plugin commands | |
+| **Hooks** | `hooks` blocks in settings (user's example: zellij Notification/Stop hooks) | |
+| **Subagents / output styles / statusline** | `~/.claude/agents/`, `.claude/agents/`, `~/.claude/output-styles/`, `statusLine` setting | |
+
+> **Spike task (Phase 0):** formats drift between CLI versions. Phase 0 includes a "format lock" doc: run `claude --version`, dump a real session JSONL, the stream-json init/result events, and the plugins directory structure; write the parsers against those fixtures, committed as test files. Parsers must be **lenient** (unknown fields ignored, unknown line types rendered as raw collapsible JSON) so version drift degrades gracefully instead of crashing.
+
+## 4. Architecture
+
+```
+aig/  (Cargo workspace)
+├── crates/
+│   ├── aig-core/        # Pure logic, no UI deps, fully unit-tested
+│   │   ├── config/      # Settings merge engine, .claude.json parsing, env detection
+│   │   ├── sessions/    # JSONL parser, project encoding/decoding, index, watcher
+│   │   ├── ecosystem/   # Skills, MCP, plugins, hooks, commands, subagents discovery
+│   │   ├── models/      # Model resolution & catalog (incl. custom/Bedrock/Vertex)
+│   │   └── search/      # Full-text search (tantivy index, built lazily)
+│   ├── aig-ipc/         # The claude process driver
+│   │   ├── driver.rs    # spawn/resume/kill, stream-json protocol state machine
+│   │   ├── events.rs    # Normalized AppEvent enum (see §5)
+│   │   └── attach.rs    # Passive tailing of externally-started sessions
+│   ├── aig-render/      # egui widgets: MarkdownView, CodeBlock, DiffView, ...
+│   │   ├── markdown.rs  # pulldown-cmark → egui layout with incremental cache
+│   │   ├── code.rs      # syntect highlighting, folding, copy button, line numbers
+│   │   ├── diff.rs      # side-by-side & unified, syntax-colored
+│   │   └── theme/       # Theme struct, .toml theme files, live hot-reload
+│   └── aig-app/         # eframe app: layout, panels, state, keybindings
+├── themes/              # Builtin themes (dark, light, solarized, gruvbox, tokyo-night, ...)
+├── fixtures/            # Golden JSONL/event files for tests
+└── packaging/           # MSIX/WiX for Windows; .deb, .rpm, AppImage, flatpak for Linux
+```
+
+**Process & threading model:**
+- Main thread: egui render loop. **Zero parsing on the render thread for big work** — everything heavy happens off-thread.
+- One shared `tokio` runtime: manages `claude` child processes (stdin/stdout/stderr pipes), file watchers (`notify`: inotify on Linux, ReadDirectoryChangesW on Windows), and the tantivy index.
+- Communication: `AppEvent` via an mpsc channel; UI requests repaint (`ctx.request_repaint_after`) when events arrive — idle CPU ~0%.
+- Large sessions (thousands of messages) are **lazily parsed**: the session index scans only line boundaries + `type`/`timestamp`/`summary` fields up front; full JSON parse of a message happens when it scrolls into view, with an LRU cache.
+
+**The IPC driver (the heart of live chat):**
+
+```
+claude --output-format stream-json --input-format stream-json
+       --verbose --resume <session-id>        # or fresh session
+       [--include-partial-messages]           # token-level streaming (Phase 4)
+       [--permission-mode <mode>] [--model <id>] ...
+```
+
+- The GUI writes user turns as `{"type":"user","message":{...}}` JSONL lines to stdin.
+- The CLI emits: `system` (init: session_id, effective model, cwd, tools, slash_commands, mcp_servers, permission mode), `assistant`/`user` turns with content blocks (text / `tool_use` / `tool_result`), and a final `result` (cost, usage, duration).
+- `aig-ipc` normalizes all of this into one `AppEvent` enum that the UI renders — the same enum is produced by the **JSONL replay path**, so live sessions and historical sessions render through identical code.
+- **Attach mode:** sessions started in a terminal are tailed from their `.jsonl` via `notify` — you get a live, read-only view of CLI sessions running anywhere on the machine.
+- Crash/kill handling: driver detects child exit, surfaces stderr, offers restart. Ctrl-C in GUI sends a user-turn interrupt or kills the process; never SIGKILL by default (leaves session in a resumable state).
+
+## 5. Normalized Event / Data Model
+
+```rust
+enum AppEvent {
+    SessionStarted { meta }, TurnStarted, Delta { text },   // streaming
+    TextBlock { id, markdown }, ToolUse { id, name, input },
+    ToolResult { id, content, is_error }, ThinkingBlock { .. },
+    TurnFinished { usage: TokenUsage, cost, duration },
+    SystemNotice { .. }, PermissionRequest { tool, input },
+    Error { recoverable: bool, message, stderr_tail },
+}
+```
+
+## 6. UI Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Toolbar: [+ New Session] [Project ▾] [Model ▾] [⌘K palette] [⚙ Prefs] [🎨]│
+├───────────────┬──────────────────────────────────────────────────────────┤
+│ SESSIONS      │  Session view (tabs: multiple sessions can be open)      │
+│ ▾ ~/AIG       │ ┌────────────────────────────────────────────────────┐  │
+│   ● live (2)  │ │ ▸ user    "Fix the login flake"          12:01     │  │
+│   session-a   │ │ ▾ assistant (sonnet)                    12:01     │  │
+│   session-b   │ │ │  markdown w/ syntax-colored code,        │  │
+│ ▾ ~/other-prj │ │ │  foldable blocks, copy buttons           │  │
+│   session-c   │ │ │  ▾ Edit  src/main.rs  [diff ▸] (+42 −7)  │  │
+│ ▸ ~/third     │ │ │  ▸ Read  3 files                       │  │
+│ ────────────  │ │ └────────────────────────────────────────────────────┘  │
+│ [Sessions]    │ ┌────────────────────────────────────────────────────┐  │
+│ [Search ⌘⇧F]  │ │ │ Prompt: markdown editor, @-file mentions,         │  │
+│               │ │ │ image paste, /command autocomplete      [Send ⇧⏎] │ │
+└───────────────┴─┴────────────────────────────────────────────────────┴──┘
+  Status bar: model · tokens (context meter ▓▓▓░░ 61k/200k) · cost · git branch
+```
+
+- **Left sidebar:** projects as collapsible groups (decoded from `~/.claude/projects/`), each session showing its summary title, relative time, model badge, and a "live" pulse indicator (actively being written). Sort/group options: by folder (default), by recency, flat. Context menu: open, resume, fork, rename-alias, export, delete (moves file to trash, never hard-delete without confirm).
+- **Sidebar tabs:** Sessions / Search / Ecosystem quick-view.
+- **Command palette (⌘K/Ctrl+K):** fuzzy actions — switch session, resume, new session in project X, change model, toggle theme, jump to project.
+- **Prompt editor:** multi-line markdown, `@path` completion against the project workspace, `/` slash-command autocomplete fed by the discovered command list, image paste/attach, Shift+Enter send / Enter newline (configurable).
+
+## 7. Feature List (tiered — MVP is the floor, not the goal)
+
+**Tier 0 — MVP (first usable release)**
+1. Session browser: projects auto-discovered, grouped, sortable, live-refreshed via file watcher
+2. Session viewer: read-only replay of any historical session, rendered identically to live chat
+3. Live chat: spawn fresh sessions and **resume** existing ones through the stream-json driver
+4. Attach mode: watch CLI sessions started elsewhere
+5. Rendering: full markdown (headings, lists, tables, links, blockquotes, inline code), syntax-highlighted code blocks with copy button, tool calls/results as collapsible cards, thinking blocks folded by default
+6. Model picker: effective model + config-derived options (incl. custom `ANTHROPIC_BASE_URL` endpoints, Bedrock/Vertex indicator)
+7. Preferences window — the **Ecosystem Inspector** (§8)
+8. Themes: dark + light builtin, live switch, hot-reloadable custom theme files
+9. Token usage + cost per turn/session (from `result` events), context-window meter in status bar
+10. `@`-file mentions, slash-command autocomplete, image attach
+11. Keyboard-first navigation, ⌘K palette
+
+**Tier 1 — Power features**
+12. Message/section **folding everywhere** (tool runs, thinking, long outputs) — better than CLI: fold-by-type, fold-all/expand-all, sticky "jump to next tool call" navigation, minimap of a session
+13. **Diff viewer** for `Edit`/`Write`/`NotebookEdit` tool calls: side-by-side/unified, syntax-colored, "open file at location" jump
+14. Full-text **search across all sessions** (tantivy: message text, tool inputs, filenames; filters by project/date/model)
+15. Session **fork** ("copy conversation to new session" via `--resume` + new session dir handling), session export (Markdown, HTML, JSONL), share/copy-as-markdown
+16. Multi-tab sessions; split view comparing two sessions; branch/parallel sessions per project
+17. Permission UX: per-request allow/deny cards surfacing CLI permission prompts, tool allowlist editor writing `settings.local.json` (validated, with diff preview of what will change)
+18. Settings editor: structured editing of `settings.json` / `.claude.json` (JSON-schema-validated, atomic write, backup + one-click revert)
+19. Prompt history per project (from `.claude.json` history) with recall
+20. Custom themes as shareable files; per-project theme override
+21. Image rendering inline in sessions (user attachments, screenshots from tools)
+22. Hooks runner status (zellij hooks show firing in a debug pane), statusline preview
+23. Subagent (`isSidechain`) traces rendered as indented collapsible trees under the parent turn
+24. Notifications: OS-native on turn completion (honoring existing Notification hooks is bonus)
+
+**Tier 2 — Depth**
+25. Token-level streaming (`--include-partial-messages`) with smooth progressive rendering
+26. Background/detached session management (start, monitor, kill from tray)
+27. Offline session analytics: cost/day, tokens by project, tool-usage histogram
+28. Bookmarks/pins on messages; per-session notes
+29. Multi-project dashboard (cards per project: last activity, spend, open TODOs)
+30. i18n (en + ko initial), accessibility pass (screen-reader labels, high-contrast theme, font scaling), portable mode (portable config dir)
+31. Optional update checker (opt-in, privacy-respecting)
+
+## 8. The Ecosystem Inspector (Preferences window)
+
+Tabs, all **read-only unless explicitly an editor**:
+
+1. **Models** — effective model per scope (user/project), how it was resolved (setting vs env vs default), custom endpoints (base URL, masked token presence), Bedrock/Vertex status, small-fast model, with a "test" that spawns a one-line `claude -p` ping showing latency.
+2. **Skills** — cards: name, description, source (user / project / plugin X), frontmatter metadata, "open SKILL.md", and an inline markdown preview of the skill body.
+3. **MCP servers** — name, transport (stdio/HTTP/SSE), command/URL, source (user/project/`.mcp.json`), **live connection status** (from init event / `claude mcp list`), tool list per server, enable state.
+4. **Plugins** — installed plugins, version, marketplace origin, what they contribute (commands/skills/agents/hooks), enabled toggles reflecting the CLI's own registry.
+5. **Slash commands** — built-in + custom, with argument hints parsed from frontmatter.
+6. **Subagents** — from `~/.claude/agents/` + project + plugins.
+7. **Hooks** — event, matcher, command, fire log.
+8. **Settings** — structured tree of merged effective settings with provenance ("this value comes from project local settings"), plus the validated editor.
+9. **About** — CLI version detected (`claude --version`), GUI version, data dir locations, cache management (index rebuild).
+
+## 9. Rendering & Theming Details
+
+- **Markdown pipeline:** pulldown-cmark parse → layout pass → cached `Arc<MarkdownLayout>` keyed by content hash; re-layout only on resize/theme change. Streaming deltas append at block level so partial renders stay cheap.
+- **Syntax highlighting:** syntect with a curated theme set; highlight results cached; long code blocks (>2k lines) virtualized with line-range highlighting on demand.
+- **Folding:** every block (thinking, tool_use, tool_result, code) is a collapsible unit with persisted per-session fold state; "smart defaults" (e.g., `Read` results collapsed past 20 lines, thinking always collapsed after completion).
+- **Theme system:** single `Theme` struct (colors, fonts, spacing, corner radii) serialized as TOML in `~/.aig/themes/*.toml` (plus builtins); file-watcher hot reload; syntax themes mapped in (syntax dark/light variants per theme). Ship: Midnight (default dark), Daylight, Solarized D/L, Gruvbox D/L, Tokyo Night, Nord, High-Contrast.
+- Font fallback configured for emoji + CJK so tool output with unicode never renders tofu.
+
+## 10. Cross-Platform Notes
+
+- **Linux:** X11 + Wayland via winit; .deb/.rpm/AppImage/flatpak; follow XDG dirs; DBus notifications.
+- **Windows:** MSVC toolchain; WiX/MSIX installer; `known_folder` paths (`%USERPROFILE%\.claude` — CLI uses the same location); proper UTF-16 path handling; console-less subprocess spawning with `CREATE_NO_WINDOW`; `notify` → ReadDirectoryChangesW.
+- **Project-path encoding differs per-OS** (drive letters on Windows vs POSIX paths); the decoder is written per-OS with fixtures (Phase 0).
+- CI: GitHub Actions matrix (ubuntu + windows), cargo clippy -D warnings, `cargo nextest`, golden-fixture tests, and a screenshot-diff test per widget (soft-fail).
+
+## 11. Roadmap
+
+| Phase | Deliverable | Exit criteria |
+|---|---|---|
+| **0. Spike** (½–1 wk) | Format-lock doc + fixtures (JSONL samples, stream-json transcript, plugins/skills layout per OS); repo scaffold, CI green | Parsers round-trip fixtures on both OSes |
+| **1. Skeleton + Browser** (1–2 wks) | aig-core sessions/config, sidebar with project grouping, live file watching, read-only session viewer with markdown+code rendering | Browse & read every real session on your machine |
+| **2. Live chat** (2 wks) | aig-ipc driver, new/resume/attach, prompt editor, model picker, status bar usage | Full conversation through GUI, resumable |
+| **3. Ecosystem Inspector** (1–2 wks) | All §8 tabs read-only; model resolution provenance | Every skill/MCP/plugin/hook/command visible |
+| **4. Rendering polish** (2 wks) | Folding system, diff viewer, themes + hot reload, command palette, search-across-sessions v1 | Visibly better than terminal |
+| **5. Power tier** (2–3 wks) | Fork/export, settings editor, permission cards, subagent trees, split view | Tier 1 complete |
+| **6. Hardening & packaging** (1–2 wks) | Analytics, i18n, a11y, installers both OSes, crash telemetry (opt-in/off) | 1.0 |
+
+## 12. Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| CLI format drift between versions | Lenient parsers, golden fixtures, unknown-fields tolerated, "raw JSON" fallback renderer; pin `claude --version` in CI matrix |
+| `--input-format stream-json` behavior changes / permission prompts block stdin | Feature-detect in Phase 0; fallback: drive via `--print` per-turn and read the appended JSONL; worst case GUI degrades to "composer + live viewer" |
+| Path encoding / cross-OS session discovery edge cases | Per-OS fixtures + fallback: if decode fails, also index the `cwd` field *inside* the first JSONL line (ground truth) |
+| egui "looks like a debug tool" | Dedicated design-system pass in Phase 4 (spacing scale, custom font stack, careful color tokens); screenshot-diff CI |
+| Memory blowup on huge sessions | Lazy block parsing + LRU + virtualized lists; hard budget test with a 50MB JSONL fixture |
+| Killing a live session corrupts state | Graceful shutdown; sessions are append-only JSONL so risk is inherently low |
+
+## 13. Locked Decisions
+
+- **Toolkit:** egui (eframe) with winit/wgpu — single static binary per platform, GPU-rendered, lazy-parsed session data for low memory.
+- **Integration depth:** full stream-json driver — the GUI spawns/resumes sessions, sends prompts via stdin IPC, *and* passively tails terminal-started sessions through the file watcher. All three paths (live IPC, tail-attach, historical replay) feed the same normalized `AppEvent` model, so they render identically.
+
+## 14. Differentiators to protect during implementation
+
+1. **Attach mode** — live read-only views of claude sessions running in any terminal on the machine. Cheap to build (just `notify` + the replay parser), but no other GUI does it.
+2. **Model provenance** — showing *how* the effective model was resolved (setting vs env vs custom `ANTHROPIC_BASE_URL` endpoint vs Bedrock/Vertex), not just which model it is. Critical for the custom-models requirement.
+3. **Folding/UX as a first-class Phase 4 deliverable** — that's where the GUI beats the terminal: fold-by-type, diff viewer for `Edit`/`Write` calls, subagent trees, minimap navigation.
+4. **Ecosystem Inspector in Phase 3** — skills, MCPs (with live connection status), plugins, hooks, slash commands, subagents, and the merged-settings provenance tree.
