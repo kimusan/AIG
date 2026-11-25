@@ -185,23 +185,52 @@ pub fn deep_merge(base: Value, over: Value) -> Value {
     }
 }
 
-/// Find the `claude` executable on PATH (plus a few common fallbacks).
+/// Find the `claude` executable. Checks PATH first, then common install
+/// locations that are often missing from a GUI-launched process's PATH
+/// (nvm, local bin, npm).
 pub fn find_claude_cli() -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(if cfg!(windows) { "claude.exe" } else { "claude" });
-        if candidate.is_file() {
-            return Some(candidate);
+    let is_claude = |p: PathBuf| p.is_file().then_some(p);
+    let claude_name = if cfg!(windows) { "claude.exe" } else { "claude" };
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if let Some(found) = is_claude(dir.join(claude_name)) {
+                return Some(found);
+            }
         }
     }
-    // Common non-PATH install locations.
+
     let home = directories::UserDirs::new()?.home_dir().to_path_buf();
-    let fallbacks = [
-        home.join(".local/bin/claude"),
-        home.join(".local/bin/claude.exe"),
+    let direct = [
+        home.join(format!(".local/bin/{claude_name}")),
+        // npm global installs (Windows)
         home.join("AppData/Roaming/npm/claude.cmd"),
+        home.join(format!(".npm-global/bin/{claude_name}")),
     ];
-    fallbacks.into_iter().find(|p| p.is_file())
+    direct.into_iter().find_map(is_claude).or_else(|| scan_nvm(&home, claude_name))
+}
+
+/// Scan nvm version directories (both `~/.nvm/versions/node/*/bin` and
+/// `~/.local/share/nvm/*/bin` layouts), newest first.
+fn scan_nvm(home: &Path, claude_name: &str) -> Option<PathBuf> {
+    let roots = [
+        home.join(".nvm/versions/node"),
+        home.join(".local/share/nvm"),
+    ];
+    let mut versions: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if let Ok(entries) = fs::read_dir(&root) {
+            versions.extend(entries.flatten().map(|e| e.path()));
+        }
+    }
+    versions.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    for v in versions {
+        // Both layouts put the binary in `bin/`.
+        if let Some(found) = v.join("bin").join(claude_name).is_file().then_some(v.join("bin").join(claude_name)) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -225,5 +254,24 @@ mod tests {
         let base = serde_json::json!({"a": 1});
         let over = serde_json::json!({"a": null});
         assert_eq!(deep_merge(base, over)["a"], 1);
+    }
+
+    #[test]
+    fn nvm_scan_finds_claude() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aig-nvm-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let bin = tmp.join(".local/share/nvm/v27.0.0/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            scan_nvm(&tmp, "claude"),
+            Some(bin.join("claude"))
+        );
+        fs::remove_dir_all(&tmp).unwrap();
     }
 }

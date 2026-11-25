@@ -224,12 +224,70 @@ impl AigApp {
 
     fn new_chat_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.show_new_chat;
+        // Known project folders (from the session index) for quick picking.
+        let known_projects: Vec<std::path::PathBuf> = {
+            let mut seen = std::collections::HashSet::new();
+            self.state
+                .index
+                .projects
+                .iter()
+                .map(|p| p.path.clone())
+                .filter(|p| seen.insert(p.clone()))
+                .collect()
+        };
         egui::Window::new("New live chat")
             .open(&mut open)
-            .min_width(420.0)
+            .min_width(480.0)
             .show(ctx, |ui| {
-                ui.label("Project directory (claude runs here):");
-                ui.text_edit_singleline(&mut self.new_chat_dir);
+                ui.label("Project folder (claude runs here):");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_chat_dir)
+                            .desired_width(ui.available_width() - 110.0),
+                    );
+                    if ui
+                        .button("Browse…")
+                        .on_hover_text("Open the system folder picker")
+                        .clicked()
+                    {
+                        let mut dialog = rfd::FileDialog::new().set_title("Choose project folder");
+                        // Start the picker where the current value points, if valid.
+                        if let Ok(dir) = std::path::Path::new(&self.new_chat_dir).canonicalize() {
+                            dialog = dialog.set_directory(dir);
+                        } else if let Some(home) = directories::UserDirs::new() {
+                            dialog = dialog.set_directory(home.home_dir());
+                        }
+                        if let Some(dir) = dialog.pick_folder() {
+                            self.new_chat_dir = dir.display().to_string();
+                        }
+                    }
+                });
+                if !known_projects.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Known projects")
+                            .small()
+                            .color(self.theme.text_dim),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for p in &known_projects {
+                                let label = p.display().to_string();
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        RichText::new(&label).small().color(self.theme.text),
+                                    )
+                                    .on_hover_text("Use this folder")
+                                    .clicked()
+                                {
+                                    self.new_chat_dir = label.clone();
+                                }
+                            }
+                        });
+                }
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("The CLI's own config decides auth, model and permissions.")

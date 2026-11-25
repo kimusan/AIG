@@ -15,5 +15,6 @@ aig-render = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 directories = { workspace = true }
+rfd = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

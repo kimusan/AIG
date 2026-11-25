@@ -26,6 +26,9 @@ anyhow = "1"
 # core
 directories = "6"
 
+# app
+rfd = "0.18"
+
 # render
 eframe = "0.33"
 egui = "0.33"
