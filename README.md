@@ -10,23 +10,32 @@ See `AIG-PLAN.md` for the full design and roadmap.
 
 ## Status
 
-**Phase 0–1 complete, Phase 2 (live chat) functional first cut:**
+**Phases 0–2 complete, Phase 4 features landing:**
 
 - ✅ Session browser: all sessions under `~/.claude/projects`, grouped by
   project folder (authoritative via the `cwd` field inside each transcript,
-  with a per-OS heuristic decode fallback), live-refresh with F5
+  with a per-OS heuristic decode fallback), **auto-refreshing** via a file
+  watcher (inotify / ReadDirectoryChangesW) with debounced rescans
+- ✅ Attach mode: open sessions live-reload as their transcripts grow;
+  actively-written sessions show a "● live" indicator
 - ✅ Session viewer: full transcript replay with markdown rendering,
   syntect syntax highlighting, collapsible tool calls / results / thinking
   blocks, subagent traces, fold-all / unfold-all
+- ✅ Diff viewer: `Edit`/`NotebookEdit` calls render colored unified diffs
+  (+/− counts in the title); `Write` renders the new content as code
 - ✅ Live chat: spawns `claude --output-format stream-json --input-format
   stream-json --include-partial-messages`, streaming deltas, per-turn cost /
-  token accounting, interrupt
+  token accounting, interrupt; native folder picker + known-project
+  quick-picks when starting a chat
+- ✅ Command palette (Ctrl+K): fuzzy-searchable actions, projects, sessions
+- ✅ Search: full-text search across all indexed sessions with snippets
+- ✅ Export: any session to a standalone Markdown file
 - ✅ Ecosystem Inspector (Preferences): models (with resolution provenance),
   skills, MCP servers, plugins, slash commands, subagents, hooks, merged
-  settings, CLI version
+  settings, CLI version (nvm-aware detection)
 - ✅ 8 builtin themes, instant switching
-- 🚧 File-watching auto-refresh, attach mode, search, diffs, command palette,
-  settings editor — see the roadmap in `AIG-PLAN.md`
+- 🚧 Search index (tantivy), settings editor, fork sessions, split view,
+  image rendering — see the roadmap in `AIG-PLAN.md`
 
 ## Layout
 
