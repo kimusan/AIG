@@ -96,7 +96,7 @@ pub struct MessageEntry {
 }
 
 /// Session metadata shown in the browser sidebar.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionSummary {
     pub file_path: PathBuf,
     pub session_id: String,
@@ -110,6 +110,20 @@ pub struct SessionSummary {
     pub line_count: u64,
     pub models: Vec<String>,
     pub git_branch: Option<String>,
+    /// File modification time, for "live" detection.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// A session counts as live while its transcript was written to very
+/// recently (i.e. a claude process is actively appending).
+const LIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl SessionSummary {
+    pub fn is_live(&self) -> bool {
+        self.modified
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age < LIVE_WINDOW)
+    }
 }
 
 /// A group of sessions belonging to one project folder.
@@ -474,6 +488,10 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         .map(PathBuf::from)
         .or_else(|| decode_project_dir(dir_name));
 
+    let modified = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok();
+
     Some(SessionSummary {
         file_path: path.to_path_buf(),
         session_id,
@@ -487,6 +505,7 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         line_count,
         models: models.into_keys().collect(),
         git_branch,
+        modified,
     })
 }
 

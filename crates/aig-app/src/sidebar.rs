@@ -108,6 +108,13 @@ fn session_row(
                 .small()
                 .color(if selected { theme.text_dim } else { theme.text_faint }),
         );
+        if session.is_live() {
+            ui.label(
+                RichText::new("● live")
+                    .small()
+                    .color(theme.live),
+            );
+        }
     });
 }
 
