@@ -11,6 +11,7 @@ mod chat_ui;
 mod prefs;
 mod sidebar;
 mod state;
+mod watcher;
 
 fn main() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {

@@ -25,6 +25,7 @@ anyhow = "1"
 
 # core
 directories = "6"
+notify = "8"
 
 # app
 rfd = "0.18"

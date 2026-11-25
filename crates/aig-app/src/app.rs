@@ -4,7 +4,7 @@ use egui::{Key, RichText};
 
 use aig_render::{Theme, ThemePreference, BUILTIN_THEMES};
 
-use crate::{chat_ui, prefs, sidebar, state::AigState};
+use crate::{chat_ui, prefs, sidebar, state::AigState, watcher};
 
 pub struct AigApp {
     state: AigState,
@@ -12,6 +12,7 @@ pub struct AigApp {
     /// New-chat dialog inputs.
     new_chat_dir: String,
     show_new_chat: bool,
+    watcher: Option<watcher::SessionWatcher>,
 }
 
 impl AigApp {
@@ -36,11 +37,20 @@ impl AigApp {
             });
         }
 
+        let watcher = {
+            let ctx = cc.egui_ctx.clone();
+            let paths = state.paths.clone();
+            Some(watcher::SessionWatcher::start(&paths, move || {
+                ctx.request_repaint();
+            }))
+        };
+
         AigApp {
             state,
             theme,
             new_chat_dir: String::new(),
             show_new_chat: false,
+            watcher,
         }
     }
 
@@ -51,6 +61,22 @@ impl AigApp {
 
 impl eframe::App for AigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Session file watcher: rescan when writes have been quiet.
+        if let Some(w) = &self.watcher {
+            if w.take_dirty() {
+                self.state.refresh();
+                if w.needs_retry() {
+                    // `~/.claude` appeared after startup — install the real watch.
+                    let ctx2 = ctx.clone();
+                    let paths = self.state.paths.clone();
+                    self.watcher = Some(watcher::SessionWatcher::start(&paths, move || {
+                        ctx2.request_repaint();
+                    }));
+                }
+            } else if w.pending() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         // Version probe result from the background thread.
         if let Some(v) = pending::take() {
             self.state.claude_version = Some(v);
@@ -224,6 +250,7 @@ impl AigApp {
 
     fn new_chat_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.show_new_chat;
+        let mut close_requested = false;
         // Known project folders (from the session index) for quick picking.
         let known_projects: Vec<std::path::PathBuf> = {
             let mut seen = std::collections::HashSet::new();
@@ -297,10 +324,11 @@ impl AigApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Start").clicked() {
+                        close_requested = true;
                         self.start_chat();
                     }
                     if ui.button("Cancel").clicked() {
-                        self.show_new_chat = false;
+                        close_requested = true;
                     }
                 });
                 if !self.state.claude_found {
@@ -312,11 +340,13 @@ impl AigApp {
                     );
                 }
             });
+        if close_requested {
+            open = false;
+        }
         self.show_new_chat = open;
     }
 
     fn start_chat(&mut self) {
-        self.show_new_chat = false;
         let dir = std::path::PathBuf::from(&self.new_chat_dir);
         let cwd = if dir.is_dir() { Some(dir) } else { None };
         let opts = aig_ipc::DriverOptions {
@@ -350,7 +380,7 @@ impl AigApp {
             ui.add_space(12.0);
             ui.label(
                 RichText::new(if self.state.index.total_sessions() == 0 {
-                    "No sessions found yet.\nUse claude-cli in a project, then press F5 to rescan."
+                    "No sessions found yet.\nSend a prompt in a claude session and it will appear here automatically."
                 } else {
                     "Pick a session on the left, or start a new chat."
                 })
