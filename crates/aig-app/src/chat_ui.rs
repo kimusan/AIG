@@ -66,14 +66,87 @@ fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '
 // ---------------------------------------------------------------------------
 
 pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
-    let mut folded = std::collections::HashSet::new();
+    // Reserve the composer FIRST (bottom panel), otherwise the transcript
+    // scroll area below would expand to fill all vertical space and push the
+    // composer off-screen — leaving no way to type.
+    egui::TopBottomPanel::bottom(egui::Id::new("chat_composer").with(chat.panel_key()))
+        .frame(
+            egui::Frame::new()
+                .fill(theme.bg)
+                .inner_margin(egui::Margin::symmetric(0, 6)),
+        )
+        .show_inside(ui, |ui| {
+            if let Some(err) = &chat.error {
+                egui::Frame::new()
+                    .fill(theme.tool_error)
+                    .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("claude process: {err}"))
+                                .color(theme.warning)
+                                .small(),
+                        );
+                    });
+                ui.add_space(4.0);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let send = egui::Button::new(
+                    egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
+                );
+                if ui
+                    .add_enabled(!chat.busy, send)
+                    .on_hover_text("Enter")
+                    .clicked()
+                {
+                    chat.send();
+                }
+                if chat.busy && ui.button("Interrupt").clicked() {
+                    chat.stop();
+                }
+                let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+                let output = egui::TextEdit::singleline(&mut chat.input)
+                    .id(input_id)
+                    .hint_text("Message claude… (Enter to send)")
+                    .desired_width(ui.available_width());
+                let resp = ui.add(output);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    chat.send();
+                    resp.request_focus();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.weak(format!(
+                    "in {}",
+                    chat.cwd
+                        .as_ref()
+                        .map(|c| c.display().to_string())
+                        .unwrap_or_else(|| "?".into())
+                ));
+                if let Some(m) = &chat.model {
+                    ui.weak(format!("· {m}"));
+                }
+                if chat.input_tokens > 0 || chat.output_tokens > 0 {
+                    ui.weak(format!("· {} in / {} out", chat.input_tokens, chat.output_tokens));
+                }
+                if chat.cost_usd > 0.0 {
+                    ui.weak(format!("· ${:.4}", chat.cost_usd));
+                }
+                if let Some(id) = &chat.session_id {
+                    ui.weak(format!("· session {id}"));
+                }
+            });
+        });
+
+    // Transcript fills the remaining space above the composer.
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for e in &chat.entries {
-                entry(ui, theme, e, &mut folded);
+                entry(ui, theme, e, &mut chat.folded);
             }
             if !chat.streaming_text.is_empty() {
                 assistant_frame(theme, ui, |ui| {
@@ -81,67 +154,6 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
                 });
             }
         });
-    if let Some(err) = &chat.error {
-        ui.add_space(4.0);
-        egui::Frame::new()
-            .fill(theme.tool_error)
-            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("claude process: {err}"))
-                        .color(theme.warning)
-                        .small(),
-                );
-            });
-    }
-
-    // Composer
-    ui.add_space(6.0);
-    ui.separator();
-    ui.horizontal(|ui| {
-        let send = egui::Button::new(
-            egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
-        );
-        if ui
-            .add_enabled(!chat.busy, send)
-            .on_hover_text("Shift+Enter")
-            .clicked()
-        {
-            chat.send();
-        }
-        if chat.busy && ui.button("Interrupt").clicked() {
-            chat.stop();
-        }
-        let output = egui::TextEdit::singleline(&mut chat.input)
-            .hint_text("Message claude… (/ commands, @file mentions)")
-            .desired_width(ui.available_width());
-        let resp = ui.add(output);
-        if resp.lost_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-        {
-            chat.send();
-            resp.request_focus();
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.weak(format!(
-            "in {}",
-            chat.cwd
-                .as_ref()
-                .map(|c| c.display().to_string())
-                .unwrap_or_else(|| "?".into())
-        ));
-        if let Some(m) = &chat.model {
-            ui.weak(format!("· {m}"));
-        }
-        if chat.input_tokens > 0 || chat.output_tokens > 0 {
-            ui.weak(format!("· {} in / {} out", chat.input_tokens, chat.output_tokens));
-        }
-        if chat.cost_usd > 0.0 {
-            ui.weak(format!("· ${:.4}", chat.cost_usd));
-        }
-    });
 }
 
 fn markdown_open_tail(ui: &mut egui::Ui, theme: &Theme, text: &str) {
@@ -488,4 +500,74 @@ fn strip_fence(content: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{user_entry, ChatTab};
+    use aig_ipc::DriverOptions;
+    use std::path::PathBuf;
+
+    /// Regression test for the invisible-composer bug: the transcript
+    /// ScrollArea (auto_shrink(false)) must not consume the space the
+    /// composer needs. Renders a real ChatTab headlessly with a long
+    /// transcript and asserts the input field gets visible space.
+    #[test]
+    fn composer_visible_with_long_transcript() {
+        // /bin/cat stands in for claude: spawns fine, exits immediately —
+        // the test only exercises layout, not IPC.
+        let opts = DriverOptions {
+            claude_path: Some(PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "layout-test".into()).unwrap();
+        for _ in 0..200 {
+            chat.entries.push(user_entry("a long line of conversation text"));
+        }
+        // Let the cat stand-in exit and drain its events so the composer
+        // content (incl. the error banner) is stable before we render —
+        // egui auto-height panels converge one frame after content changes.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        chat.poll();
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+        let mut central_rect = egui::Rect::NOTHING;
+        // egui auto-height panels converge one frame after their content
+        // settles, and read_response() reports the previous pass's rects —
+        // so render 3 frames and assert steady state.
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    central_rect = ui.max_rect();
+                    show_chat(ui, &theme, &mut chat);
+                });
+            });
+        }
+
+        let resp = ctx
+            .read_response(input_id)
+            .expect("composer input widget was never rendered");
+        let rect = resp.rect;
+        assert!(
+            rect.height() > 8.0,
+            "composer input has no height: {rect:?}"
+        );
+        assert!(
+            rect.bottom() <= central_rect.bottom() + 1.0,
+            "composer input is cut off below the panel: {rect:?} vs {central_rect:?}"
+        );
+        // It must sit in the lower part of the panel, not under the fold.
+        assert!(
+            rect.bottom() > central_rect.bottom() - 200.0,
+            "composer input is not near the bottom: {rect:?} vs {central_rect:?}"
+        );
+
+        chat.stop();
+    }
 }

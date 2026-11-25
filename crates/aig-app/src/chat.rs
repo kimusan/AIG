@@ -18,6 +18,8 @@ pub struct ChatTab {
     pub output_tokens: u64,
     pub busy: bool,
     pub error: Option<String>,
+    /// Persistent fold state for tool cards / thinking blocks.
+    pub folded: std::collections::HashSet<String>,
 }
 
 impl ChatTab {
@@ -38,7 +40,18 @@ impl ChatTab {
             output_tokens: 0,
             busy: false,
             error: None,
+            folded: Default::default(),
         })
+    }
+
+    /// Stable identity for egui panel ids ( survives the session-id arriving
+    /// mid-conversation).
+    pub fn panel_key(&self) -> String {
+        format!(
+            "{}-{:?}",
+            self.title,
+            self.cwd.as_ref().map(|c| c.display().to_string())
+        )
     }
 
     /// Drain driver events into the transcript. Call every frame.
