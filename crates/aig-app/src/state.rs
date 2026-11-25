@@ -29,6 +29,15 @@ impl OpenSession {
     }
 }
 
+/// One search result: where the hit is, and the text around it.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub session: aig_core::SessionSummary,
+    /// "user" | "assistant" | "tool"
+    pub role: &'static str,
+    pub snippet: String,
+}
+
 #[derive(Default)]
 pub struct AigState {
     pub paths: ClaudePaths,
@@ -46,6 +55,10 @@ pub struct AigState {
     pub status: String,
     pub claude_version: Option<String>,
     pub claude_found: bool,
+    /// Sidebar mode: project-grouped session list vs. search results.
+    pub search_mode: bool,
+    pub search_query: String,
+    pub search_results: Vec<SearchHit>,
 }
 
 impl AigState {
@@ -147,6 +160,93 @@ impl AigState {
             self.active_session = self.open_sessions.len().checked_sub(1);
         }
     }
+
+    /// Full-text search across every indexed session's transcript.
+    ///
+    /// Scans user text, assistant text blocks, and tool results
+    /// (case-insensitive substring). Results are capped; snippets show the
+    /// matching line trimmed around the hit.
+    pub fn run_search(&mut self) {
+        let query = self.search_query.trim().to_lowercase();
+        let mut results: Vec<SearchHit> = Vec::new();
+        if query.is_empty() {
+            self.search_results = results;
+            return;
+        }
+        const MAX_HITS: usize = 100;
+        const MAX_PER_SESSION: usize = 5;
+
+        'sessions: for project in &self.index.projects {
+            for summary in &project.sessions {
+                let entries = aig_core::sessions::load_transcript(&summary.file_path);
+                let mut hits_in_session = 0;
+                for e in &entries {
+                    for (role, text) in searchable_text(e) {
+                        if let Some(snippet) = snippet_around(&text, &query) {
+                            results.push(SearchHit {
+                                session: summary.clone(),
+                                role,
+                                snippet,
+                            });
+                            hits_in_session += 1;
+                        }
+                        if results.len() >= MAX_HITS {
+                            break 'sessions;
+                        }
+                        if hits_in_session >= MAX_PER_SESSION {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.search_results = results;
+    }
+}
+
+/// Extract (role, text) pairs searched in one transcript entry.
+fn searchable_text(e: &TranscriptEntry) -> Vec<(&'static str, String)> {
+    use aig_core::{TranscriptContent, UserContent};
+    let mut out = Vec::new();
+    match &e.content {
+        Some(TranscriptContent::User(UserContent::Text(t))) => {
+            out.push(("user", t.clone()));
+        }
+        Some(TranscriptContent::User(UserContent::Blocks(blocks))) => {
+            for b in blocks {
+                if let aig_core::ContentBlock::ToolResult { content, .. } = b {
+                    out.push(("tool", content.clone()));
+                }
+            }
+        }
+        Some(TranscriptContent::Assistant(blocks)) => {
+            for b in blocks {
+                if let aig_core::ContentBlock::Text(t) = b {
+                    out.push(("assistant", t.clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// One-line snippet around the first case-insensitive match, or None.
+fn snippet_around(text: &str, query: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let pos = lower.find(query)?;
+    // The line containing the match.
+    let line_start = text[..pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let line_end = text[pos..]
+        .find('\n')
+        .map(|p| pos + p)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+    let mut s: String = line.trim().chars().take(120).collect();
+    if line.trim().chars().count() > 120 {
+        s.push('…');
+    }
+    Some(s)
 }
 
 #[cfg(test)]
@@ -212,6 +312,34 @@ mod tests {
         fs::write(&file, doubled).unwrap();
         state.refresh();
         assert!(state.open_sessions[0].folded.contains("keep"));
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn search_finds_hits_with_snippets() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+
+        state.search_query = "FIRST question".into();
+        state.run_search();
+        assert_eq!(state.search_results.len(), 1);
+        let hit = &state.search_results[0];
+        assert_eq!(hit.role, "user");
+        assert_eq!(hit.session.session_id, "s1");
+        assert!(hit.snippet.to_lowercase().contains("first question"));
+
+        state.search_query = "nonexistent-thing".into();
+        state.run_search();
+        assert!(state.search_results.is_empty());
+
+        state.search_query = "   ".into();
+        state.run_search();
+        assert!(state.search_results.is_empty());
 
         fs::remove_dir_all(&home).ok();
     }

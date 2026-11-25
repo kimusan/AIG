@@ -8,6 +8,27 @@ use aig_render::Theme;
 use crate::state::AigState;
 
 pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(!state.search_mode, RichText::new("Sessions").small().strong())
+            .clicked()
+        {
+            state.search_mode = false;
+        }
+        if ui
+            .selectable_label(state.search_mode, RichText::new("Search").small().strong())
+            .clicked()
+        {
+            state.search_mode = true;
+        }
+    });
+    ui.add_space(4.0);
+
+    if state.search_mode {
+        search_panel(state, ui, theme);
+        return;
+    }
+
     let mut clicked: Option<SessionSummary> = None;
     let active_session_id: Option<String> = state
         .active_session
@@ -34,6 +55,81 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         }
     });
 
+    if let Some(session) = clicked {
+        state.open_session(session);
+    }
+}
+
+fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let mut run = false;
+    ui.horizontal(|ui| {
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut state.search_query)
+                .hint_text("Search all sessions…")
+                .desired_width(ui.available_width() - 80.0),
+        );
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            run = true;
+        }
+        if ui.button("Find").clicked() {
+            run = true;
+        }
+    });
+    if run {
+        state.run_search();
+    }
+
+    let mut clicked: Option<SessionSummary> = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if state.search_results.is_empty() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(if state.search_query.trim().is_empty() {
+                    "Type a query and press Enter."
+                } else if state.search_results.is_empty() {
+                    "No matches."
+                } else {
+                    ""
+                })
+                .small()
+                .color(theme.text_faint),
+            );
+        }
+        for hit in &state.search_results {
+            egui::Frame::new()
+                .fill(theme.tool_card)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("[{}]", hit.role))
+                                .small()
+                                .color(theme.accent),
+                        );
+                        ui.label(
+                            RichText::new(truncate(&hit.session.title, 30))
+                                .small()
+                                .color(theme.text),
+                        );
+                    });
+                    let resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(&hit.snippet)
+                                .small()
+                                .color(theme.text_dim),
+                        )
+                        .wrap(),
+                    );
+                    if resp.interact(egui::Sense::click()).clicked() {
+                        clicked = Some(hit.session.clone());
+                    }
+                });
+            ui.add_space(3.0);
+        }
+    });
     if let Some(session) = clicked {
         state.open_session(session);
     }
