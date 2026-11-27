@@ -116,9 +116,13 @@ impl eframe::App for AigApp {
         }
         self.theme = theme;
 
+        // egui panels must be shown before the CentralPanel: the central
+        // panel does NOT shrink available_rect (windows may cover it), so a
+        // bottom panel shown after it lays out over the central panel's
+        // bottom strip — hiding the chat composer under the status bar.
         self.top_bar(ctx);
-        self.body(ctx);
         self.status_bar(ctx);
+        self.body(ctx);
 
         if self.state.show_prefs {
             prefs::show(&mut self.state, ctx, &self.theme);

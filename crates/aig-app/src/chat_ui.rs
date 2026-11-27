@@ -712,11 +712,28 @@ mod tests {
 
         let input_id = egui::Id::new("chat_input").with(chat.panel_key());
         let mut central_rect = egui::Rect::NOTHING;
+        let mut status_bar_rect = egui::Rect::NOTHING;
         // The composer is laid out bottom-up and measured in the same frame,
         // so it must be correctly placed on the FIRST frame — no convergence
         // window. (A lagging panel stays off-screen until the next repaint,
         // which may never come while the app is idle.)
+        //
+        // The frame replicates the full app panel structure, in the same
+        // order as `AigApp::update`: top bar, status bar, sidebar, central.
+        // The status bar must be shown BEFORE the central panel — the central
+        // panel does not shrink `available_rect`, so a bottom panel shown
+        // after it overlays the composer (the original on-screen bug).
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+                ui.label("top");
+            });
+            egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+                status_bar_rect = ui.max_rect();
+                ui.label("status");
+            });
+            egui::SidePanel::left("sidebar").show(ctx, |ui| {
+                ui.label("sidebar");
+            });
             egui::CentralPanel::default().show(ctx, |ui| {
                 central_rect = ui.max_rect();
                 show_chat(ui, &theme, &mut chat);
@@ -739,6 +756,11 @@ mod tests {
         assert!(
             rect.bottom() > central_rect.bottom() - 200.0,
             "composer input is not near the bottom: {rect:?} vs {central_rect:?}"
+        );
+        // And it must not be covered by the status bar.
+        assert!(
+            !rect.intersects(status_bar_rect),
+            "composer input is overlapped by the status bar: {rect:?} vs {status_bar_rect:?}"
         );
 
         chat.stop();
