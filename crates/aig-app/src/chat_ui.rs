@@ -83,6 +83,16 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
         ui.add_space(4.0);
     });
 
+    // Minimap strip on the right edge: one tick per transcript entry
+    // (tool calls accent-colored), click to jump to that entry. Added
+    // before the toolbar so it reserves its slim width from everything
+    // that follows.
+    egui::SidePanel::right(egui::Id::new("session_minimap").with(&session.summary.session_id))
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_width(14.0)
+        .show_inside(ui, |ui| minimap(ui, theme, session));
+
     // Toolbar: laid out FIRST in the remaining space (top-down), so the
     // fold/export/fork/compare buttons always get their space.
     let mut export_clicked = false;
@@ -122,6 +132,21 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             .clicked()
         {
             session.compare_requested = true;
+        }
+        ui.separator();
+        if ui
+            .button("↑ tool")
+            .on_hover_text("Jump to the previous tool call")
+            .clicked()
+        {
+            session.jump_to_tool(false);
+        }
+        if ui
+            .button("↓ tool")
+            .on_hover_text("Jump to the next tool call")
+            .clicked()
+        {
+            session.jump_to_tool(true);
         }
         if session.summary.is_live() {
             ui.label(egui::RichText::new("● live").small().color(theme.live));
@@ -201,13 +226,19 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
 }
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
-    // Fold ids are per block ("{uuid}:{block_index}" — see entry/block_ui),
-    // not per entry, so enumerate the foldable blocks of each message. A
-    // plain uuid here would match nothing, making "Unfold all" insert dead
-    // ids — i.e. fold everything.
-    //
-    // Collapsible blocks: assistant Thinking / ToolUse / Unknown, and user
-    // ToolResult / Unknown (plain text and images are always visible).
+    // Fold ids are per block ("{uuid}:{block_index}" — see
+    // entry/block_ui), not per entry, so enumerate the foldable blocks of
+    // each message. A plain uuid here would match nothing, making "Unfold
+    // all" insert dead ids — i.e. fold everything.
+    entries.iter().flat_map(entry_foldable_ids)
+}
+
+/// Foldable-block ids of one entry ("{uuid}:{block_index}" for each
+/// collapsible block).
+///
+/// Collapsible blocks: assistant Thinking / ToolUse / Unknown, and user
+/// ToolResult / Unknown (plain text and images are always visible).
+pub(crate) fn entry_foldable_ids(e: &TranscriptEntry) -> impl Iterator<Item = String> + '_ {
     use aig_core::UserContent;
     let foldable = |b: &ContentBlock| {
         matches!(
@@ -218,22 +249,121 @@ fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '
                 | ContentBlock::Unknown(_)
         )
     };
-    entries
-        .iter()
-        .filter_map(|e| match &e.content {
-            Some(TranscriptContent::Assistant(blocks)) => {
-                Some((e.uuid.clone(), blocks.iter().enumerate()))
+    let blocks: Box<dyn Iterator<Item = (String, usize, &ContentBlock)>> = match &e.content {
+        Some(TranscriptContent::Assistant(bs)) => Box::new(
+            bs.iter()
+                .enumerate()
+                .map(move |(bi, b)| (e.uuid.clone(), bi, b)),
+        ),
+        Some(TranscriptContent::User(UserContent::Blocks(bs))) => Box::new(
+            bs.iter()
+                .enumerate()
+                .map(move |(bi, b)| (e.uuid.clone(), bi, b)),
+        ),
+        _ => Box::new(std::iter::empty()),
+    };
+    blocks
+        .filter(move |(_, _, b)| foldable(b))
+        .map(|(uuid, bi, _)| format!("{uuid}:{bi}"))
+}
+
+// ---------------------------------------------------------------------------
+// Minimap (session structure strip)
+
+/// Right-edge minimap: every transcript entry is one tick, colored by what
+/// it is (user turns, assistant text, tool calls, bookkeeping). Clicking a
+/// tick highlights and scrolls to that entry — a map of the conversation
+/// for long sessions.
+fn minimap(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
+    let n = session.entries.len();
+    if n == 0 {
+        return;
+    }
+    let size = egui::vec2(ui.available_width(), ui.available_height());
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    // Sub-pixel steps are fine: with more entries than pixels the ticks
+    // blend, but hit-testing stays exact.
+    let step = rect.height() / n as f32;
+    let painter = ui.painter_at(rect);
+    for (i, e) in session.entries.iter().enumerate() {
+        let Some(color) = minimap_color(theme, e) else {
+            continue; // hidden bookkeeping lines leave gaps
+        };
+        let seg = minimap_segment(rect, step, i);
+        painter.rect_filled(seg, 0.0, color);
+    }
+    // Outline the currently highlighted entry (search hit, tool jump or a
+    // minimap click) so the map shows where you are.
+    if let Some(h) = &session.highlight {
+        if let Some(i) = session.entries.iter().position(|e| e.uuid == *h) {
+            let seg = minimap_segment(rect, step, i);
+            painter.rect_stroke(
+                seg,
+                0.0,
+                egui::Stroke::new(1.0_f32, theme.text),
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+    if resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let i = minimap_hit(rect, step, n, pos);
+            session.highlight = Some(session.entries[i].uuid.clone());
+            session.jump_pending = true;
+        }
+    }
+    resp.on_hover_text("Session minimap — click to jump to an entry");
+}
+
+/// Vertical slice of entry `i` inside the minimap strip.
+fn minimap_segment(rect: egui::Rect, step: f32, i: usize) -> egui::Rect {
+    let y = rect.top() + step * i as f32;
+    egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 3.0, y + step * 0.15),
+        egui::pos2(rect.right() - 3.0, y + step * 0.85),
+    )
+}
+
+/// Which entry a minimap click at `pos` targets.
+fn minimap_hit(rect: egui::Rect, step: f32, n: usize, pos: egui::Pos2) -> usize {
+    let rel = (pos.y - rect.top()).max(0.0);
+    ((rel / step).floor() as usize).min(n - 1)
+}
+
+/// Tick color for one entry: None = leave a gap.
+fn minimap_color(theme: &Theme, e: &TranscriptEntry) -> Option<egui::Color32> {
+    use aig_core::{ContentBlock, TranscriptContent, UserContent};
+    if e.is_sidechain {
+        return Some(theme.thinking); // subagent traces read as one block
+    }
+    match &e.content {
+        Some(TranscriptContent::User(UserContent::Text(_))) => Some(theme.user_bubble),
+        Some(TranscriptContent::User(UserContent::Blocks(bs))) => {
+            if bs
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            {
+                Some(theme.accent)
+            } else {
+                Some(theme.user_bubble)
             }
-            Some(TranscriptContent::User(UserContent::Blocks(blocks))) => {
-                Some((e.uuid.clone(), blocks.iter().enumerate()))
+        }
+        Some(TranscriptContent::Assistant(bs)) => {
+            if bs.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })) {
+                Some(theme.accent)
+            } else {
+                Some(theme.text_dim)
             }
-            _ => None,
-        })
-        .flat_map(move |(uuid, blocks)| {
-            blocks
-                .filter(move |(_, b)| foldable(b))
-                .map(move |(bi, _)| format!("{uuid}:{bi}"))
-        })
+        }
+        Some(TranscriptContent::Summary(_)) => None,
+        None => match aig_core::sessions::meta_line(e) {
+            // Real conversation lines without parsed content (malformed
+            // fallback) still mark; hidden bookkeeping doesn't.
+            None => Some(theme.text_dim),
+            Some(aig_core::sessions::MetaLine::Hidden) => None,
+            Some(_) => Some(theme.text_faint),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,6 +1229,7 @@ mod meta_render_tests {
             needs_attention: false,
             highlight: None,
             jump_pending: false,
+            tool_cursor: None,
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
             resume_request: None,
@@ -1293,6 +1424,77 @@ mod meta_render_tests {
         let session = session_with(&lines);
         let ids: Vec<String> = foldable_ids(&session.entries).collect();
         assert_eq!(ids, vec!["u1:0".to_string()], "got {ids:?}");
+    }
+
+    /// Minimap colors classify the conversation structure: tool traffic
+    /// accent, user bubbles, assistant text dim, hidden bookkeeping gaps.
+    #[test]
+    fn minimap_colors_and_hit_testing() {
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"q"},"uuid":"u1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]},"uuid":"a1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]},"uuid":"a2"}"#,
+            r#"{"type":"attachment","attachment":{"type":"environment"},"uuid":"v1"}"#,
+        ];
+        let session = session_with(&lines);
+        assert_eq!(
+            minimap_color(&theme, &session.entries[0]),
+            Some(theme.user_bubble)
+        );
+        assert_eq!(
+            minimap_color(&theme, &session.entries[1]),
+            Some(theme.accent)
+        );
+        assert_eq!(
+            minimap_color(&theme, &session.entries[2]),
+            Some(theme.text_dim)
+        );
+        assert_eq!(
+            minimap_color(&theme, &session.entries[3]),
+            Some(theme.text_faint),
+            "meta notes are faint ticks"
+        );
+
+        // Hit testing maps click positions onto entries, clamped at the
+        // edges; sub-pixel sessions still resolve exactly.
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(14.0, 100.0));
+        let step = rect.height() / 4.0;
+        assert_eq!(minimap_hit(rect, step, 4, egui::pos2(7.0, 0.0)), 0);
+        assert_eq!(minimap_hit(rect, step, 4, egui::pos2(7.0, 26.0)), 1);
+        assert_eq!(minimap_hit(rect, step, 4, egui::pos2(7.0, 99.9)), 3);
+        assert_eq!(
+            minimap_hit(rect, step, 4, egui::pos2(7.0, 500.0)),
+            3,
+            "clamped"
+        );
+    }
+
+    /// The minimap panel renders as part of show_session (the session
+    /// layout test covers the whole view); this pins the interaction
+    /// contract: a click resolves to an entry and marks highlight + jump.
+    /// Exercised through minimap_hit + the highlight assignment the click
+    /// handler performs, since egui panel rects aren't exposed to tests.
+    #[test]
+    fn minimap_click_marks_highlight_and_jump() {
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"first"},"uuid":"u1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"second"},"uuid":"u2"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"third"},"uuid":"u3"}"#,
+        ];
+        let mut session = session_with(&lines);
+        assert!(session.highlight.is_none());
+
+        // What the click handler does, with a click 75% down the strip.
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(14.0, 120.0));
+        let step = rect.height() / session.entries.len() as f32;
+        let pos = egui::pos2(7.0, rect.top() + rect.height() * 0.75);
+        let i = minimap_hit(rect, step, session.entries.len(), pos);
+        session.highlight = Some(session.entries[i].uuid.clone());
+        session.jump_pending = true;
+
+        assert_eq!(session.highlight.as_deref(), Some("u3"));
+        assert!(session.jump_pending);
     }
 
     /// Search-hit highlight: the highlighted entry gets an outlined frame,

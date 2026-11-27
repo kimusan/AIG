@@ -35,6 +35,9 @@ pub struct OpenSession {
     /// Scroll the highlighted entry into view on the next frame (once per
     /// jump — the highlight itself stays until dismissed).
     pub jump_pending: bool,
+    /// Cursor into the tool-call landmarks for sticky tool navigation
+    /// (↑/↓ tool); None = before the first tool call.
+    pub tool_cursor: Option<usize>,
     /// Up/Down prompt recall for the composer (CLI per-project history +
     /// prompts sent through it).
     pub history: crate::input_history::InputHistory,
@@ -46,6 +49,59 @@ pub struct OpenSession {
 }
 
 impl OpenSession {
+    /// Entry uuids carrying tool calls or tool results — the landmarks
+    /// sticky tool navigation jumps between.
+    fn tool_landmark_uuids(&self) -> Vec<String> {
+        use aig_core::{ContentBlock, TranscriptContent, UserContent};
+        let has_tool = |blocks: &Vec<ContentBlock>| {
+            blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+                )
+            })
+        };
+        self.entries
+            .iter()
+            .filter(|e| match &e.content {
+                Some(TranscriptContent::Assistant(blocks)) => has_tool(blocks),
+                Some(TranscriptContent::User(UserContent::Blocks(blocks))) => has_tool(blocks),
+                _ => false,
+            })
+            .map(|e| e.uuid.clone())
+            .collect()
+    }
+
+    /// Jump to the next (`forward`) or previous tool-call entry: moves the
+    /// tool cursor, highlights the target, queues the scroll and opens the
+    /// target's collapsible blocks (they default to folded, and landing on
+    /// an invisible card would defeat the jump). Stepping back before the
+    /// first landmark just clears the highlight.
+    pub fn jump_to_tool(&mut self, forward: bool) {
+        let landmarks = self.tool_landmark_uuids();
+        if landmarks.is_empty() {
+            return;
+        }
+        let next = match (self.tool_cursor, forward) {
+            (None, true) => Some(0),
+            (Some(i), true) => Some((i + 1).min(landmarks.len() - 1)),
+            (Some(i), false) => i.checked_sub(1),
+            (None, false) => None,
+        };
+        self.tool_cursor = next;
+        match next {
+            Some(i) => {
+                let uuid = landmarks[i].clone();
+                if let Some(e) = self.entries.iter().find(|e| e.uuid == uuid) {
+                    self.folded.extend(crate::chat_ui::entry_foldable_ids(e));
+                }
+                self.highlight = Some(uuid);
+                self.jump_pending = true;
+            }
+            None => self.highlight = None,
+        }
+    }
+
     /// Fold/unfold every collapsible block. Collapsibles default to folded
     /// (claude-cli convention); the set stores the blocks the user opened,
     /// so folding all clears it and unfolding all marks every foldable id
@@ -285,6 +341,7 @@ impl AigState {
             needs_attention: false,
             highlight: None,
             jump_pending: false,
+            tool_cursor: None,
             composer_input: String::new(),
             resume_request: None,
         });
@@ -897,5 +954,73 @@ mod tests {
         assert_eq!(state.split, Some((0, 1)));
 
         fs::remove_dir_all(&home).ok();
+    }
+
+    /// Sticky tool navigation: ↑/↓ walk the tool-call landmarks in order,
+    /// each jump highlights + queues the scroll and opens the target's
+    /// collapsible blocks; stepping back before the first clears the
+    /// highlight. Plain-text turns are not landmarks.
+    #[test]
+    fn jump_to_tool_walks_landmarks() {
+        let lines = [
+            r#"{"type":"user","sessionId":"s1","uuid":"u1","message":{"role":"user","content":"first question"}}"#,
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]}}"#,
+            r#"{"type":"user","sessionId":"s1","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"out"}]}}"#,
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a2","message":{"role":"assistant","content":[{"type":"text","text":"all done"}]}}"#,
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a3","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        ];
+        let bytes: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+            .collect();
+        let mut s = OpenSession {
+            entries: aig_core::sessions::parse_transcript_bytes(&bytes),
+            ..Default::default()
+        };
+
+        s.jump_to_tool(true);
+        assert_eq!(s.highlight.as_deref(), Some("a1"), "first landmark");
+        assert_eq!(s.tool_cursor, Some(0));
+        assert!(
+            s.folded.contains("a1:1"),
+            "the landed-on tool card must be opened (collapsibles default folded)"
+        );
+        assert!(s.jump_pending);
+
+        s.jump_to_tool(true);
+        assert_eq!(
+            s.highlight.as_deref(),
+            Some("u2"),
+            "tool results are landmarks"
+        );
+        s.jump_to_tool(true);
+        assert_eq!(
+            s.highlight.as_deref(),
+            Some("a3"),
+            "a2 (plain text) is skipped"
+        );
+
+        // Clamped at the last landmark.
+        s.jump_to_tool(true);
+        assert_eq!(s.highlight.as_deref(), Some("a3"));
+        assert_eq!(s.tool_cursor, Some(2));
+
+        // Walking back lands on the previous landmark each step, and
+        // before the first the highlight clears.
+        s.jump_to_tool(false);
+        assert_eq!(s.highlight.as_deref(), Some("u2"));
+        s.jump_to_tool(false);
+        s.jump_to_tool(false);
+        assert_eq!(s.highlight, None, "stepping before the first clears");
+
+        // No tool calls at all: navigation is a no-op.
+        let mut plain = OpenSession {
+            entries: aig_core::sessions::parse_transcript_bytes(
+                b"{\"type\":\"user\",\"sessionId\":\"s9\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+            ),
+            ..Default::default()
+        };
+        plain.jump_to_tool(true);
+        assert_eq!(plain.highlight, None);
     }
 }
