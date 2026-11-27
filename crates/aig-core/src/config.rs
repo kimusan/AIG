@@ -297,13 +297,29 @@ pub fn prompt_history(paths: &ClaudePaths, project: Option<&Path>) -> Vec<Prompt
 /// - The new content is written to a temp file and renamed over the target
 ///   so a crash mid-write can't leave a truncated settings file.
 pub fn write_user_settings(paths: &ClaudePaths, json: &str) -> Result<(), String> {
+    write_settings_file(&paths.user_settings(), json)
+}
+
+/// Write a project's `.claude/settings.local.json` (permission rules,
+/// local-only overrides). Same validation, backup and atomic rename as
+/// [`write_user_settings`]; the `.claude` directory is created if missing.
+pub fn write_project_local_settings(project_dir: &Path, json: &str) -> Result<(), String> {
+    write_settings_file(
+        &project_dir.join(".claude").join("settings.local.json"),
+        json,
+    )
+}
+
+/// Shared settings writer: `json` must parse as a JSON object; the previous
+/// file is preserved as `<name>.bak`; the write goes through a temp file and
+/// rename so a crash mid-write can't leave a truncated settings file.
+fn write_settings_file(target: &Path, json: &str) -> Result<(), String> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
     if !value.is_object() {
         return Err("settings must be a JSON object".to_string());
     }
 
-    let target = paths.user_settings();
     let parent = target
         .parent()
         .ok_or_else(|| "settings path has no parent dir".to_string())?;
@@ -311,7 +327,7 @@ pub fn write_user_settings(paths: &ClaudePaths, json: &str) -> Result<(), String
         .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
 
     // Backup the previous version before overwriting.
-    if let Ok(previous) = std::fs::read_to_string(&target) {
+    if let Ok(previous) = std::fs::read_to_string(target) {
         let bak = target.with_extension("json.bak");
         std::fs::write(&bak, previous)
             .map_err(|e| format!("cannot write backup {}: {e}", bak.display()))?;
@@ -319,15 +335,118 @@ pub fn write_user_settings(paths: &ClaudePaths, json: &str) -> Result<(), String
 
     let tmp = target.with_extension("json.tmp");
     std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &target)
+    std::fs::rename(&tmp, target)
         .or_else(|_| {
             // Windows: rename over an existing file fails; fall back to a
             // plain replace (the backup already protects the old content).
-            std::fs::remove_file(&target)?;
-            std::fs::rename(&tmp, &target)
+            std::fs::remove_file(target)?;
+            std::fs::rename(&tmp, target)
         })
         .map_err(|e| format!("cannot replace {}: {e}", target.display()))?;
     Ok(())
+}
+
+/// Permission rules from a settings object: `permissions.allow` / `deny` /
+/// `ask` string arrays (missing or malformed pieces come back empty).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PermissionRules {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub ask: Vec<String>,
+}
+
+impl PermissionRules {
+    pub fn from_settings(settings: &serde_json::Value) -> Self {
+        let list = |key: &str| -> Vec<String> {
+            settings
+                .get("permissions")
+                .and_then(|p| p.get(key))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| r.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            allow: list("allow"),
+            deny: list("deny"),
+            ask: list("ask"),
+        }
+    }
+
+    /// Write the three lists back into a settings object, replacing only
+    /// the `allow`/`deny`/`ask` keys. Other keys in `permissions`
+    /// (`defaultMode`, `additionalDirectories`, …) and every other
+    /// settings key are preserved; empty lists remove their key.
+    pub fn apply_to(&self, settings: &mut serde_json::Value) {
+        let Some(obj) = settings.as_object_mut() else {
+            return;
+        };
+        let lists = [
+            ("allow", &self.allow),
+            ("deny", &self.deny),
+            ("ask", &self.ask),
+        ];
+        let perms = if lists.iter().any(|(_, r)| !r.is_empty()) {
+            let perms = obj
+                .entry("permissions")
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if !perms.is_object() {
+                *perms = serde_json::Value::Object(serde_json::Map::new());
+            }
+            perms.as_object_mut().unwrap()
+        } else {
+            match obj.get_mut("permissions") {
+                Some(p) if p.is_object() => p.as_object_mut().unwrap(),
+                _ => return,
+            }
+        };
+        for (key, rules) in lists {
+            if rules.is_empty() {
+                perms.remove(key);
+            } else {
+                perms.insert(
+                    key.to_string(),
+                    serde_json::Value::Array(
+                        rules
+                            .iter()
+                            .map(|r| serde_json::Value::String(r.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// A syntactically valid permission rule: `Tool`, `Tool(spec)` or a bare
+/// spec-less token — e.g. `Bash`, `Bash(npm run test:*)`, `Read(~/.zshrc)`,
+/// `mcp__github__*`. Tool names are alphanumeric/underscore/`*`; specs may
+/// contain almost anything but must not be empty or contain newlines.
+pub fn valid_permission_rule(rule: &str) -> bool {
+    let rule = rule.trim();
+    if rule.is_empty() || rule.contains('\n') || rule.contains('\r') {
+        return false;
+    }
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '*')
+    };
+    match (rule.find('('), rule.rfind(')')) {
+        (Some(open), Some(close)) => {
+            open > 0
+                && open < close
+                && close == rule.len() - 1
+                && token(&rule[..open])
+                && !rule[open + 1..close].trim().is_empty()
+        }
+        (None, None) => token(rule),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -481,5 +600,112 @@ mod prompt_history_tests {
         assert!(prompt_history(&paths, Some(Path::new("/home/u/proj"))).is_empty());
         fs::remove_dir_all(&bare).unwrap();
         fs::remove_dir_all(&home).ok();
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rules_roundtrip_settings() {
+        let settings = json!({
+            "model": "sonnet",
+            "permissions": {
+                "defaultMode": "acceptEdits",
+                "allow": ["Bash", "Read(~/.zshrc)"],
+                "deny": ["Bash(rm:*)"],
+                "additionalDirectories": ["../shared"]
+            }
+        });
+        let rules = PermissionRules::from_settings(&settings);
+        assert_eq!(rules.allow, vec!["Bash", "Read(~/.zshrc)"]);
+        assert_eq!(rules.deny, vec!["Bash(rm:*)"]);
+        assert!(rules.ask.is_empty());
+
+        // Apply into an object that already has other permissions keys:
+        // only the three rule lists change, everything else survives.
+        let mut out =
+            json!({"model": "opus", "permissions": {"defaultMode": "plan", "ask": ["WebFetch"]}});
+        rules.apply_to(&mut out);
+        assert_eq!(out["model"], "opus");
+        assert_eq!(out["permissions"]["defaultMode"], "plan");
+        assert_eq!(
+            out["permissions"]["allow"],
+            settings["permissions"]["allow"]
+        );
+        assert_eq!(out["permissions"]["deny"], settings["permissions"]["deny"]);
+        assert!(
+            out["permissions"].get("ask").is_none(),
+            "empty list removes its key"
+        );
+
+        // Clearing every list removes the three keys but keeps the rest.
+        let mut cleared = out.clone();
+        PermissionRules::default().apply_to(&mut cleared);
+        assert!(cleared["permissions"].get("allow").is_none());
+        assert!(cleared["permissions"].get("deny").is_none());
+        assert_eq!(cleared["permissions"]["defaultMode"], "plan");
+
+        // Missing permissions -> empty rules; apply with nothing -> no key.
+        let mut bare = json!({});
+        assert!(PermissionRules::from_settings(&bare) == PermissionRules::default());
+        PermissionRules::default().apply_to(&mut bare);
+        assert!(bare.get("permissions").is_none());
+    }
+
+    #[test]
+    fn rule_validation() {
+        for ok in [
+            "Bash",
+            "Bash(npm run test:*)",
+            "Read(~/.zshrc)",
+            "WebFetch(domain:example.com)",
+            "mcp__github__create_issue",
+            "mcp__github__*",
+        ] {
+            assert!(valid_permission_rule(ok), "{ok} should be valid");
+        }
+        for bad in [
+            "",
+            "   ",
+            "Bash(",
+            "Bash)",
+            "(no-tool)",
+            "with space",
+            "a\nb",
+        ] {
+            assert!(!valid_permission_rule(bad), "{bad:?} should be invalid");
+        }
+    }
+
+    #[test]
+    fn project_local_writer_preserves_and_backs_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "aig-perm-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(write_project_local_settings(&dir, "not json").is_err());
+        assert!(write_project_local_settings(&dir, "[1,2]").is_err());
+
+        write_project_local_settings(&dir, r#"{"model":"sonnet"}"#).unwrap();
+        let target = dir.join(".claude/settings.local.json");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            r#"{"model":"sonnet"}"#
+        );
+
+        write_project_local_settings(&dir, r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"model":"opus"}"#);
+        // Previous version preserved as .bak.
+        assert_eq!(
+            fs::read_to_string(dir.join(".claude/settings.local.json.bak")).unwrap(),
+            r#"{"model":"sonnet"}"#
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
