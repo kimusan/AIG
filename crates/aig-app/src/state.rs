@@ -19,6 +19,8 @@ pub struct OpenSession {
     pub loaded_size: u64,
     /// Last export error, shown once above the transcript.
     pub export_error: Option<String>,
+    /// Set by the Fork button; consumed by the app layer.
+    pub fork_requested: bool,
 }
 
 impl OpenSession {
@@ -145,6 +147,7 @@ impl AigState {
             auto_scroll: true,
             loaded_size,
             export_error: None,
+            fork_requested: false,
         });
         self.active_session = Some(self.open_sessions.len() - 1);
     }

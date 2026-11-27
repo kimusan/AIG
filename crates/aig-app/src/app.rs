@@ -246,10 +246,51 @@ impl AigApp {
         if let Some(si) = self.state.active_session {
             if let Some(session) = self.state.open_sessions.get_mut(si) {
                 chat_ui::show_session(ui, &self.theme, session);
+                if session.fork_requested {
+                    session.fork_requested = false;
+                    let summary = session.summary.clone();
+                    self.start_fork(&summary);
+                }
                 return;
             }
         }
         self.welcome(ui);
+    }
+
+    /// Resume a session's conversation in a NEW live session using the CLI's
+    /// --fork-session; the original transcript stays untouched.
+    fn start_fork(&mut self, summary: &aig_core::SessionSummary) {
+        let cwd = summary.project_path.clone().filter(|p| p.is_dir());
+        if cwd.is_none() {
+            self.state.status = format!(
+                "cannot fork {}: project folder {} not found",
+                summary.session_id,
+                summary
+                    .project_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "?".into())
+            );
+            return;
+        }
+        let opts = aig_ipc::DriverOptions {
+            cwd,
+            resume_session: Some(summary.session_id.clone()),
+            include_partial: true,
+            extra_args: vec!["--fork-session".to_string()],
+            ..Default::default()
+        };
+        let title = format!("⑂ {}", truncate(&summary.title, 24));
+        match crate::chat::ChatTab::start(opts, title) {
+            Ok(tab) => {
+                self.state.chats.push(tab);
+                self.state.active_chat = Some(self.state.chats.len() - 1);
+                self.state.active_session = None;
+            }
+            Err(e) => {
+                self.state.status = format!("failed to fork session: {e}");
+            }
+        }
     }
 
     fn palette_window(&mut self, ctx: &egui::Context) {

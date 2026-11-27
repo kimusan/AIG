@@ -34,6 +34,13 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
         {
             export_clicked = true;
         }
+        if ui
+            .button("⑂ Fork")
+            .on_hover_text("Resume this conversation in a new live session (original untouched)")
+            .clicked()
+        {
+            session.fork_requested = true;
+        }
         if session.summary.is_live() {
             ui.label(
                 egui::RichText::new("● live")
