@@ -15,6 +15,9 @@ pub struct AigApp {
     watcher: Option<watcher::SessionWatcher>,
     palette_query: String,
     palette_open: bool,
+    /// Session whose "⧉ Compare" button was pressed; pairs with the picker.
+    compare_origin: Option<usize>,
+    show_compare_dialog: bool,
 }
 
 impl AigApp {
@@ -58,6 +61,8 @@ impl AigApp {
             watcher,
             palette_query: String::new(),
             palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
         }
     }
 
@@ -122,6 +127,7 @@ impl eframe::App for AigApp {
             self.new_chat_dialog(ctx);
         }
         self.palette_window(ctx);
+        self.compare_dialog(ctx);
 
         // Live chats need repaints while running.
         if self.state.chats.iter().any(|c| c.busy) {
@@ -238,7 +244,7 @@ impl AigApp {
     }
 
     fn central_content(&mut self, ui: &mut egui::Ui) {
-        // Live chat takes precedence over replayed session.
+        // Live chat takes precedence over replayed sessions.
         if let Some(ci) = self.state.active_chat {
             if let Some(chat) = self.state.chats.get_mut(ci) {
                 chat.poll();
@@ -246,18 +252,122 @@ impl AigApp {
                 return;
             }
         }
+        // Split-compare view: two open sessions side by side.
+        if let Some((li, ri)) = self.state.split {
+            let n = self.state.open_sessions.len();
+            if li < n && ri < n && li != ri {
+                self.show_split(ui, li, ri);
+                return;
+            }
+            self.state.split = None;
+        }
         if let Some(si) = self.state.active_session {
-            if let Some(session) = self.state.open_sessions.get_mut(si) {
-                chat_ui::show_session(ui, &self.theme, session);
-                if session.fork_requested {
-                    session.fork_requested = false;
-                    let summary = session.summary.clone();
-                    self.start_fork(&summary);
-                }
+            if self.state.open_sessions.get(si).is_some() {
+                self.session_pane(ui, si);
                 return;
             }
         }
         self.welcome(ui);
+    }
+
+    /// Render one session view and consume its toolbar requests
+    /// (fork / compare). Used by both single and split layouts.
+    fn session_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
+        let mut fork = None;
+        let mut compare = false;
+        if let Some(session) = self.state.open_sessions.get_mut(idx) {
+            chat_ui::show_session(ui, &self.theme, session);
+            if session.fork_requested {
+                session.fork_requested = false;
+                fork = Some(session.summary.clone());
+            }
+            if session.compare_requested {
+                session.compare_requested = false;
+                compare = true;
+            }
+        }
+        if let Some(summary) = fork {
+            self.state.split = None; // the forked chat becomes the view
+            self.start_fork(&summary);
+        }
+        if compare {
+            self.compare_origin = Some(idx);
+            self.show_compare_dialog = true;
+        }
+    }
+
+    /// Two session panes side by side, with an exit bar on top.
+    fn show_split(&mut self, ui: &mut egui::Ui, li: usize, ri: usize) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("⧉ split view — folding and scrolling are per side")
+                    .small()
+                    .color(self.theme.text_faint),
+            );
+            if ui.button("✕ Exit split").clicked() {
+                self.state.split = None;
+                self.state.active_session = Some(li);
+            }
+        });
+        ui.separator();
+        let default_w = ui.available_width() / 2.0;
+        egui::SidePanel::left(egui::Id::new("split_left_pane"))
+            .resizable(true)
+            .default_width(default_w)
+            .show_inside(ui, |ui| {
+                self.session_pane(ui, li);
+            });
+        self.session_pane(ui, ri);
+    }
+
+    /// Picker window shown after "⧉ Compare": choose the second session.
+    fn compare_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_compare_dialog {
+            return;
+        }
+        let mut open = self.show_compare_dialog;
+        let mut picked: Option<aig_core::SessionSummary> = None;
+        egui::Window::new("Compare with…")
+            .open(&mut open)
+            .default_size([480.0, 420.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for project in &self.state.index.projects {
+                        ui.label(
+                            RichText::new(project.path.display().to_string())
+                                .small()
+                                .strong()
+                                .color(self.theme.text_faint),
+                        );
+                        ui.add_space(2.0);
+                        for s in &project.sessions {
+                            let when = s
+                                .last_timestamp
+                                .as_deref()
+                                .and_then(|t| t.get(..10))
+                                .unwrap_or("?");
+                            if ui
+                                .button(format!("{}   ·   {}", truncate(&s.title, 48), when))
+                                .clicked()
+                            {
+                                picked = Some(s.clone());
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+        self.show_compare_dialog = open && picked.is_none();
+        let Some(summary) = picked else { return };
+        let Some(origin) = self.compare_origin.take() else {
+            return;
+        };
+        let other = self.state.ensure_session_open(summary);
+        if other != origin {
+            self.state.split = Some((origin, other));
+            self.state.active_session = None;
+        }
     }
 
     /// Resume a session's conversation in a NEW live session using the CLI's
@@ -560,6 +670,8 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             {
                 state.active_session = Some(i);
                 state.active_chat = None;
+                // Clicking a tab focuses it; that leaves split mode.
+                state.split = None;
             }
             if ui
                 .small_button(RichText::new("×").color(theme.text_faint))

@@ -21,6 +21,8 @@ pub struct OpenSession {
     pub export_error: Option<String>,
     /// Set by the Fork button; consumed by the app layer.
     pub fork_requested: bool,
+    /// Set by the Compare button; consumed by the app layer.
+    pub compare_requested: bool,
 }
 
 impl OpenSession {
@@ -75,6 +77,8 @@ pub struct AigState {
     pub search_results: Vec<SearchHit>,
     /// Active user-settings editor, if the Settings tab is editing.
     pub settings_editor: Option<SettingsEditor>,
+    /// Split-compare view: indices into `open_sessions` shown side by side.
+    pub split: Option<(usize, usize)>,
 }
 
 impl AigState {
@@ -140,13 +144,21 @@ impl AigState {
     }
 
     pub fn open_session(&mut self, summary: aig_core::SessionSummary) {
+        let i = self.ensure_session_open(summary);
+        self.active_session = Some(i);
+        // Opening/activating a session exits split-compare mode.
+        self.split = None;
+    }
+
+    /// Ensure a session is open, returning its index. Does not change the
+    /// active session or leave split mode (used by the compare picker).
+    pub fn ensure_session_open(&mut self, summary: aig_core::SessionSummary) -> usize {
         if let Some(i) = self
             .open_sessions
             .iter()
             .position(|s| s.summary.session_id == summary.session_id)
         {
-            self.active_session = Some(i);
-            return;
+            return i;
         }
         let entries = aig_core::sessions::load_transcript(&summary.file_path);
         let loaded_size = summary.size_bytes;
@@ -160,8 +172,9 @@ impl AigState {
             loaded_size,
             export_error: None,
             fork_requested: false,
+            compare_requested: false,
         });
-        self.active_session = Some(self.open_sessions.len() - 1);
+        self.open_sessions.len() - 1
     }
 
     pub fn close_session(&mut self, idx: usize) {
@@ -179,6 +192,18 @@ impl AigState {
         if self.active_session.is_none() {
             self.active_session = self.open_sessions.len().checked_sub(1);
         }
+        // Keep the split view coherent: dropping either side exits it,
+        // otherwise indices shift down past the removed one.
+        self.split = self.split.and_then(|(a, b)| {
+            if a == idx || b == idx || a == b {
+                None
+            } else {
+                Some((
+                    if a > idx { a - 1 } else { a },
+                    if b > idx { b - 1 } else { b },
+                ))
+            }
+        });
     }
 
     /// Full-text search across every indexed session's transcript.
@@ -361,6 +386,71 @@ mod tests {
         state.search_query = "   ".into();
         state.run_search();
         assert!(state.search_results.is_empty());
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Split-compare bookkeeping: entering/opening sessions exits split,
+    /// closing a side exits it, closing an earlier session remaps indices.
+    #[test]
+    fn split_view_bookkeeping() {
+        let home = fixture_home();
+        // A second session in the same project.
+        let dir = home.join(".claude/projects/-home-u-proj");
+        fs::write(
+            dir.join("s2.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s2","uuid":"u2","cwd":"/home/u/proj","message":{"role":"user","content":"second session"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let s1 = state.index.projects[0]
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "s1")
+            .cloned()
+            .unwrap();
+        let s2 = state.index.projects[0]
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "s2")
+            .cloned()
+            .unwrap();
+
+        state.open_session(s1.clone());
+        state.open_session(s2.clone());
+        assert_eq!(state.open_sessions.len(), 2);
+
+        // Compare pairing.
+        let i1 = state.ensure_session_open(s1.clone());
+        let i2 = state.ensure_session_open(s2.clone());
+        state.split = Some((i1, i2));
+        assert_eq!(state.ensure_session_open(s2.clone()), i2, "no duplicate open");
+
+        // Opening (activating) any session leaves split mode.
+        state.open_session(s2.clone());
+        assert!(state.split.is_none());
+
+        // Closing one side of a split exits it.
+        state.split = Some((0, 1));
+        state.close_session(1);
+        assert!(state.split.is_none());
+        assert_eq!(state.open_sessions.len(), 1);
+
+        // Closing a session BEFORE both split sides remaps the indices.
+        // Reopen both: [s1 at 0, s2 at 1].
+        state.open_session(s1.clone());
+        state.open_session(s2.clone());
+        state.split = Some((1, 2));
+        state.close_session(0);
+        assert_eq!(state.split, Some((0, 1)));
 
         fs::remove_dir_all(&home).ok();
     }
