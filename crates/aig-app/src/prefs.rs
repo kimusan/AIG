@@ -1,12 +1,12 @@
 //! The Ecosystem Inspector (Preferences window): everything claude-cli has
 //! configured — models, skills, MCP servers, plugins, commands, subagents,
-//! hooks, settings — all read-only.
+//! hooks, settings — with an editor for the user settings file.
 
 use egui::RichText;
 
 use aig_render::Theme;
 
-use crate::state::AigState;
+use crate::state::{AigState, SettingsEditor};
 
 const TABS: &[&str] = &[
     "Models",
@@ -284,8 +284,26 @@ fn hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    if state.settings_editor.is_some() {
+        let outcome = {
+            let Some(editor) = state.settings_editor.as_mut() else {
+                return;
+            };
+            settings_editor_ui(ui, theme, &state.paths, editor)
+        };
+        match outcome {
+            EditorOutcome::Saved => {
+                state.settings_editor = None;
+                state.refresh();
+            }
+            EditorOutcome::Cancelled => state.settings_editor = None,
+            EditorOutcome::None => {}
+        }
+        return;
+    }
+
     ui.label(
-        RichText::new("Merged effective settings (user + project + local). Read-only for now; the validated editor ships in Phase 5.")
+        RichText::new("Merged effective settings (user + project + local).")
             .small()
             .color(theme.text_faint),
     );
@@ -293,6 +311,102 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let text = serde_json::to_string_pretty(&state.config.settings)
         .unwrap_or_else(|_| "{}".into());
     aig_render::code::code_block(ui, theme, &text, "json", false);
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("Edit user settings…").clicked() {
+            let raw = std::fs::read_to_string(state.paths.user_settings())
+                .unwrap_or_else(|_| "{}".to_string());
+            let pretty = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or(raw);
+            state.settings_editor = Some(SettingsEditor {
+                original: pretty.clone(),
+                draft: pretty,
+                save_error: None,
+            });
+        }
+        ui.label(
+            RichText::new(format!("({})", state.paths.user_settings().display()))
+                .small()
+                .color(theme.text_faint),
+        );
+    });
+}
+
+enum EditorOutcome {
+    None,
+    Saved,
+    Cancelled,
+}
+
+fn settings_editor_ui(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    paths: &aig_core::ClaudePaths,
+    editor: &mut SettingsEditor,
+) -> EditorOutcome {
+    let mut outcome = EditorOutcome::None;
+    ui.label(
+        RichText::new(format!(
+            "Editing {}  —  the previous version is backed up to settings.json.bak on save",
+            paths.user_settings().display()
+        ))
+        .small()
+        .color(theme.text_faint),
+    );
+    ui.add_space(4.0);
+
+    let validation = match serde_json::from_str::<serde_json::Value>(&editor.draft) {
+        Err(e) => Some(format!("invalid JSON: {e}")),
+        Ok(v) if !v.is_object() => Some("settings must be a JSON object".to_string()),
+        Ok(_) => None,
+    };
+    let changed = editor.draft != editor.original;
+
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - 60.0)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut editor.draft)
+                    .code_editor()
+                    .desired_width(ui.available_width()),
+            );
+        });
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        match &validation {
+            Some(err) => {
+                ui.label(RichText::new(err).small().color(theme.warning));
+            }
+            None => {
+                if !changed {
+                    ui.label(RichText::new("unchanged").small().color(theme.text_faint));
+                }
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let can_save = validation.is_none() && changed;
+        if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
+            match aig_core::config::write_user_settings(paths, &editor.draft) {
+                Err(e) => editor.save_error = Some(e),
+                Ok(()) => outcome = EditorOutcome::Saved,
+            }
+        }
+        if ui.button("Cancel").clicked() {
+            outcome = EditorOutcome::Cancelled;
+        }
+        if changed && ui.button("Reset draft").clicked() {
+            editor.draft.clone_from(&editor.original);
+        }
+    });
+    if let Some(err) = editor.save_error.take() {
+        ui.label(RichText::new(err).small().color(theme.warning));
+    }
+    outcome
 }
 
 fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {

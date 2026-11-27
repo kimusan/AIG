@@ -233,6 +233,47 @@ fn scan_nvm(home: &Path, claude_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Write the user settings file with validation and a backup.
+///
+/// - `json` must parse as a JSON object (top-level `{...}`).
+/// - The previous file, if any, is preserved as `settings.json.bak`.
+/// - The new content is written to a temp file and renamed over the target
+///   so a crash mid-write can't leave a truncated settings file.
+pub fn write_user_settings(paths: &ClaudePaths, json: &str) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+    if !value.is_object() {
+        return Err("settings must be a JSON object".to_string());
+    }
+
+    let target = paths.user_settings();
+    let parent = target
+        .parent()
+        .ok_or_else(|| "settings path has no parent dir".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+
+    // Backup the previous version before overwriting.
+    if let Ok(previous) = std::fs::read_to_string(&target) {
+        let bak = target.with_extension("json.bak");
+        std::fs::write(&bak, previous)
+            .map_err(|e| format!("cannot write backup {}: {e}", bak.display()))?;
+    }
+
+    let tmp = target.with_extension("json.tmp");
+    std::fs::write(&tmp, json)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &target)
+        .or_else(|_| {
+            // Windows: rename over an existing file fails; fall back to a
+            // plain replace (the backup already protects the old content).
+            std::fs::remove_file(&target)?;
+            std::fs::rename(&tmp, &target)
+        })
+        .map_err(|e| format!("cannot replace {}: {e}", target.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +314,43 @@ mod tests {
             Some(bin.join("claude"))
         );
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn write_user_settings_validates_and_backs_up() {
+        let home = std::env::temp_dir().join(format!(
+            "aig-settings-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        let paths = ClaudePaths::with_home(&home);
+
+        // Invalid JSON and non-object roots are rejected without touching disk.
+        assert!(write_user_settings(&paths, "{oops").is_err());
+        assert!(write_user_settings(&paths, "[1,2]").is_err());
+        assert!(!paths.user_settings().exists());
+
+        // First write creates the file.
+        write_user_settings(&paths, r#"{"model":"m1"}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(paths.user_settings()).unwrap(),
+            r#"{"model":"m1"}"#
+        );
+
+        // Second write backs up the first version.
+        write_user_settings(&paths, r#"{"model":"m2"}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(paths.user_settings()).unwrap(),
+            r#"{"model":"m2"}"#
+        );
+        assert_eq!(
+            fs::read_to_string(paths.user_settings().with_extension("json.bak")).unwrap(),
+            r#"{"model":"m1"}"#
+        );
+
+        fs::remove_dir_all(&home).unwrap();
     }
 }

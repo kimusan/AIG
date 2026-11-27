@@ -42,6 +42,16 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// In-progress user-settings edit (Preferences → Settings).
+#[derive(Clone, Default)]
+pub struct SettingsEditor {
+    /// Pretty-printed contents as loaded from disk.
+    pub original: String,
+    pub draft: String,
+    /// Last save failure, shown once below the buttons.
+    pub save_error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct AigState {
     pub paths: ClaudePaths,
@@ -63,6 +73,8 @@ pub struct AigState {
     pub search_mode: bool,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
+    /// Active user-settings editor, if the Settings tab is editing.
+    pub settings_editor: Option<SettingsEditor>,
 }
 
 impl AigState {
