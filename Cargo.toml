@@ -4,6 +4,7 @@ members = [
     "crates/aig-core",
     "crates/aig-ipc",
     "crates/aig-render",
+    "crates/aig-search",
     "crates/aig-app",
 ]
 

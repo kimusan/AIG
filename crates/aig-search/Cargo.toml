@@ -1,0 +1,10 @@
+[package]
+name = "aig-search"
+description = "Full-text search index over claude-cli session transcripts (tantivy)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aig-core = { workspace = true }
+tantivy = "0.25"
