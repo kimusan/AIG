@@ -15,10 +15,16 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Where the config file lives. None if no user config dir can be
-    /// determined (unusual; settings just won't persist).
+    /// AIG's user config directory (shared by config.json, folds.json, …).
+    /// None if no user config dir can be determined (unusual; preferences
+    /// then just don't persist).
+    pub fn config_dir() -> Option<PathBuf> {
+        directories::ProjectDirs::from("", "", "aig").map(|d| d.config_dir().to_path_buf())
+    }
+
+    /// Where the config file lives.
     pub fn path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("", "", "aig").map(|d| d.config_dir().join("config.json"))
+        Self::config_dir().map(|d| d.join("config.json"))
     }
 
     pub fn load() -> Self {

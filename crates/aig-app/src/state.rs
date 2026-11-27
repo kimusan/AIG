@@ -12,8 +12,12 @@ use crate::chat::ChatTab;
 pub struct OpenSession {
     pub summary: aig_core::SessionSummary,
     pub entries: Vec<TranscriptEntry>,
-    /// id -> folded (per tool card / thinking block)
+    /// Fold ids the user opened (collapsibles default to folded; ids are
+    /// `"{entry_uuid}:{block_index}"` or meta-note ids).
     pub folded: std::collections::HashSet<String>,
+    /// The `folded` set as last persisted; divergence means the user
+    /// toggled something and it needs saving.
+    pub folded_persisted: std::collections::HashSet<String>,
     pub auto_scroll: bool,
     /// Transcript size at last load; used to detect growth (attach mode).
     pub loaded_size: u64,
@@ -42,10 +46,13 @@ pub struct OpenSession {
 }
 
 impl OpenSession {
-    /// Fold all tool cards and thinking blocks; unfold all resets.
+    /// Fold/unfold every collapsible block. Collapsibles default to folded
+    /// (claude-cli convention); the set stores the blocks the user opened,
+    /// so folding all clears it and unfolding all marks every foldable id
+    /// as opened.
     pub fn fold_all(&mut self, folded: bool, ids: impl Iterator<Item = String>) {
         self.folded.clear();
-        if folded {
+        if !folded {
             self.folded.extend(ids);
         }
     }
@@ -138,6 +145,8 @@ pub struct AigState {
     pub permissions_ui: PermissionsUi,
     /// Split-compare view: indices into `open_sessions` shown side by side.
     pub split: Option<(usize, usize)>,
+    /// Per-session fold-state persistence (`folds.json` in the config dir).
+    pub fold_store: crate::fold_store::FoldStore,
 }
 
 impl AigState {
@@ -145,6 +154,7 @@ impl AigState {
         let paths = ClaudePaths::detect();
         let mut s = AigState {
             paths,
+            fold_store: crate::fold_store::FoldStore::load(),
             ..Default::default()
         };
         s.refresh();
@@ -248,11 +258,14 @@ impl AigState {
         let entries = aig_core::sessions::load_transcript(&summary.file_path);
         let loaded_size = summary.size_bytes;
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
+        // Restore the user's fold choices from the persistent store.
+        let folded = self.fold_store.get(&summary.session_id);
         self.open_sessions.push(OpenSession {
             summary,
             entries,
             history,
-            folded: Default::default(),
+            folded_persisted: folded.clone(),
+            folded,
             // Start stuck to the bottom: the latest turns are what you open
             // a session for. Scrolling up un-sticks (egui semantics).
             auto_scroll: true,
@@ -269,10 +282,30 @@ impl AigState {
         self.open_sessions.len() - 1
     }
 
+    /// Write a session's fold state to the persistent store if it diverged
+    /// from what was last saved (or restored). Called after rendering a
+    /// session and when closing its tab — fold toggles never need an
+    /// explicit "save" gesture.
+    pub fn persist_session_folds(&mut self, idx: usize) {
+        let Some(session) = self.open_sessions.get(idx) else {
+            return;
+        };
+        if session.folded == session.folded_persisted {
+            return;
+        }
+        let session_id = session.summary.session_id.clone();
+        let folded = session.folded.clone();
+        self.fold_store.set(&session_id, &folded);
+        if let Some(session) = self.open_sessions.get_mut(idx) {
+            session.folded_persisted = folded;
+        }
+    }
+
     pub fn close_session(&mut self, idx: usize) {
         if self.open_sessions.len() <= idx {
             return;
         }
+        self.persist_session_folds(idx);
         self.open_sessions.remove(idx);
         self.active_session =
             self.active_session
@@ -438,6 +471,76 @@ mod tests {
         )
         .unwrap();
         home
+    }
+
+    /// Fold state persists across restarts: opening a fold in a session
+    /// writes it to folds.json, and a fresh state loading the same store
+    /// restores the opened folds. Collapsibles start folded by default
+    /// (claude-cli convention), so an untouched session stores nothing.
+    #[test]
+    fn fold_state_persists_across_restart() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("aig-folds-state-{nanos}"));
+        let dir = home.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a1","cwd":"/home/u/proj","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let folds = std::env::temp_dir().join(format!("aig-folds-file-{nanos}"));
+        let folds_path = folds.join("folds.json");
+
+        let summary = {
+            let mut state = AigState {
+                paths: ClaudePaths::with_home(&home),
+                fold_store: crate::fold_store::FoldStore::load_from(Some(folds_path.clone())),
+                ..Default::default()
+            };
+            state.refresh();
+            let summary = state.index.projects[0].sessions[0].clone();
+            let idx = state.ensure_session_open(summary.clone());
+            assert!(
+                state.open_sessions[idx].folded.is_empty(),
+                "fresh session starts fully folded"
+            );
+            // Persisting an untouched session must not write anything.
+            state.persist_session_folds(idx);
+            assert!(!folds_path.exists(), "no toggles, no file");
+
+            // The user opens the thinking block; that's the only state
+            // worth persisting.
+            state.open_sessions[idx].folded.insert("a1:0".into());
+            state.persist_session_folds(idx);
+            assert!(folds_path.exists(), "toggle divergence must save");
+            summary
+        };
+
+        // A fresh app run against the same config dir restores the fold.
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            fold_store: crate::fold_store::FoldStore::load_from(Some(folds_path)),
+            ..Default::default()
+        };
+        state.refresh();
+        let idx = state.ensure_session_open(summary);
+        assert!(
+            state.open_sessions[idx].folded.contains("a1:0"),
+            "opened fold must survive the restart"
+        );
+        assert!(
+            state.open_sessions[idx].folded_persisted.contains("a1:0"),
+            "and count as persisted until toggled again"
+        );
+
+        fs::remove_dir_all(&home).ok();
+        fs::remove_dir_all(&folds).ok();
     }
 
     /// Attach mode: an open session must pick up transcript growth on refresh

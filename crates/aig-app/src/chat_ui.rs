@@ -87,16 +87,20 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
     // fold/export/fork/compare buttons always get their space.
     let mut export_clicked = false;
     ui.horizontal(|ui| {
-        let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
         if ui
             .button("Fold all")
             .on_hover_text("Collapse every tool run and thinking block")
             .clicked()
         {
-            session.fold_all(true, all_ids.into_iter());
+            // Everything defaults to folded, so folding all just drops the
+            // user's opened exceptions.
+            session.fold_all(true, std::iter::empty());
         }
         if ui.button("Unfold all").clicked() {
-            session.fold_all(false, std::iter::empty());
+            // Unfolding means opening every foldable block explicitly —
+            // the set is "opened by the user".
+            let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+            session.fold_all(false, all_ids.into_iter());
         }
         if ui
             .button("Export ↓")
@@ -198,27 +202,37 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
     // Fold ids are per block ("{uuid}:{block_index}" — see entry/block_ui),
-    // not per entry, so enumerate the foldable blocks of each assistant
-    // message. A plain uuid here would match nothing, making "Fold all"
-    // clear user folds while inserting dead ids — i.e. unfold everything.
+    // not per entry, so enumerate the foldable blocks of each message. A
+    // plain uuid here would match nothing, making "Unfold all" insert dead
+    // ids — i.e. fold everything.
+    //
+    // Collapsible blocks: assistant Thinking / ToolUse / Unknown, and user
+    // ToolResult / Unknown (plain text and images are always visible).
+    use aig_core::UserContent;
+    let foldable = |b: &ContentBlock| {
+        matches!(
+            b,
+            ContentBlock::ToolUse { .. }
+                | ContentBlock::Thinking(_)
+                | ContentBlock::ToolResult { .. }
+                | ContentBlock::Unknown(_)
+        )
+    };
     entries
         .iter()
-        .filter_map(|e| {
-            if let Some(TranscriptContent::Assistant(blocks)) = &e.content {
-                if blocks
-                    .iter()
-                    .any(|b| matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_)))
-                {
-                    return Some((e.uuid.clone(), blocks.clone()));
-                }
+        .filter_map(|e| match &e.content {
+            Some(TranscriptContent::Assistant(blocks)) => {
+                Some((e.uuid.clone(), blocks.iter().enumerate()))
             }
-            None
+            Some(TranscriptContent::User(UserContent::Blocks(blocks))) => {
+                Some((e.uuid.clone(), blocks.iter().enumerate()))
+            }
+            _ => None,
         })
-        .flat_map(|(uuid, blocks)| {
-            blocks.into_iter().enumerate().filter_map(move |(bi, b)| {
-                matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_))
-                    .then(|| format!("{uuid}:{bi}"))
-            })
+        .flat_map(move |(uuid, blocks)| {
+            blocks
+                .filter(move |(_, b)| foldable(b))
+                .map(move |(bi, _)| format!("{uuid}:{bi}"))
         })
 }
 
@@ -402,7 +416,7 @@ pub fn entry(
 
     match (&e.kind, &e.content) {
         (MessageKind::User, Some(TranscriptContent::User(content))) => {
-            user_content(ui, theme, content);
+            user_content(ui, theme, content, &e.uuid, folded);
         }
         (MessageKind::Assistant, Some(TranscriptContent::Assistant(blocks))) => {
             assistant_frame(theme, ui, |ui| {
@@ -479,7 +493,7 @@ fn meta_ui(
         }
         MetaLine::Note { title, body } => {
             if let Some(body) = body {
-                collapsible_default_folded(
+                collapsible(
                     ui,
                     theme,
                     &meta_id(e),
@@ -517,7 +531,13 @@ fn kind_label(k: MessageKind) -> &'static str {
     }
 }
 
-fn user_content(ui: &mut egui::Ui, theme: &Theme, content: &UserContent) {
+fn user_content(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    content: &UserContent,
+    uuid: &str,
+    folded: &mut std::collections::HashSet<String>,
+) {
     match content {
         UserContent::Text(t) => {
             egui::Frame::new()
@@ -530,8 +550,9 @@ fn user_content(ui: &mut egui::Ui, theme: &Theme, content: &UserContent) {
                 });
         }
         UserContent::Blocks(blocks) => {
-            // tool_result lines arrive as user turns; render as result cards.
-            let mut folded = std::collections::HashSet::new();
+            // tool_result lines arrive as user turns; render as result
+            // cards. Fold ids are per block, same shape as the assistant
+            // side, so toggles persist in the session's fold set.
             for (i, b) in blocks.iter().enumerate() {
                 if let ContentBlock::ToolResult {
                     content, is_error, ..
@@ -542,8 +563,8 @@ fn user_content(ui: &mut egui::Ui, theme: &Theme, content: &UserContent) {
                         theme,
                         content,
                         *is_error,
-                        &format!("res{i}"),
-                        &mut folded,
+                        &format!("{uuid}:{i}"),
+                        folded,
                     );
                 } else if let ContentBlock::Text(t) = b {
                     ui.label(egui::RichText::new(t).color(theme.text));
@@ -751,36 +772,23 @@ fn collapsible(
     body: impl FnOnce(&mut egui::Ui),
     bg: egui::Color32,
 ) {
-    collapsible_inner(ui, theme, id, title, folded, false, body, bg)
+    collapsible_inner(ui, theme, id, title, folded, body, bg)
 }
 
-/// Like [`collapsible`], but the body starts folded; being in the set means
-/// the user has opened it. Used for meta notes whose raw JSON is a "just in
-/// case" detail, not the primary content.
-fn collapsible_default_folded(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    id: &str,
-    title: String,
-    folded: &mut std::collections::HashSet<String>,
-    body: impl FnOnce(&mut egui::Ui),
-    bg: egui::Color32,
-) {
-    collapsible_inner(ui, theme, id, title, folded, true, body, bg)
-}
-
-#[allow(clippy::too_many_arguments)] // internal helper; the two wrappers keep call sites short
+#[allow(clippy::too_many_arguments)] // internal helper; the wrapper keeps call sites short
 fn collapsible_inner(
     ui: &mut egui::Ui,
     theme: &Theme,
     id: &str,
     title: String,
     folded: &mut std::collections::HashSet<String>,
-    default_folded: bool,
     body: impl FnOnce(&mut egui::Ui),
     bg: egui::Color32,
 ) {
-    let mut is_folded = fold_state(folded.contains(id), default_folded);
+    // claude-cli convention: collapsibles (tool runs, thinking, results,
+    // raw-JSON fallbacks) start folded; set membership means the user
+    // opened one.
+    let mut is_folded = !folded.contains(id);
     egui::Frame::new()
         .fill(bg)
         .corner_radius(egui::CornerRadius::same(theme.radius as u8))
@@ -797,8 +805,8 @@ fn collapsible_inner(
                     )
                     .clicked()
                 {
-                    toggle_fold(folded, id, default_folded);
-                    is_folded = fold_state(folded.contains(id), default_folded);
+                    toggle_fold(folded, id);
+                    is_folded = !folded.contains(id);
                 }
             });
             if !is_folded {
@@ -807,23 +815,9 @@ fn collapsible_inner(
         });
 }
 
-/// Whether a collapsible is folded given its set membership and default.
-/// `default_folded = false`: in the set = folded (classic tool cards).
-/// `default_folded = true`: in the set = opened by the user (meta notes).
-fn fold_state(in_set: bool, default_folded: bool) -> bool {
-    in_set != default_folded
-}
-
-/// Flip the fold state of one collapsible, honoring its default.
-fn toggle_fold(folded: &mut std::collections::HashSet<String>, id: &str, default_folded: bool) {
-    if fold_state(folded.contains(id), default_folded) {
-        // was folded → open
-        if default_folded {
-            folded.insert(id.to_string());
-        } else {
-            folded.remove(id);
-        }
-    } else if default_folded {
+/// Flip the fold state of one collapsible (in the set = opened).
+fn toggle_fold(folded: &mut std::collections::HashSet<String>, id: &str) {
+    if folded.contains(id) {
         folded.remove(id);
     } else {
         folded.insert(id.to_string());
@@ -1096,6 +1090,7 @@ mod meta_render_tests {
             },
             entries: aig_core::sessions::parse_transcript_bytes(&bytes),
             folded: Default::default(),
+            folded_persisted: Default::default(),
             auto_scroll: true,
             loaded_size: 0,
             export_error: None,
@@ -1254,29 +1249,50 @@ mod meta_render_tests {
         );
     }
 
-    /// "Fold all" must insert the ids the collapsibles actually use:
+    /// "Unfold all" must insert the ids the collapsibles actually use:
     /// per block ("{uuid}:{index}"), not per entry. The old per-uuid ids
-    /// matched nothing, so Fold all cleared user folds and inserted dead
-    /// ids — unfolding everything instead.
+    /// matched nothing, so unfolding inserted dead ids — folding
+    /// everything instead.
     #[test]
     fn fold_all_ids_match_block_collapsible_ids() {
         let lines = [
             r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]},"uuid":"a1"}"#,
         ];
-        let session = session_with(&lines);
+        let mut session = session_with(&lines);
         let ids: Vec<String> = foldable_ids(&session.entries).collect();
         assert_eq!(
             ids,
             vec!["a1:1".to_string(), "a1:2".to_string()],
             "fold ids must be per collapsible block, got {ids:?}"
         );
-        // And using them must actually fold: classic collapsibles treat
-        // set membership as folded.
-        let mut folded = std::collections::HashSet::new();
-        assert!(!fold_state(folded.contains("a1:1"), false));
-        folded.extend(foldable_ids(&session.entries));
-        assert!(fold_state(folded.contains("a1:1"), false));
-        assert!(fold_state(folded.contains("a1:2"), false));
+        // Collapsibles default to folded (empty set = everything folded);
+        // unfolding all marks every foldable id as opened.
+        assert!(
+            session.folded.is_empty(),
+            "collapsibles start folded without any set entries"
+        );
+        session.fold_all(false, {
+            let ids: Vec<String> = foldable_ids(&session.entries).collect();
+            ids.into_iter()
+        });
+        assert!(session.folded.contains("a1:1"));
+        assert!(session.folded.contains("a1:2"));
+        // Folding all drops the opened exceptions back to the default.
+        session.fold_all(true, std::iter::empty());
+        assert!(session.folded.is_empty());
+    }
+
+    /// User-turn tool results are foldable too, with the same per-block id
+    /// shape as assistant blocks — so their toggles share the session's
+    /// (persisted) fold set instead of a throwaway per-frame one.
+    #[test]
+    fn user_tool_results_use_session_fold_ids() {
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"output","is_error":false}]},"uuid":"u1"}"#,
+        ];
+        let session = session_with(&lines);
+        let ids: Vec<String> = foldable_ids(&session.entries).collect();
+        assert_eq!(ids, vec!["u1:0".to_string()], "got {ids:?}");
     }
 
     /// Search-hit highlight: the highlighted entry gets an outlined frame,

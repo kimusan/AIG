@@ -188,7 +188,7 @@ Tabs, all **read-only unless explicitly an editor**:
 
 - **Markdown pipeline:** pulldown-cmark parse → layout pass → cached `Arc<MarkdownLayout>` keyed by content hash; re-layout only on resize/theme change. Streaming deltas append at block level so partial renders stay cheap.
 - **Syntax highlighting:** syntect with a curated theme set; highlight results cached; long code blocks (>2k lines) virtualized with line-range highlighting on demand.
-- **Folding:** every block (thinking, tool_use, tool_result, code) is a collapsible unit with persisted per-session fold state; "smart defaults" (e.g., `Read` results collapsed past 20 lines, thinking always collapsed after completion).
+- **Folding:** every block (thinking, tool_use, tool_result, code) is a collapsible unit with persisted per-session fold state (folds.json in the AIG config dir; collapsibles start folded like claude-cli, only user-opened ids are stored); "smart defaults" (e.g., `Read` results collapsed past 20 lines, thinking always collapsed after completion).
 - **Theme system:** single `Theme` struct (colors, fonts, spacing, corner radii) serialized as TOML in `~/.aig/themes/*.toml` (plus builtins); file-watcher hot reload; syntax themes mapped in (syntax dark/light variants per theme). Ship: Midnight (default dark), Daylight, Solarized D/L, Gruvbox D/L, Tokyo Night, Nord, High-Contrast.
 - Font fallback configured for emoji + CJK so tool output with unicode never renders tofu.
 
@@ -210,6 +210,7 @@ Tabs, all **read-only unless explicitly an editor**:
 | **4. Rendering polish** (2 wks) | Folding system, diff viewer, themes + hot reload, command palette, search-across-sessions v1 | Visibly better than terminal |
 | **5. Power tier** (2–3 wks) | Fork/export, settings editor, permission cards, subagent trees, split view | Tier 1 complete |
 | **6. Hardening & packaging** (1–2 wks) | Analytics, i18n, a11y, installers both OSes, crash telemetry (opt-in/off) | 1.0 |
+| **7. Multi-backend: opencode** (later stage) | **Investigate** supporting opencode as a second backend, the same way AIG reuses claude-cli today: where opencode stores sessions/config/skills/MCPs on each OS (it keeps its own storage under the user config dir, distinct from `~/.claude`), which of our parsers/feature layers generalize, and whether session browsing, fold persistence, search and the ecosystem inspector can run against both backends behind one abstraction | Findings doc + go/no-go: a proof-of-concept sidebar listing real opencode sessions read-only |
 
 ## 12. Risks & Mitigations
 

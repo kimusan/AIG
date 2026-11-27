@@ -340,6 +340,9 @@ impl AigApp {
                 resume = Some((session.summary.clone(), text));
             }
         }
+        // Fold toggles happened while rendering (show_session mutates the
+        // session's fold set); flush diverging fold state to disk.
+        self.state.persist_session_folds(idx);
         if let Some(summary) = fork {
             self.state.split = None; // the forked chat becomes the view
             self.start_fork(&summary);
