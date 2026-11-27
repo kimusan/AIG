@@ -73,6 +73,35 @@ pub struct SettingsEditor {
     pub save_error: Option<String>,
 }
 
+/// Which file the Permissions tab is editing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PermScope {
+    /// `~/.claude/settings.json`
+    User,
+    /// `<project>/.claude/settings.local.json` — index into
+    /// `AigState::index.projects`.
+    Project(usize),
+}
+
+/// Draft state for the Permissions tab (tool allow/deny/ask rules).
+#[derive(Default)]
+pub struct PermissionsUi {
+    pub scope: Option<PermScope>,
+    /// Scope whose rules are currently loaded; when it differs from
+    /// `scope` the tab reloads from disk.
+    pub loaded_scope: Option<PermScope>,
+    /// Rules as loaded from the scoped file.
+    pub original: aig_core::PermissionRules,
+    /// In-progress edits.
+    pub draft: aig_core::PermissionRules,
+    /// Text for the add-rule field.
+    pub add_input: String,
+    /// Validation / add failure, shown inline.
+    pub add_error: Option<String>,
+    /// Last save failure, shown once below the buttons.
+    pub save_error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct AigState {
     pub paths: ClaudePaths,
@@ -96,6 +125,8 @@ pub struct AigState {
     pub search_results: Vec<SearchHit>,
     /// Active user-settings editor, if the Settings tab is editing.
     pub settings_editor: Option<SettingsEditor>,
+    /// Draft state for the Permissions tab.
+    pub permissions_ui: PermissionsUi,
     /// Split-compare view: indices into `open_sessions` shown side by side.
     pub split: Option<(usize, usize)>,
 }

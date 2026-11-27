@@ -152,9 +152,9 @@ enum AppEvent {
 14. Full-text **search across all sessions** (tantivy: message text, tool inputs, filenames; filters by project/date/model)
 15. Session **fork** ("copy conversation to new session" via `--resume` + new session dir handling), session export (Markdown, HTML, JSONL), share/copy-as-markdown
 16. Multi-tab sessions; split view comparing two sessions; branch/parallel sessions per project
-17. Permission UX: per-request allow/deny cards surfacing CLI permission prompts, tool allowlist editor writing `settings.local.json` (validated, with diff preview of what will change)
+17. Permission UX: per-request allow/deny cards surfacing CLI permission prompts (via `--permission-prompt-tool`, needs AIG to host an MCP permission handler — pending), tool allowlist editor writing `settings.local.json` (validated, with diff preview of what will change) — **done**: Preferences → Permissions edits `permissions.allow/deny/ask` for user settings or any indexed project's `settings.local.json`, preserving all other keys, with rule validation, rule-level diff preview, backup and atomic write
 18. Settings editor: structured editing of `settings.json` / `.claude.json` (JSON-schema-validated, atomic write, backup + one-click revert)
-19. Prompt history per project (from `.claude.json` history) with recall
+19. Prompt history per project (from `.claude.json` history) with recall — **done**: both composers load the CLI's own `projects[<path>].history` plus prompts sent through AIG; Up recalls (only when the buffer is empty or already browsing), Down walks back to the saved draft, editing a recalled prompt exits browse mode
 20. Custom themes as shareable files; per-project theme override
 21. Image rendering inline in sessions (user attachments, screenshots from tools)
 22. Hooks runner status (zellij hooks show firing in a debug pane), statusline preview

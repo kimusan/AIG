@@ -6,7 +6,7 @@ use egui::RichText;
 
 use aig_render::Theme;
 
-use crate::state::{AigState, SettingsEditor};
+use crate::state::{AigState, PermScope, SettingsEditor};
 
 const TABS: &[&str] = &[
     "Models",
@@ -16,6 +16,7 @@ const TABS: &[&str] = &[
     "Commands",
     "Subagents",
     "Hooks",
+    "Permissions",
     "Settings",
     "Theme",
     "About",
@@ -58,8 +59,9 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
                     4 => commands(state, ui, theme),
                     5 => subagents(state, ui, theme),
                     6 => hooks(state, ui, theme),
-                    7 => settings(state, ui, theme),
-                    8 => theme_tab(state, ui, theme),
+                    7 => permissions(state, ui, theme),
+                    8 => settings(state, ui, theme),
+                    9 => theme_tab(state, ui, theme),
                     _ => about(state, ui, theme),
                 });
             // egui sizes even a fixed-size window to its content
@@ -374,6 +376,279 @@ fn hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
+/// File a permission scope edits: (project dir or None for user, target
+/// path, human label).
+fn perm_scope_target(
+    state: &AigState,
+    scope: PermScope,
+) -> Option<(Option<std::path::PathBuf>, std::path::PathBuf)> {
+    match scope {
+        PermScope::User => Some((None, state.paths.user_settings())),
+        PermScope::Project(i) => state.index.projects.get(i).map(|p| {
+            (
+                Some(p.path.clone()),
+                p.path.join(".claude").join("settings.local.json"),
+            )
+        }),
+    }
+}
+
+fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    // Default scope on first open: the active session's project if it is
+    // in the index, else the first indexed project, else user settings.
+    if state.permissions_ui.scope.is_none() {
+        let active_project = state
+            .active_session
+            .and_then(|i| state.open_sessions.get(i))
+            .and_then(|s| s.summary.project_path.clone())
+            .and_then(|path| {
+                state
+                    .index
+                    .projects
+                    .iter()
+                    .position(|p| p.path == path)
+                    .map(PermScope::Project)
+            });
+        state.permissions_ui.scope = Some(
+            active_project
+                .or_else(|| (!state.index.projects.is_empty()).then_some(PermScope::Project(0)))
+                .unwrap_or(PermScope::User),
+        );
+    }
+    let scope = state.permissions_ui.scope.unwrap_or(PermScope::User);
+    let Some((_, target)) = perm_scope_target(state, scope) else {
+        empty(theme, ui, "project no longer indexed — pick another scope");
+        return;
+    };
+
+    // Scope switch (or first frame): reload the rules from disk. Unsaved
+    // edits are discarded; the diff preview below shows pending edits, so
+    // nothing changes silently under the user.
+    if state.permissions_ui.loaded_scope != Some(scope) {
+        let raw = std::fs::read_to_string(&target).unwrap_or_else(|_| "{}".into());
+        let v = serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_default();
+        let rules = aig_core::PermissionRules::from_settings(&v);
+        state.permissions_ui.original = rules.clone();
+        state.permissions_ui.draft = rules;
+        state.permissions_ui.loaded_scope = Some(scope);
+        state.permissions_ui.add_error = None;
+    }
+
+    // Scope picker.
+    let mut picked: Option<PermScope> = None;
+    let selected = match scope {
+        PermScope::User => "User settings".to_string(),
+        PermScope::Project(i) => state
+            .index
+            .projects
+            .get(i)
+            .map(|p| p.path.display().to_string())
+            .unwrap_or_else(|| "(gone)".into()),
+    };
+    egui::ComboBox::from_id_salt("perm_scope")
+        .selected_text(selected)
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(
+                    matches!(scope, PermScope::User),
+                    "User settings (~/.claude/settings.json)",
+                )
+                .clicked()
+            {
+                picked = Some(PermScope::User);
+            }
+            for (i, p) in state.index.projects.iter().enumerate() {
+                if ui
+                    .selectable_label(
+                        matches!(scope, PermScope::Project(j) if j == i),
+                        format!("{}  (.claude/settings.local.json)", p.path.display()),
+                    )
+                    .clicked()
+                {
+                    picked = Some(PermScope::Project(i));
+                }
+            }
+        });
+    if let Some(p) = picked {
+        state.permissions_ui.scope = Some(p);
+    }
+
+    ui.label(
+        RichText::new(format!(
+            "{}  —  saving preserves all other settings; the previous file is kept as .bak",
+            target.display()
+        ))
+        .small()
+        .color(theme.text_faint),
+    );
+    ui.add_space(6.0);
+
+    let perms = &mut state.permissions_ui;
+    let dirty = perms.draft != perms.original;
+
+    // The three rule lists.
+    let lists: [(&str, egui::Color32, &mut Vec<String>); 3] = [
+        (
+            "Allow — run without asking",
+            theme.success,
+            &mut perms.draft.allow,
+        ),
+        ("Ask — always confirm", theme.warning, &mut perms.draft.ask),
+        ("Deny — never run", theme.tool_error, &mut perms.draft.deny),
+    ];
+    for (title, color, rules) in lists {
+        card(theme, ui, |ui| {
+            ui.label(RichText::new(title).small().strong().color(color));
+            if rules.is_empty() {
+                ui.label(RichText::new("(no rules)").small().color(theme.text_faint));
+            }
+            let mut to_remove = None;
+            for (i, r) in rules.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(r).color(theme.text));
+                    if ui
+                        .small_button(RichText::new("×").color(theme.text_dim))
+                        .on_hover_text("remove rule")
+                        .clicked()
+                    {
+                        to_remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = to_remove {
+                rules.remove(i);
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    // Add a rule: validated text field + target list.
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Add rule:").small().color(theme.text_dim));
+        let add = ui.add(
+            egui::TextEdit::singleline(&mut perms.add_input)
+                .hint_text("Bash(npm run test:*)")
+                .desired_width((ui.available_width() - 220.0).max(80.0)),
+        );
+        if add.changed() {
+            perms.add_error = None;
+        }
+        let entered = add.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (entered || ui.small_button("Add").clicked()) && !perms.add_input.trim().is_empty() {
+            let rule = perms.add_input.trim().to_string();
+            let dup = perms
+                .draft
+                .allow
+                .iter()
+                .chain(&perms.draft.deny)
+                .chain(&perms.draft.ask)
+                .any(|r| r == &rule);
+            if !aig_core::valid_permission_rule(&rule) {
+                perms.add_error = Some(format!("invalid rule: {rule:?}"));
+            } else if dup {
+                perms.add_error = Some(format!("already listed: {rule}"));
+            } else {
+                perms.draft.allow.push(rule);
+                perms.add_input.clear();
+                perms.add_error = None;
+                add.request_focus();
+            }
+        }
+    });
+    if let Some(err) = &perms.add_error {
+        ui.label(RichText::new(err).small().color(theme.warning));
+    }
+
+    ui.add_space(6.0);
+
+    // Rule-level diff preview of what saving would change.
+    if dirty {
+        card(theme, ui, |ui| {
+            ui.label(
+                RichText::new("Saving will change:")
+                    .small()
+                    .strong()
+                    .color(theme.text_dim),
+            );
+            for (key, orig, draft) in [
+                ("allow", &perms.original.allow, &perms.draft.allow),
+                ("ask", &perms.original.ask, &perms.draft.ask),
+                ("deny", &perms.original.deny, &perms.draft.deny),
+            ] {
+                for r in draft.iter().filter(|r| !orig.contains(r)) {
+                    ui.label(
+                        RichText::new(format!("+ {key}: {r}"))
+                            .small()
+                            .color(theme.success),
+                    );
+                }
+                for r in orig.iter().filter(|r| !draft.contains(r)) {
+                    ui.label(
+                        RichText::new(format!("- {key}: {r}"))
+                            .small()
+                            .color(theme.tool_error),
+                    );
+                }
+            }
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
+            match perm_save(state, scope) {
+                Ok(()) => {
+                    state.status = format!("saved {}", target.display());
+                }
+                Err(e) => state.permissions_ui.save_error = Some(e),
+            }
+        }
+        if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+            state.permissions_ui.draft = state.permissions_ui.original.clone();
+            state.permissions_ui.add_error = None;
+        }
+        if dirty {
+            ui.label(
+                RichText::new("unsaved changes")
+                    .small()
+                    .color(theme.warning),
+            );
+        }
+    });
+    if let Some(err) = state.permissions_ui.save_error.take() {
+        ui.label(RichText::new(err).small().color(theme.warning));
+    }
+}
+
+/// Merge the draft rules into the scoped settings file, preserving every
+/// other key (and every other `permissions` key). On success the draft
+/// becomes the new `original`.
+fn perm_save(state: &mut AigState, scope: PermScope) -> Result<(), String> {
+    let Some((project_dir, target)) = perm_scope_target(state, scope) else {
+        return Err("scope no longer exists".to_string());
+    };
+    let raw = std::fs::read_to_string(&target).unwrap_or_else(|_| "{}".into());
+    let mut v = serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
+        format!(
+            "{} is not valid JSON: {e} — fix it in the Settings tab first",
+            target.display()
+        )
+    })?;
+    if !v.is_object() {
+        return Err(format!("{} is not a JSON object", target.display()));
+    }
+    state.permissions_ui.draft.apply_to(&mut v);
+    let text = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
+    match &project_dir {
+        Some(dir) => aig_core::write_project_local_settings(dir, &text),
+        None => aig_core::config::write_user_settings(&state.paths, &text),
+    }?;
+    state.permissions_ui.original = state.permissions_ui.draft.clone();
+    state.permissions_ui.save_error = None;
+    Ok(())
+}
+
 fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     if state.settings_editor.is_some() {
         let outcome = {
@@ -599,7 +874,7 @@ mod tests {
         }
 
         // Theme tab is present and selectable themes don't panic when chosen.
-        state.prefs_tab = 8;
+        state.prefs_tab = TABS.iter().position(|t| *t == "Theme").unwrap();
         for pref in aig_render::BUILTIN_THEMES {
             state.theme_pref = *pref;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -627,7 +902,7 @@ mod scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
-        state.prefs_tab = 7; // Settings
+        state.prefs_tab = TABS.iter().position(|t| *t == "Settings").unwrap(); // Settings
         state
     }
 
@@ -731,7 +1006,7 @@ mod window_scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
-        state.prefs_tab = 7; // Settings
+        state.prefs_tab = TABS.iter().position(|t| *t == "Settings").unwrap(); // Settings
 
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
         let window_id = egui::Id::new("Preferences — Ecosystem Inspector");
@@ -798,5 +1073,129 @@ mod window_scroll_tests {
             "wheel over the prefs window did not scroll the Settings tab: \
              {marker_before:?} -> {marker_after:?}, window {win:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod perm_tests {
+    use super::*;
+    use aig_core::ClaudePaths;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// Fixture: fake home with one indexed project (a real, writable
+    /// directory under the system temp root — underscore names only, since
+    /// `-` in project dir names is ambiguous when decoded back to a path)
+    /// plus a starter `settings.local.json`.
+    fn fixture(local_json: &str) -> (AigState, PathBuf, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("aig_perm_home_{nanos}"));
+        let project = std::env::temp_dir().join(format!("aig_perm_proj_{nanos}"));
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        fs::write(project.join(".claude/settings.local.json"), local_json).unwrap();
+
+        let encoded = aig_core::paths::encode_project_dir(&project);
+        let dir = home.join(".claude/projects").join(encoded);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            format!(
+                concat!(
+                    r#"{{"type":"user","sessionId":"s1","uuid":"u1","cwd":"{}","message":{{"role":"user","content":"hi"}}}}"#,
+                    "\n",
+                ),
+                project.display()
+            ),
+        )
+        .unwrap();
+
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        (state, home, project)
+    }
+
+    fn render_tab(state: &mut AigState) {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                permissions(state, ui, &theme);
+            });
+        });
+    }
+
+    /// End to end: the tab loads rules from the project's
+    /// settings.local.json, edits merge back preserving every other key,
+    /// and the previous file is backed up.
+    #[test]
+    fn permissions_tab_loads_edits_and_saves() {
+        let (mut state, home, project) = fixture(
+            r#"{"model":"sonnet","permissions":{"defaultMode":"default","allow":["Bash"]}}"#,
+        );
+        assert_eq!(state.index.projects.len(), 1);
+
+        render_tab(&mut state);
+        // Default scope: the only indexed project.
+        assert_eq!(state.permissions_ui.scope, Some(PermScope::Project(0)));
+        assert_eq!(state.permissions_ui.draft.allow, vec!["Bash"]);
+        assert_eq!(state.permissions_ui.draft, state.permissions_ui.original);
+
+        // Edit: allow one more, drop "Bash", deny something.
+        state
+            .permissions_ui
+            .draft
+            .allow
+            .push("Read(~/.zshrc)".into());
+        state.permissions_ui.draft.allow.remove(0);
+        state.permissions_ui.draft.deny.push("Bash(rm:*)".into());
+
+        perm_save(&mut state, PermScope::Project(0)).unwrap();
+        assert_eq!(state.permissions_ui.original, state.permissions_ui.draft);
+
+        let raw = fs::read_to_string(project.join(".claude/settings.local.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["model"], "sonnet", "unrelated settings key preserved");
+        assert_eq!(
+            v["permissions"]["defaultMode"], "default",
+            "other permissions key preserved"
+        );
+        assert_eq!(
+            v["permissions"]["allow"],
+            serde_json::json!(["Read(~/.zshrc)"])
+        );
+        assert_eq!(v["permissions"]["deny"], serde_json::json!(["Bash(rm:*)"]));
+        // Previous version kept as .bak.
+        let bak = fs::read_to_string(project.join(".claude/settings.local.json.bak")).unwrap();
+        assert!(bak.contains("\"Bash\""));
+
+        fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// A corrupt target file must not be clobbered: save refuses with an
+    /// error pointing at the Settings tab.
+    #[test]
+    fn permissions_save_refuses_invalid_target() {
+        let (mut state, home, project) = fixture("definitely not json");
+        render_tab(&mut state);
+        state.permissions_ui.draft.allow.push("Bash".into());
+        let err = perm_save(&mut state, PermScope::Project(0)).unwrap_err();
+        assert!(err.contains("not valid JSON"), "{err}");
+        // File untouched.
+        assert_eq!(
+            fs::read_to_string(project.join(".claude/settings.local.json")).unwrap(),
+            "definitely not json"
+        );
+        fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&project).unwrap();
     }
 }
