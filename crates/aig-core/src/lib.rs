@@ -11,7 +11,7 @@ pub mod export;
 pub mod paths;
 pub mod sessions;
 
-pub use config::{ConfigSnapshot, ModelInfo, ModelSource};
+pub use config::{prompt_history, ConfigSnapshot, ModelInfo, ModelSource, PromptHistoryEntry};
 pub use ecosystem::{CommandInfo, Ecosystem, HookInfo, McpServer, SkillInfo, SubagentInfo};
 pub use export::export_markdown;
 pub use paths::ClaudePaths;

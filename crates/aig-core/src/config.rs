@@ -243,6 +243,53 @@ fn scan_nvm(home: &Path, claude_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// One prompt-history entry from `~/.claude.json` (per-project `history`
+/// array, as maintained by the CLI for its own up-arrow recall).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptHistoryEntry {
+    pub display: String,
+    pub timestamp: Option<u64>,
+}
+
+/// Prompt history for a project: the `projects[<path>].history` array from
+/// `~/.claude.json`, oldest first, leniently parsed (missing file, missing
+/// project or unexpected shapes yield an empty list, never an error).
+pub fn prompt_history(paths: &ClaudePaths, project: Option<&Path>) -> Vec<PromptHistoryEntry> {
+    let Some(state) = read_json(&paths.state_file) else {
+        return Vec::new();
+    };
+    let Some(project) = project else {
+        return Vec::new();
+    };
+    let key = project.to_string_lossy().to_string();
+    let entries = state
+        .get("projects")
+        .and_then(|p| p.get(&key))
+        .and_then(|p| p.get("history"))
+        .and_then(|h| h.as_array());
+    let Some(entries) = entries else {
+        return Vec::new();
+    };
+    let mut out: Vec<PromptHistoryEntry> = entries
+        .iter()
+        .filter_map(|e| {
+            let display = e.get("display").and_then(|d| d.as_str())?;
+            let display = display.trim();
+            if display.is_empty() {
+                return None;
+            }
+            Some(PromptHistoryEntry {
+                display: display.to_string(),
+                timestamp: e.get("timestamp").and_then(|t| t.as_u64()),
+            })
+        })
+        .collect();
+    // The array isn't guaranteed sorted by timestamp; a stable sort keeps
+    // file order for equal/absent timestamps and orders the rest.
+    out.sort_by_key(|e| e.timestamp);
+    out
+}
+
 /// Write the user settings file with validation and a backup.
 ///
 /// - `json` must parse as a JSON object (top-level `{...}`).
@@ -358,5 +405,81 @@ mod tests {
         );
 
         fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod prompt_history_tests {
+    use super::*;
+
+    fn home_with_history() -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!(
+            "aig-hist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            concat!(
+                r#"{"projects":{"/home/u/proj":{"history":["#,
+                r#"{"display":"first prompt","timestamp":100},"#,
+                r#"{"display":"  ","timestamp":200},"#,
+                r#"{"display":"later prompt","timestamp":300},"#,
+                r#"{"timestamp":400},"#,
+                r#"{"display":"shuffled early","timestamp":50}"#,
+                r#"]},"/other":{}}}"#
+            ),
+        )
+        .unwrap();
+        home
+    }
+
+    #[test]
+    fn parses_sorted_and_filtered() {
+        let home = home_with_history();
+        let paths = ClaudePaths::with_home(&home);
+        let entries = prompt_history(&paths, Some(Path::new("/home/u/proj")));
+        assert_eq!(
+            entries,
+            vec![
+                PromptHistoryEntry {
+                    display: "shuffled early".into(),
+                    timestamp: Some(50)
+                },
+                PromptHistoryEntry {
+                    display: "first prompt".into(),
+                    timestamp: Some(100)
+                },
+                PromptHistoryEntry {
+                    display: "later prompt".into(),
+                    timestamp: Some(300)
+                },
+            ],
+            "blank and display-less entries dropped, sorted by timestamp"
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn missing_file_project_or_none_are_empty() {
+        let home = home_with_history();
+        let paths = ClaudePaths::with_home(&home);
+        assert!(prompt_history(&paths, None).is_empty());
+        assert!(prompt_history(&paths, Some(Path::new("/nope"))).is_empty());
+        let bare = std::env::temp_dir().join(format!(
+            "aig-hist-bare-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&bare).unwrap();
+        let paths = ClaudePaths::with_home(&bare);
+        assert!(prompt_history(&paths, Some(Path::new("/home/u/proj"))).is_empty());
+        fs::remove_dir_all(&bare).unwrap();
+        fs::remove_dir_all(&home).ok();
     }
 }
