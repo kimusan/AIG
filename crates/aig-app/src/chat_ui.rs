@@ -157,17 +157,29 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
 }
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
-    entries.iter().filter_map(|e| {
-        if let Some(TranscriptContent::Assistant(blocks)) = &e.content {
-            if blocks
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_)))
-            {
-                return Some(e.uuid.clone());
+    // Fold ids are per block ("{uuid}:{block_index}" — see entry/block_ui),
+    // not per entry, so enumerate the foldable blocks of each assistant
+    // message. A plain uuid here would match nothing, making "Fold all"
+    // clear user folds while inserting dead ids — i.e. unfold everything.
+    entries
+        .iter()
+        .filter_map(|e| {
+            if let Some(TranscriptContent::Assistant(blocks)) = &e.content {
+                if blocks
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_)))
+                {
+                    return Some((e.uuid.clone(), blocks.clone()));
+                }
             }
-        }
-        None
-    })
+            None
+        })
+        .flat_map(|(uuid, blocks)| {
+            blocks.into_iter().enumerate().filter_map(move |(bi, b)| {
+                matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking(_))
+                    .then(|| format!("{uuid}:{bi}"))
+            })
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1192,31 @@ mod meta_render_tests {
             toolbar_buttons >= 4,
             "toolbar buttons (Fold/Unfold/Export/Fork/Compare) are not visible: found {toolbar_buttons}"
         );
+    }
+
+    /// "Fold all" must insert the ids the collapsibles actually use:
+    /// per block ("{uuid}:{index}"), not per entry. The old per-uuid ids
+    /// matched nothing, so Fold all cleared user folds and inserted dead
+    /// ids — unfolding everything instead.
+    #[test]
+    fn fold_all_ids_match_block_collapsible_ids() {
+        let lines = [
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]},"uuid":"a1"}"#,
+        ];
+        let session = session_with(&lines);
+        let ids: Vec<String> = foldable_ids(&session.entries).collect();
+        assert_eq!(
+            ids,
+            vec!["a1:1".to_string(), "a1:2".to_string()],
+            "fold ids must be per collapsible block, got {ids:?}"
+        );
+        // And using them must actually fold: classic collapsibles treat
+        // set membership as folded.
+        let mut folded = std::collections::HashSet::new();
+        assert!(!fold_state(folded.contains("a1:1"), false));
+        folded.extend(foldable_ids(&session.entries));
+        assert!(fold_state(folded.contains("a1:1"), false));
+        assert!(fold_state(folded.contains("a1:2"), false));
     }
 
     /// Folded-by-default notes: meta note bodies start folded; opening one
