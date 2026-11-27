@@ -30,12 +30,21 @@ See `AIG-PLAN.md` for the full design and roadmap.
 - ✅ Command palette (Ctrl+K): fuzzy-searchable actions, projects, sessions
 - ✅ Search: full-text search across all indexed sessions with snippets
 - ✅ Export: any session to a standalone Markdown file
+- ✅ Fork: resume any conversation in a new live session via
+  `--fork-session` (original transcript untouched)
+- ✅ Split view: compare any two sessions side by side, per-side folding
+  and scrolling
+- ✅ Inline images: transcript image blocks decode and render in place
+  (PNG/JPEG/GIF/WebP)
+- ✅ Settings editor: validated JSON editing of user `settings.json` with
+  `.bak` backup and atomic replace
 - ✅ Ecosystem Inspector (Preferences): models (with resolution provenance),
   skills, MCP servers, plugins, slash commands, subagents, hooks, merged
   settings, CLI version (nvm-aware detection)
 - ✅ 8 builtin themes, instant switching
-- 🚧 Search index (tantivy), settings editor, fork sessions, split view,
-  image rendering — see the roadmap in `AIG-PLAN.md`
+- ✅ CI: fmt + clippy + tests + release build on Linux and Windows
+- 🚧 Search index (tantivy — current scan is fine to a few hundred
+  sessions) — see the roadmap in `AIG-PLAN.md`
 
 ## Layout
 
