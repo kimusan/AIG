@@ -103,7 +103,11 @@ impl Ecosystem {
         // Skills: ~/.claude/skills/*/SKILL.md + <project>/.claude/skills/*
         scan_skills(&paths.skills_dir(), Source::User, &mut eco.skills);
         if let Some(dir) = project_dir {
-            scan_skills(&dir.join(".claude/skills"), Source::Project, &mut eco.skills);
+            scan_skills(
+                &dir.join(".claude/skills"),
+                Source::Project,
+                &mut eco.skills,
+            );
         }
 
         // Slash commands: ~/.claude/commands/*.md + project + builtins from
@@ -111,13 +115,21 @@ impl Ecosystem {
         // statically; built-ins come from the live init message (aig-ipc).
         scan_commands(&paths.commands_dir(), Source::User, &mut eco.commands);
         if let Some(dir) = project_dir {
-            scan_commands(&dir.join(".claude/commands"), Source::Project, &mut eco.commands);
+            scan_commands(
+                &dir.join(".claude/commands"),
+                Source::Project,
+                &mut eco.commands,
+            );
         }
 
         // Subagents: ~/.claude/agents/*.md + project
         scan_subagents(&paths.agents_dir(), Source::User, &mut eco.subagents);
         if let Some(dir) = project_dir {
-            scan_subagents(&dir.join(".claude/agents"), Source::Project, &mut eco.subagents);
+            scan_subagents(
+                &dir.join(".claude/agents"),
+                Source::Project,
+                &mut eco.subagents,
+            );
         }
 
         // MCP: global state + project .mcp.json + project settings
@@ -229,13 +241,17 @@ fn mcp_from_value(name: &str, raw: &Value, source: Source) -> McpServer {
 }
 
 fn scan_skills(dir: &Path, source: Source, out: &mut Vec<SkillInfo>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let skill_md = e.path().join("SKILL.md");
         if !skill_md.is_file() {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&skill_md) else { continue };
+        let Ok(text) = fs::read_to_string(&skill_md) else {
+            continue;
+        };
         let (name, description, body) = parse_frontmatter(&text, &e.file_name().to_string_lossy());
         out.push(SkillInfo {
             name,
@@ -248,17 +264,20 @@ fn scan_skills(dir: &Path, source: Source, out: &mut Vec<SkillInfo>) {
 }
 
 fn scan_commands(dir: &Path, source: Source, out: &mut Vec<CommandInfo>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("md") {
             continue;
         }
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let (name, description, _) = parse_frontmatter(
-            &fs::read_to_string(&p).unwrap_or_default(),
-            &stem,
-        );
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (name, description, _) =
+            parse_frontmatter(&fs::read_to_string(&p).unwrap_or_default(), &stem);
         out.push(CommandInfo {
             name,
             description,
@@ -269,17 +288,20 @@ fn scan_commands(dir: &Path, source: Source, out: &mut Vec<CommandInfo>) {
 }
 
 fn scan_subagents(dir: &Path, source: Source, out: &mut Vec<SubagentInfo>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("md") {
             continue;
         }
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let (name, description, _) = parse_frontmatter(
-            &fs::read_to_string(&p).unwrap_or_default(),
-            &stem,
-        );
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (name, description, _) =
+            parse_frontmatter(&fs::read_to_string(&p).unwrap_or_default(), &stem);
         out.push(SubagentInfo {
             name,
             description,
@@ -289,11 +311,18 @@ fn scan_subagents(dir: &Path, source: Source, out: &mut Vec<SubagentInfo>) {
     }
 }
 
-fn collect_plugins(dir: &Path, depth: usize, seen: &mut BTreeMap<String, PathBuf>, out: &mut Vec<PluginInfo>) {
+fn collect_plugins(
+    dir: &Path,
+    depth: usize,
+    seen: &mut BTreeMap<String, PathBuf>,
+    out: &mut Vec<PluginInfo>,
+) {
     if depth > 3 {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if !p.is_dir() {
@@ -327,11 +356,15 @@ fn parse_frontmatter(text: &str, fallback_name: &str) -> (String, String, String
     let mut name = fallback_name.to_string();
     let mut description = String::new();
     let body = if let Some(rest) = text.strip_prefix("---") {
-        let Some(end) = rest.find("\n---") else { return (name, first_paragraph(text), text.to_string()) };
+        let Some(end) = rest.find("\n---") else {
+            return (name, first_paragraph(text), text.to_string());
+        };
         let fm = &rest[..end];
         let body = &rest[end + 4..];
         for line in fm.lines() {
-            let Some((k, v)) = line.split_once(':') else { continue };
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
             let (k, v) = (k.trim(), v.trim().trim_matches('"').trim_matches('\''));
             if k == "name" && !v.is_empty() {
                 name = v.to_string();

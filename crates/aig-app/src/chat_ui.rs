@@ -49,11 +49,7 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             session.compare_requested = true;
         }
         if session.summary.is_live() {
-            ui.label(
-                egui::RichText::new("● live")
-                    .small()
-                    .color(theme.live),
-            );
+            ui.label(egui::RichText::new("● live").small().color(theme.live));
         }
         ui.separator();
         ui.weak(format!(
@@ -138,7 +134,10 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
                 ui.weak(format!("· {m}"));
             }
             if chat.input_tokens > 0 || chat.output_tokens > 0 {
-                ui.weak(format!("· {} in / {} out", chat.input_tokens, chat.output_tokens));
+                ui.weak(format!(
+                    "· {} in / {} out",
+                    chat.input_tokens, chat.output_tokens
+                ));
             }
             if chat.cost_usd > 0.0 {
                 ui.weak(format!("· ${:.4}", chat.cost_usd));
@@ -319,12 +318,17 @@ fn user_content(ui: &mut egui::Ui, theme: &Theme, content: &UserContent) {
             let mut folded = std::collections::HashSet::new();
             for (i, b) in blocks.iter().enumerate() {
                 if let ContentBlock::ToolResult {
-                    content,
-                    is_error,
-                    ..
+                    content, is_error, ..
                 } = b
                 {
-                    tool_result_card(ui, theme, content, *is_error, &format!("res{i}"), &mut folded);
+                    tool_result_card(
+                        ui,
+                        theme,
+                        content,
+                        *is_error,
+                        &format!("res{i}"),
+                        &mut folded,
+                    );
                 } else if let ContentBlock::Text(t) = b {
                     ui.label(egui::RichText::new(t).color(theme.text));
                 }
@@ -434,13 +438,14 @@ fn block_ui(
             }
         }
         ContentBlock::ToolResult {
-            content,
-            is_error,
-            ..
+            content, is_error, ..
         } => {
             tool_result_card(ui, theme, content, *is_error, id, folded);
         }
-        ContentBlock::Image { media_type, data_b64 } => {
+        ContentBlock::Image {
+            media_type,
+            data_b64,
+        } => {
             image_block(ui, theme, id, media_type, data_b64);
         }
         ContentBlock::Unknown(v) => {
@@ -465,22 +470,34 @@ fn tool_result_card(
     id: &str,
     folded: &mut std::collections::HashSet<String>,
 ) {
-    let bg = if is_error { theme.tool_error } else { theme.tool_card };
+    let bg = if is_error {
+        theme.tool_error
+    } else {
+        theme.tool_card
+    };
     let title = if is_error {
         format!("Result (error) · {} lines", content.lines().count())
     } else {
         format!("Result · {} lines", content.lines().count())
     };
-    collapsible(ui, theme, id, title, folded, |ui| {
-        // If the result looks like fenced code, render it highlighted.
-        if let Some(lang) = fenced_lang(content) {
-            aig_render::code::code_block(ui, theme, &strip_fence(content), lang, false);
-        } else if content.lines().count() > 3 {
-            aig_render::code::code_block(ui, theme, content, "", false);
-        } else {
-            ui.label(egui::RichText::new(content).color(theme.text_dim));
-        }
-    }, bg);
+    collapsible(
+        ui,
+        theme,
+        id,
+        title,
+        folded,
+        |ui| {
+            // If the result looks like fenced code, render it highlighted.
+            if let Some(lang) = fenced_lang(content) {
+                aig_render::code::code_block(ui, theme, &strip_fence(content), lang, false);
+            } else if content.lines().count() > 3 {
+                aig_render::code::code_block(ui, theme, content, "", false);
+            } else {
+                ui.label(egui::RichText::new(content).color(theme.text_dim));
+            }
+        },
+        bg,
+    );
 }
 
 /// Inline image block: base64-decode and render as a scaled texture.
@@ -554,7 +571,15 @@ fn raw_json(ui: &mut egui::Ui, theme: &Theme, v: &serde_json::Value) {
 }
 
 fn tool_summary(name: &str, input: &serde_json::Value) -> String {
-    let key_candidates = ["file_path", "path", "pattern", "command", "url", "query", "description"];
+    let key_candidates = [
+        "file_path",
+        "path",
+        "pattern",
+        "command",
+        "url",
+        "query",
+        "description",
+    ];
     for k in key_candidates {
         if let Some(v) = input.get(k) {
             let s = match v {
@@ -571,7 +596,11 @@ fn tool_summary(name: &str, input: &serde_json::Value) -> String {
 /// What a mutating tool call carries, for rich rendering.
 enum EditPayload {
     /// old -> new text, plus a syntax language guess.
-    Diff { old: String, new: String, lang: String },
+    Diff {
+        old: String,
+        new: String,
+        lang: String,
+    },
     /// Whole new file content (Write).
     Content { content: String, lang: String },
 }
@@ -585,12 +614,7 @@ fn edit_payload(name: &str, input: &serde_json::Value) -> Option<EditPayload> {
             .unwrap_or("")
             .to_string()
     };
-    let str_field = |k: &str| {
-        input
-            .get(k)
-            .and_then(|v| v.as_str())
-            .map(String::from)
-    };
+    let str_field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(String::from);
     match name {
         "Edit" | "NotebookEdit" => {
             let old = str_field("old_string")
@@ -671,7 +695,8 @@ mod tests {
         };
         let mut chat = ChatTab::start(opts, "layout-test".into()).unwrap();
         for _ in 0..200 {
-            chat.entries.push(user_entry("a long line of conversation text"));
+            chat.entries
+                .push(user_entry("a long line of conversation text"));
         }
         // Let the cat stand-in exit and drain its events so the composer
         // content (incl. the error banner) is stable before we render —

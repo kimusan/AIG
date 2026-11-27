@@ -5,8 +5,8 @@
 //! produced by the JSONL replay path in aig-core, so live sessions and
 //! historical sessions render through identical code.
 
-pub mod events;
 pub mod driver;
+pub mod events;
 
 pub use driver::{Driver, DriverHandle, DriverOptions, DriverState};
 pub use events::AppEvent;

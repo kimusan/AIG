@@ -103,16 +103,16 @@ impl AigState {
         for (i, open) in self.open_sessions.iter().enumerate() {
             for p in &self.index.projects {
                 for s in &p.sessions {
-                    if s.session_id == open.summary.session_id
-                        && s.size_bytes != open.loaded_size
-                    {
+                    if s.session_id == open.summary.session_id && s.size_bytes != open.loaded_size {
                         updates.push((i, s.clone()));
                     }
                 }
             }
         }
         for (i, updated) in updates {
-            let Some(open) = self.open_sessions.get_mut(i) else { continue };
+            let Some(open) = self.open_sessions.get_mut(i) else {
+                continue;
+            };
             open.entries = aig_core::sessions::load_transcript(&updated.file_path);
             open.loaded_size = updated.size_bytes;
             if updated.is_live() {
@@ -182,13 +182,10 @@ impl AigState {
             return;
         }
         self.open_sessions.remove(idx);
-        self.active_session = self.active_session.filter(|&a| a != idx).map(|a| {
-            if a > idx {
-                a - 1
-            } else {
-                a
-            }
-        });
+        self.active_session =
+            self.active_session
+                .filter(|&a| a != idx)
+                .map(|a| if a > idx { a - 1 } else { a });
         if self.active_session.is_none() {
             self.active_session = self.open_sessions.len().checked_sub(1);
         }
@@ -348,7 +345,10 @@ mod tests {
 
         state.refresh();
         assert_eq!(state.open_sessions[0].entries.len(), 2);
-        assert_eq!(state.open_sessions[0].loaded_size, fs::metadata(&file).unwrap().len());
+        assert_eq!(
+            state.open_sessions[0].loaded_size,
+            fs::metadata(&file).unwrap().len()
+        );
         assert!(state.open_sessions[0].summary.is_live());
         assert!(state.open_sessions[0].auto_scroll);
 
@@ -432,7 +432,11 @@ mod tests {
         let i1 = state.ensure_session_open(s1.clone());
         let i2 = state.ensure_session_open(s2.clone());
         state.split = Some((i1, i2));
-        assert_eq!(state.ensure_session_open(s2.clone()), i2, "no duplicate open");
+        assert_eq!(
+            state.ensure_session_open(s2.clone()),
+            i2,
+            "no duplicate open"
+        );
 
         // Opening (activating) any session leaves split mode.
         state.open_session(s2.clone());

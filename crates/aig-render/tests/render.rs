@@ -2,10 +2,10 @@
 //! through a real egui::Context without a window. Catches panics in layout
 //! code that plain unit tests miss.
 
-use egui::RawInput;
 use aig_render::code::code_block;
 use aig_render::markdown::markdown;
 use aig_render::ThemePreference;
+use egui::RawInput;
 
 const SAMPLE_MD: &str = r#"# Heading
 
@@ -41,7 +41,13 @@ fn render_with(theme_dark: bool) {
         let _ = ctx.run(RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 markdown(ui, &theme, SAMPLE_MD);
-                code_block(ui, &theme, "let x: u32 = 1;\nprintln!(\"{x}\");\n", "rust", true);
+                code_block(
+                    ui,
+                    &theme,
+                    "let x: u32 = 1;\nprintln!(\"{x}\");\n",
+                    "rust",
+                    true,
+                );
                 code_block(ui, &theme, "{\"key\": [1, 2]}", "json", false);
                 code_block(ui, &theme, "no language hint", "", false);
                 // Adversarial inputs.

@@ -301,7 +301,11 @@ pub fn parse_line(line: &str) -> TranscriptEntry {
     }
 }
 
-fn parse_content(kind: MessageKind, message: &Option<Value>, summary: Option<&str>) -> Option<TranscriptContent> {
+fn parse_content(
+    kind: MessageKind,
+    message: &Option<Value>,
+    summary: Option<&str>,
+) -> Option<TranscriptContent> {
     match kind {
         MessageKind::Summary => summary.map(|s| TranscriptContent::Summary(s.to_string())),
         MessageKind::User => {
@@ -319,7 +323,9 @@ fn parse_content(kind: MessageKind, message: &Option<Value>, summary: Option<&st
             let msg = message.as_ref()?;
             let blocks = msg.get("content")?;
             if let Value::Array(arr) = blocks {
-                Some(TranscriptContent::Assistant(arr.iter().map(parse_block).collect()))
+                Some(TranscriptContent::Assistant(
+                    arr.iter().map(parse_block).collect(),
+                ))
             } else {
                 None
             }
@@ -372,10 +378,7 @@ fn parse_block(v: &Value) -> ContentBlock {
                     .unwrap_or_default()
                     .to_string(),
                 content,
-                is_error: v
-                    .get("is_error")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false),
+                is_error: v.get("is_error").and_then(|x| x.as_bool()).unwrap_or(false),
             }
         }
         "image" => ContentBlock::Image {
@@ -404,7 +407,10 @@ pub fn load_transcript(path: &Path) -> Vec<TranscriptEntry> {
 
 pub fn parse_transcript_bytes(bytes: &[u8]) -> Vec<TranscriptEntry> {
     let text = String::from_utf8_lossy(bytes);
-    text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect()
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(parse_line)
+        .collect()
 }
 
 /// Build a [`SessionSummary`] for one session file with a single pass.
@@ -488,9 +494,7 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         .map(PathBuf::from)
         .or_else(|| decode_project_dir(dir_name));
 
-    let modified = fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok();
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
 
     Some(SessionSummary {
         file_path: path.to_path_buf(),
@@ -557,7 +561,9 @@ mod tests {
         let TranscriptContent::User(UserContent::Blocks(bs)) = toolres else {
             panic!("expected tool_result blocks");
         };
-        assert!(matches!(&bs[0], ContentBlock::ToolResult { content, is_error: false, .. } if content == "fn main() {}"));
+        assert!(
+            matches!(&bs[0], ContentBlock::ToolResult { content, is_error: false, .. } if content == "fn main() {}")
+        );
     }
 
     #[test]
@@ -589,8 +595,13 @@ mod tests {
     fn tempfile() -> PathBuf {
         let d = std::env::temp_dir()
             .join(format!("aig-test-{}", std::process::id()))
-            .join(format!("{}", std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            .join(format!(
+                "{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
         fs::create_dir_all(&d).unwrap();
         d
     }

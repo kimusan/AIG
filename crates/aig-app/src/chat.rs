@@ -94,7 +94,10 @@ impl ChatTab {
                     self.busy = false;
                 }
                 AppEvent::SystemNotice { .. } => {}
-                AppEvent::Exited { success, stderr_tail } => {
+                AppEvent::Exited {
+                    success,
+                    stderr_tail,
+                } => {
                     self.busy = false;
                     if !success && !stderr_tail.trim().is_empty() {
                         self.error = Some(stderr_tail);

@@ -157,11 +157,7 @@ impl AigApp {
                     .width(160.0)
                     .show_ui(ui, |ui| {
                         for pref in BUILTIN_THEMES {
-                            ui.selectable_value(
-                                &mut self.state.theme_pref,
-                                *pref,
-                                pref.label(),
-                            );
+                            ui.selectable_value(&mut self.state.theme_pref, *pref, pref.label());
                         }
                     });
                 ui.separator();
@@ -620,10 +616,7 @@ impl AigApp {
             include_partial: true,
             ..Default::default()
         };
-        match crate::chat::ChatTab::start(
-            opts,
-            "live · new".to_string(),
-        ) {
+        match crate::chat::ChatTab::start(opts, "live · new".to_string()) {
             Ok(tab) => {
                 self.state.chats.push(tab);
                 self.state.active_chat = Some(self.state.chats.len() - 1);
@@ -725,7 +718,10 @@ fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
-        format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>())
+        format!(
+            "{}…",
+            s.chars().take(n.saturating_sub(1)).collect::<String>()
+        )
     }
 }
 

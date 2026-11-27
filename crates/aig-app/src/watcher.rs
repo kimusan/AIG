@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use notify::{Event, RecursiveMode, Watcher};
 use aig_core::ClaudePaths;
+use notify::{Event, RecursiveMode, Watcher};
 
 const DEBOUNCE: Duration = Duration::from_millis(400);
 /// How often the existence-poll fallback checks for `~/.claude`.
@@ -174,7 +174,10 @@ mod tests {
         let w = SessionWatcher::start(&paths, move || {
             let _ = tx.send(());
         });
-        assert!(!w.needs_retry(), "watcher should install on an existing dir");
+        assert!(
+            !w.needs_retry(),
+            "watcher should install on an existing dir"
+        );
 
         // Give the watch a moment to arm, then write a session file.
         std::thread::sleep(Duration::from_millis(300));

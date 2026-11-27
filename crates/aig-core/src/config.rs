@@ -115,14 +115,12 @@ impl ConfigSnapshot {
             source,
             base_url: env("ANTHROPIC_BASE_URL").ok(),
             has_auth_token: env("ANTHROPIC_AUTH_TOKEN").is_ok() || env("ANTHROPIC_API_KEY").is_ok(),
-            small_fast_model: env("ANTHROPIC_SMALL_FAST_MODEL")
-                .ok()
-                .or_else(|| {
-                    settings
-                        .get("ANTHROPIC_SMALL_FAST_MODEL")
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                }),
+            small_fast_model: env("ANTHROPIC_SMALL_FAST_MODEL").ok().or_else(|| {
+                settings
+                    .get("ANTHROPIC_SMALL_FAST_MODEL")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            }),
         });
 
         // --- MCP servers from global state ---
@@ -190,7 +188,11 @@ pub fn deep_merge(base: Value, over: Value) -> Value {
 /// (nvm, local bin, npm).
 pub fn find_claude_cli() -> Option<PathBuf> {
     let is_claude = |p: PathBuf| p.is_file().then_some(p);
-    let claude_name = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let claude_name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
 
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
@@ -207,7 +209,10 @@ pub fn find_claude_cli() -> Option<PathBuf> {
         home.join("AppData/Roaming/npm/claude.cmd"),
         home.join(format!(".npm-global/bin/{claude_name}")),
     ];
-    direct.into_iter().find_map(is_claude).or_else(|| scan_nvm(&home, claude_name))
+    direct
+        .into_iter()
+        .find_map(is_claude)
+        .or_else(|| scan_nvm(&home, claude_name))
 }
 
 /// Scan nvm version directories (both `~/.nvm/versions/node/*/bin` and
@@ -226,7 +231,12 @@ fn scan_nvm(home: &Path, claude_name: &str) -> Option<PathBuf> {
     versions.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     for v in versions {
         // Both layouts put the binary in `bin/`.
-        if let Some(found) = v.join("bin").join(claude_name).is_file().then_some(v.join("bin").join(claude_name)) {
+        if let Some(found) = v
+            .join("bin")
+            .join(claude_name)
+            .is_file()
+            .then_some(v.join("bin").join(claude_name))
+        {
             return Some(found);
         }
     }
@@ -261,8 +271,7 @@ pub fn write_user_settings(paths: &ClaudePaths, json: &str) -> Result<(), String
     }
 
     let tmp = target.with_extension("json.tmp");
-    std::fs::write(&tmp, json)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &target)
         .or_else(|_| {
             // Windows: rename over an existing file fails; fall back to a
@@ -309,10 +318,7 @@ mod tests {
         let bin = tmp.join(".local/share/nvm/v27.0.0/bin");
         fs::create_dir_all(&bin).unwrap();
         fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
-        assert_eq!(
-            scan_nvm(&tmp, "claude"),
-            Some(bin.join("claude"))
-        );
+        assert_eq!(scan_nvm(&tmp, "claude"), Some(bin.join("claude")));
         fs::remove_dir_all(&tmp).unwrap();
     }
 

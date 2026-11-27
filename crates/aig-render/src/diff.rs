@@ -44,21 +44,29 @@ pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
 
     let mut out: Vec<DiffLine> = a[..p]
         .iter()
-        .map(|t| DiffLine { kind: DiffKind::Equal, text: t.to_string() })
+        .map(|t| DiffLine {
+            kind: DiffKind::Equal,
+            text: t.to_string(),
+        })
         .collect();
 
     if mid_a.len() > MAX_LCS_LINES || mid_b.len() > MAX_LCS_LINES {
-        out.extend(mid_a.iter().map(|t| DiffLine { kind: DiffKind::Removed, text: t.to_string() }));
-        out.extend(mid_b.iter().map(|t| DiffLine { kind: DiffKind::Added, text: t.to_string() }));
+        out.extend(mid_a.iter().map(|t| DiffLine {
+            kind: DiffKind::Removed,
+            text: t.to_string(),
+        }));
+        out.extend(mid_b.iter().map(|t| DiffLine {
+            kind: DiffKind::Added,
+            text: t.to_string(),
+        }));
     } else {
         out.extend(lcs_diff(mid_a, mid_b));
     }
 
-    out.extend(
-        a[a.len() - s..]
-            .iter()
-            .map(|t| DiffLine { kind: DiffKind::Equal, text: t.to_string() }),
-    );
+    out.extend(a[a.len() - s..].iter().map(|t| DiffLine {
+        kind: DiffKind::Equal,
+        text: t.to_string(),
+    }));
     out
 }
 
@@ -82,23 +90,38 @@ fn lcs_diff(a: &[&str], b: &[&str]) -> Vec<DiffLine> {
     let (mut i, mut j) = (0usize, 0usize);
     while i < n && j < m {
         if a[i] == b[j] {
-            out.push(DiffLine { kind: DiffKind::Equal, text: a[i].to_string() });
+            out.push(DiffLine {
+                kind: DiffKind::Equal,
+                text: a[i].to_string(),
+            });
             i += 1;
             j += 1;
         } else if dp[i + 1][j] >= dp[i][j + 1] {
-            out.push(DiffLine { kind: DiffKind::Removed, text: a[i].to_string() });
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: a[i].to_string(),
+            });
             i += 1;
         } else {
-            out.push(DiffLine { kind: DiffKind::Added, text: b[j].to_string() });
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: b[j].to_string(),
+            });
             j += 1;
         }
     }
     while i < n {
-        out.push(DiffLine { kind: DiffKind::Removed, text: a[i].to_string() });
+        out.push(DiffLine {
+            kind: DiffKind::Removed,
+            text: a[i].to_string(),
+        });
         i += 1;
     }
     while j < m {
-        out.push(DiffLine { kind: DiffKind::Added, text: b[j].to_string() });
+        out.push(DiffLine {
+            kind: DiffKind::Added,
+            text: b[j].to_string(),
+        });
         j += 1;
     }
     out
@@ -176,7 +199,12 @@ mod tests {
         let d = line_diff("one\ntwo\nthree", "one\nTWO\nthree");
         assert_eq!(
             kinds(&d),
-            vec![DiffKind::Equal, DiffKind::Removed, DiffKind::Added, DiffKind::Equal]
+            vec![
+                DiffKind::Equal,
+                DiffKind::Removed,
+                DiffKind::Added,
+                DiffKind::Equal
+            ]
         );
         assert_eq!(diff_counts("one\ntwo\nthree", "one\nTWO\nthree"), (1, 1));
     }
@@ -184,10 +212,16 @@ mod tests {
     #[test]
     fn pure_insert_and_delete() {
         let d = line_diff("a\nb", "a\nx\nb");
-        assert_eq!(kinds(&d), vec![DiffKind::Equal, DiffKind::Added, DiffKind::Equal]);
+        assert_eq!(
+            kinds(&d),
+            vec![DiffKind::Equal, DiffKind::Added, DiffKind::Equal]
+        );
 
         let d = line_diff("a\nx\nb", "a\nb");
-        assert_eq!(kinds(&d), vec![DiffKind::Equal, DiffKind::Removed, DiffKind::Equal]);
+        assert_eq!(
+            kinds(&d),
+            vec![DiffKind::Equal, DiffKind::Removed, DiffKind::Equal]
+        );
     }
 
     #[test]

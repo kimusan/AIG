@@ -62,24 +62,22 @@ pub fn line_to_events(line: &str) -> Vec<AppEvent> {
             _ => vec![AppEvent::Entry(entry)],
         },
         "assistant" | "user" | "summary" => vec![AppEvent::Entry(entry)],
-        "result" => vec![
-            AppEvent::TurnFinished {
-                cost_usd: v
-                    .get("total_cost_usd")
-                    .and_then(|c| c.as_f64())
-                    .or_else(|| v.get("cost_usd").and_then(|c| c.as_f64())),
-                input_tokens: v
-                    .get("usage")
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(|t| t.as_u64()),
-                output_tokens: v
-                    .get("usage")
-                    .and_then(|u| u.get("output_tokens"))
-                    .and_then(|t| t.as_u64()),
-                duration_ms: v.get("duration_ms").and_then(|d| d.as_f64()),
-                raw: v,
-            },
-        ],
+        "result" => vec![AppEvent::TurnFinished {
+            cost_usd: v
+                .get("total_cost_usd")
+                .and_then(|c| c.as_f64())
+                .or_else(|| v.get("cost_usd").and_then(|c| c.as_f64())),
+            input_tokens: v
+                .get("usage")
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(|t| t.as_u64()),
+            output_tokens: v
+                .get("usage")
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(|t| t.as_u64()),
+            duration_ms: v.get("duration_ms").and_then(|d| d.as_f64()),
+            raw: v,
+        }],
         "stream_event" => {
             // partial message deltas
             let delta = v
@@ -118,14 +116,22 @@ mod tests {
     fn init_line() {
         let line = r#"{"type":"system","subtype":"init","session_id":"abc","model":"claude-sonnet-4-5","cwd":"/tmp"}"#;
         let evs = line_to_events(line);
-        assert!(matches!(&evs[0], AppEvent::SessionStarted { session_id, .. } if session_id == "abc"));
+        assert!(
+            matches!(&evs[0], AppEvent::SessionStarted { session_id, .. } if session_id == "abc")
+        );
     }
 
     #[test]
     fn result_line() {
         let line = r#"{"type":"result","subtype":"success","total_cost_usd":0.012,"usage":{"input_tokens":100,"output_tokens":50},"duration_ms":4200.0}"#;
         let evs = line_to_events(line);
-        let AppEvent::TurnFinished { cost_usd, input_tokens, output_tokens, .. } = &evs[0] else {
+        let AppEvent::TurnFinished {
+            cost_usd,
+            input_tokens,
+            output_tokens,
+            ..
+        } = &evs[0]
+        else {
             panic!("expected TurnFinished");
         };
         assert_eq!(*cost_usd, Some(0.012));
@@ -137,7 +143,9 @@ mod tests {
     fn assistant_line_becomes_entry() {
         let line = r#"{"type":"assistant","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"hi"}]},"uuid":"x","sessionId":"s"}"#;
         let evs = line_to_events(line);
-        let AppEvent::Entry(e) = &evs[0] else { panic!("expected entry") };
+        let AppEvent::Entry(e) = &evs[0] else {
+            panic!("expected entry")
+        };
         assert_eq!(e.kind, MessageKind::Assistant);
         let Some(aig_core::TranscriptContent::Assistant(blocks)) = &e.content else {
             panic!();

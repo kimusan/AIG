@@ -75,7 +75,11 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     match &state.config.model {
         Some(m) => {
             card(theme, ui, |ui| {
-                ui.label(RichText::new("Effective model").color(theme.text_dim).small());
+                ui.label(
+                    RichText::new("Effective model")
+                        .color(theme.text_dim)
+                        .small(),
+                );
                 ui.label(RichText::new(&m.id).strong().color(theme.text).size(18.0));
                 ui.label(
                     RichText::new(format!("resolved from: {}", m.source.label()))
@@ -124,7 +128,11 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         }
     }
     ui.add_space(8.0);
-    ui.label(RichText::new("Models seen in your sessions").color(theme.text_dim).small());
+    ui.label(
+        RichText::new("Models seen in your sessions")
+            .color(theme.text_dim)
+            .small(),
+    );
     let mut seen: Vec<String> = state
         .index
         .projects
@@ -229,7 +237,11 @@ fn commands(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     for c in &cmds {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("/{}", c.name)).strong().color(theme.text));
+            ui.label(
+                RichText::new(format!("/{}", c.name))
+                    .strong()
+                    .color(theme.text),
+            );
             ui.label(RichText::new(c.source.label()).small().color(theme.accent));
         });
         ui.label(RichText::new(&c.description).small().color(theme.text_dim));
@@ -308,8 +320,7 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             .color(theme.text_faint),
     );
     ui.add_space(4.0);
-    let text = serde_json::to_string_pretty(&state.config.settings)
-        .unwrap_or_else(|_| "{}".into());
+    let text = serde_json::to_string_pretty(&state.config.settings).unwrap_or_else(|_| "{}".into());
     aig_render::code::code_block(ui, theme, &text, "json", false);
 
     ui.add_space(8.0);
@@ -376,21 +387,22 @@ fn settings_editor_ui(
         });
 
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        match &validation {
-            Some(err) => {
-                ui.label(RichText::new(err).small().color(theme.warning));
-            }
-            None => {
-                if !changed {
-                    ui.label(RichText::new("unchanged").small().color(theme.text_faint));
-                }
+    ui.horizontal(|ui| match &validation {
+        Some(err) => {
+            ui.label(RichText::new(err).small().color(theme.warning));
+        }
+        None => {
+            if !changed {
+                ui.label(RichText::new("unchanged").small().color(theme.text_faint));
             }
         }
     });
     ui.horizontal(|ui| {
         let can_save = validation.is_none() && changed;
-        if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
+        if ui
+            .add_enabled(can_save, egui::Button::new("Save"))
+            .clicked()
+        {
             match aig_core::config::write_user_settings(paths, &editor.draft) {
                 Err(e) => editor.save_error = Some(e),
                 Ok(()) => outcome = EditorOutcome::Saved,
@@ -420,19 +432,31 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             } else {
                 "claude CLI: NOT found on PATH"
             })
-            .color(if state.claude_found { theme.success } else { theme.warning }),
+            .color(if state.claude_found {
+                theme.success
+            } else {
+                theme.warning
+            }),
         );
         if let Some(v) = &state.claude_version {
             ui.label(RichText::new(v).small().color(theme.text_dim));
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Data locations").small().color(theme.text_dim));
+        ui.label(
+            RichText::new("Data locations")
+                .small()
+                .color(theme.text_dim),
+        );
         for p in [
             state.paths.user_dir.clone(),
             state.paths.projects_dir.clone(),
             state.paths.state_file.clone(),
         ] {
-            ui.label(RichText::new(p.display().to_string()).small().color(theme.text_faint));
+            ui.label(
+                RichText::new(p.display().to_string())
+                    .small()
+                    .color(theme.text_faint),
+            );
         }
     });
 }

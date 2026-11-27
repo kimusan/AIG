@@ -57,7 +57,13 @@ fn syn_theme(dark: bool) -> &'static SynTheme {
 }
 
 /// Render a code block with syntax highlighting and optional line numbers.
-pub fn code_block(ui: &mut egui::Ui, theme: &Theme, code: &str, lang: &str, show_line_numbers: bool) {
+pub fn code_block(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    code: &str,
+    lang: &str,
+    show_line_numbers: bool,
+) {
     let key = (fnv(code.as_bytes()), fnv(lang.as_bytes()), theme.dark);
     let lines = CACHE.with(|c| {
         let mut cache = c.borrow_mut();
@@ -118,7 +124,11 @@ pub fn code_block(ui: &mut egui::Ui, theme: &Theme, code: &str, lang: &str, show
                                         (*rgb >> 8) as u8,
                                         *rgb as u8,
                                     );
-                                    job.append(text, 0.0, TextFormat::simple(font_id.clone(), color));
+                                    job.append(
+                                        text,
+                                        0.0,
+                                        TextFormat::simple(font_id.clone(), color),
+                                    );
                                 }
                                 ui.add(egui::Label::new(job).selectable(true));
                                 ui.end_row();

@@ -34,9 +34,14 @@ pub fn export_markdown(title: &str, entries: &[TranscriptEntry]) -> String {
                         crate::ContentBlock::ToolUse { name, input, .. } => {
                             out.push_str(&format!("> 🔧 **{name}** `{}`\n\n", compact(input)));
                         }
-                        crate::ContentBlock::ToolResult { content, is_error, .. } => {
+                        crate::ContentBlock::ToolResult {
+                            content, is_error, ..
+                        } => {
                             let label = if *is_error { "Error result" } else { "Result" };
-                            out.push_str(&format!("{label}:\n\n```\n{}\n```\n\n", truncate(content, 4000)));
+                            out.push_str(&format!(
+                                "{label}:\n\n```\n{}\n```\n\n",
+                                truncate(content, 4000)
+                            ));
                         }
                         crate::ContentBlock::Image { media_type, .. } => {
                             out.push_str(&format!("> 🖼️ image ({media_type})\n\n"));
@@ -78,7 +83,10 @@ fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
-        format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>())
+        format!(
+            "{}…",
+            s.chars().take(n.saturating_sub(1)).collect::<String>()
+        )
     }
 }
 

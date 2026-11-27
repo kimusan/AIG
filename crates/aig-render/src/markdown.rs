@@ -54,7 +54,11 @@ fn render_events(
                 i += 1;
             }
             Event::Text(t) => {
-                ui.label(styled_text(theme, t, styles.last().copied().unwrap_or_default()));
+                ui.label(styled_text(
+                    theme,
+                    t,
+                    styles.last().copied().unwrap_or_default(),
+                ));
                 i += 1;
             }
             Event::Code(t) => {
@@ -132,11 +136,7 @@ fn render_block(
                         n += 1;
                         i += 1;
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!("{n}. "))
-                                    .color(theme.accent)
-                                    .strong(),
-                            );
+                            ui.label(RichText::new(format!("{n}. ")).color(theme.accent).strong());
                             i = collect_inline(ui, theme, events, i, TagEnd::Item, styles);
                         });
                     }
@@ -194,8 +194,11 @@ fn render_block(
                 .show(ui, |ui| {
                     for (ri, row) in rows.iter().enumerate() {
                         for cell in row {
-                            let mut text = RichText::new(cell)
-                                .color(if ri == 0 { theme.accent } else { theme.text });
+                            let mut text = RichText::new(cell).color(if ri == 0 {
+                                theme.accent
+                            } else {
+                                theme.text
+                            });
                             if ri == 0 {
                                 text = text.strong();
                             }
@@ -230,12 +233,18 @@ fn collect_inline(
         match &events[i] {
             Event::End(t) if *t == end_tag => return i + 1,
             Event::Start(Tag::Emphasis) => {
-                styles.push(InlineStyle { italic: true, ..Default::default() });
+                styles.push(InlineStyle {
+                    italic: true,
+                    ..Default::default()
+                });
                 i = collect_inline(ui, theme, events, i + 1, TagEnd::Emphasis, styles);
                 styles.pop();
             }
             Event::Start(Tag::Strong) => {
-                styles.push(InlineStyle { bold: true, ..Default::default() });
+                styles.push(InlineStyle {
+                    bold: true,
+                    ..Default::default()
+                });
                 i = collect_inline(ui, theme, events, i + 1, TagEnd::Strong, styles);
                 styles.pop();
             }
@@ -245,7 +254,11 @@ fn collect_inline(
                 styles.pop();
             }
             Event::Text(t) => {
-                ui.label(styled_text(theme, t, styles.last().copied().unwrap_or_default()));
+                ui.label(styled_text(
+                    theme,
+                    t,
+                    styles.last().copied().unwrap_or_default(),
+                ));
                 i += 1;
             }
             Event::Code(t) => {
@@ -288,7 +301,13 @@ fn rich_heading(ui: &mut egui::Ui, theme: &Theme, style: TextStyle, text: String
     let _ = ui;
     let mut rt = RichText::new(text).color(theme.text).strong();
     if let TextStyle::Name(_) = style {
-        rt = rt.size(ui.style().text_styles.get(&TextStyle::Heading).map(|f| f.size * 0.85).unwrap_or(20.0));
+        rt = rt.size(
+            ui.style()
+                .text_styles
+                .get(&TextStyle::Heading)
+                .map(|f| f.size * 0.85)
+                .unwrap_or(20.0),
+        );
     }
     rt
 }

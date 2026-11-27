@@ -74,11 +74,17 @@ impl ClaudePaths {
 pub fn decode_project_dir(dir_name: &str) -> Option<PathBuf> {
     let (prefix, rest) = if let Some(r) = dir_name.strip_prefix('-') {
         ("/", r)
-    } else if dir_name.len() >= 4 && dir_name.as_bytes()[1] == b'-' && dir_name.as_bytes()[2] == b'-' {
+    } else if dir_name.len() >= 4
+        && dir_name.as_bytes()[1] == b'-'
+        && dir_name.as_bytes()[2] == b'-'
+    {
         // Windows drive form: "C--Users-..." decodes to "C:\Users\..."
         let drive = &dir_name[..1];
         let rest = &dir_name[3..];
-        return Some(PathBuf::from(format!("{drive}:\\{}", rest.replace('-', "\\"))));
+        return Some(PathBuf::from(format!(
+            "{drive}:\\{}",
+            rest.replace('-', "\\")
+        )));
     } else {
         return None;
     };

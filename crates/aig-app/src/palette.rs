@@ -106,8 +106,7 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
                 score += 15;
             }
             // Word-start bonus (after space, /, -, _, or at index 0).
-            let boundary = ti == 0
-                || matches!(t[ti - 1], ' ' | '/' | '-' | '_' | '.');
+            let boundary = ti == 0 || matches!(t[ti - 1], ' ' | '/' | '-' | '_' | '.');
             if boundary {
                 score += 20;
             }

@@ -294,6 +294,8 @@ mod tests {
         assert!(args.contains(&"--resume".to_string()));
         assert!(args.contains(&"abc".to_string()));
         assert!(args.contains(&"--include-partial-messages".to_string()));
-        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--output-format", "stream-json"]));
     }
 }

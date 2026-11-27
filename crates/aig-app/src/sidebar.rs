@@ -10,7 +10,10 @@ use crate::state::AigState;
 pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     ui.horizontal(|ui| {
         if ui
-            .selectable_label(!state.search_mode, RichText::new("Sessions").small().strong())
+            .selectable_label(
+                !state.search_mode,
+                RichText::new("Sessions").small().strong(),
+            )
             .clicked()
         {
             state.search_mode = false;
@@ -39,7 +42,11 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         if state.index.projects.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new("No sessions found.").color(theme.text_dim).weak());
+            ui.label(
+                RichText::new("No sessions found.")
+                    .color(theme.text_dim)
+                    .weak(),
+            );
             ui.label(
                 RichText::new(format!(
                     "Looked in:\n{}",
@@ -51,7 +58,14 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             return;
         }
         for project in &state.index.projects {
-            project_group(ui, theme, project, default_open, &active_session_id, &mut clicked);
+            project_group(
+                ui,
+                theme,
+                project,
+                default_open,
+                &active_session_id,
+                &mut clicked,
+            );
         }
     });
 
@@ -116,12 +130,8 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                         );
                     });
                     let resp = ui.add(
-                        egui::Label::new(
-                            RichText::new(&hit.snippet)
-                                .small()
-                                .color(theme.text_dim),
-                        )
-                        .wrap(),
+                        egui::Label::new(RichText::new(&hit.snippet).small().color(theme.text_dim))
+                            .wrap(),
                     );
                     if resp.interact(egui::Sense::click()).clicked() {
                         clicked = Some(hit.session.clone());
@@ -199,17 +209,13 @@ fn session_row(
         humansize(session.size_bytes),
     ));
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-        ui.label(
-            RichText::new(when)
-                .small()
-                .color(if selected { theme.text_dim } else { theme.text_faint }),
-        );
+        ui.label(RichText::new(when).small().color(if selected {
+            theme.text_dim
+        } else {
+            theme.text_faint
+        }));
         if session.is_live() {
-            ui.label(
-                RichText::new("● live")
-                    .small()
-                    .color(theme.live),
-            );
+            ui.label(RichText::new("● live").small().color(theme.live));
         }
     });
 }
