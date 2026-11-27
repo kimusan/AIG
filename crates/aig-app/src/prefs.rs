@@ -351,9 +351,19 @@ fn subagents(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    configured_hooks(state, ui, theme);
+    recent_hook_activity(state, ui, theme);
+    statusline_preview(state, ui, theme);
+}
+
+/// The hooks configured in merged settings (what *can* fire).
+fn configured_hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.label(RichText::new("Configured").strong().color(theme.text));
+    ui.add_space(2.0);
     let hooks = state.ecosystem.hooks.clone();
     if hooks.is_empty() {
-        return empty(theme, ui, "hooks");
+        empty(theme, ui, "hooks");
+        return;
     }
     for h in &hooks {
         card(theme, ui, |ui| {
@@ -374,6 +384,291 @@ fn hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         });
         ui.add_space(4.0);
     }
+}
+
+/// Hook runs observed in open sessions and live chats (what *did* fire) —
+/// the debug pane: the CLI records hook executions as transcript lines
+/// (`system/subtype:*hook*`, `attachment/type:hook_success`).
+fn recent_hook_activity(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.add_space(10.0);
+    ui.label(RichText::new("Recent activity").strong().color(theme.text));
+    ui.label(
+        RichText::new("Hook runs recorded in open sessions and live chats")
+            .small()
+            .color(theme.text_faint),
+    );
+    ui.add_space(2.0);
+
+    let rows = hook_activity_rows(state);
+    if rows.is_empty() {
+        ui.label(
+            RichText::new("No hook runs recorded yet — open a session with hook activity.")
+                .small()
+                .color(theme.text_faint),
+        );
+        return;
+    }
+    for Row {
+        session,
+        time,
+        activity,
+    } in &rows
+    {
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} {}", glyph(&activity.kind), activity.title))
+                        .strong()
+                        .color(theme.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} · {}", time, session))
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                });
+            });
+        });
+        ui.add_space(3.0);
+    }
+}
+
+/// One "Recent activity" row: session label, short time, the record.
+struct Row {
+    session: String,
+    time: String,
+    activity: aig_core::sessions::HookActivity,
+}
+
+/// Collect the latest hook-run records from open sessions and live chats,
+/// newest first, capped. Sessions are walked backwards, so pushing in
+/// encounter order yields reverse-chronological rows.
+fn hook_activity_rows(state: &AigState) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut push = |label: &str, entries: &[aig_core::TranscriptEntry]| {
+        for e in entries.iter().rev() {
+            if let Some(activity) = aig_core::sessions::hook_activity(e) {
+                rows.push(Row {
+                    session: label.to_string(),
+                    time: e.timestamp.as_deref().map(short_time).unwrap_or_default(),
+                    activity,
+                });
+            }
+        }
+    };
+    for s in &state.open_sessions {
+        push(&s.summary.title, &s.entries);
+    }
+    for c in &state.chats {
+        push(&c.title, &c.entries);
+    }
+    rows.truncate(20);
+    rows
+}
+
+/// Tiny status icon per hook record kind.
+fn glyph(kind: &str) -> &'static str {
+    if kind.contains("error") || kind.contains("fail") {
+        "✗"
+    } else if kind == "hook_success" {
+        "✓"
+    } else {
+        "⚡"
+    }
+}
+
+/// "2026-11-20T10:00:00.000Z" -> "2026-11-20 10:00" for the activity rows.
+fn short_time(ts: &str) -> String {
+    let t = ts.trim_end_matches('Z');
+    match t.split_once('T') {
+        Some((date, time)) => format!("{date} {}", &time[..time.len().min(5)]),
+        None => t.to_string(),
+    }
+}
+
+/// Statusline preview: show the configured statusLine command and run it
+/// once on demand with a synthetic input payload (the same shape the CLI
+/// pipes in), so hook authors can iterate without a live session.
+fn statusline_preview(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.add_space(10.0);
+    ui.label(RichText::new("Statusline").strong().color(theme.text));
+    ui.add_space(2.0);
+    let statusline = state.config.settings.get("statusLine").cloned();
+    let Some(statusline) = statusline else {
+        ui.label(
+            RichText::new("No statusLine configured in settings.")
+                .small()
+                .color(theme.text_faint),
+        );
+        return;
+    };
+    let command = statusline.get("command").and_then(|v| v.as_str());
+    let Some(command) = command else {
+        ui.label(
+            RichText::new("statusLine has no command entry.")
+                .small()
+                .color(theme.text_faint),
+        );
+        return;
+    };
+    ui.label(
+        RichText::new(command)
+            .monospace()
+            .small()
+            .color(theme.text_dim),
+    );
+    if ui.button("Run preview").clicked() {
+        let input = statusline_input(state);
+        match run_statusline(command, &input) {
+            Ok(out) => {
+                state.hooks_ui.preview = Some(out);
+                state.hooks_ui.preview_error = None;
+            }
+            Err(e) => {
+                state.hooks_ui.preview = None;
+                state.hooks_ui.preview_error = Some(e);
+            }
+        }
+    }
+    if let Some(err) = &state.hooks_ui.preview_error {
+        ui.label(RichText::new(err).small().color(theme.text_dim));
+    }
+    if let Some(out) = &state.hooks_ui.preview {
+        ui.label(
+            RichText::new("Preview (first render):")
+                .small()
+                .color(theme.text_faint),
+        );
+        // The statusline is a single ANSI-colored line; strip escapes so
+        // the preview is readable in the panel.
+        let plain: String = strip_ansi(out);
+        ui.label(RichText::new(plain).monospace().small().color(theme.text));
+    }
+}
+
+/// Synthetic statusline payload: the same fields the CLI pipes to the
+/// command on a real render, filled with sane stand-in values.
+fn statusline_input(state: &AigState) -> String {
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let model = state
+        .config
+        .model
+        .as_ref()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| "claude".into());
+    serde_json::json!({
+        "hook_event_name": "Status",
+        "session_id": "aig-preview",
+        "transcript_path": "",
+        "cwd": cwd,
+        "model": { "id": model, "display_name": model },
+        "workspace": { "current_dir": cwd, "project_dir": cwd },
+        "version": "aig-preview",
+        "output_style": { "name": "default" },
+        "cost": {
+            "total_cost_usd": 0.0,
+            "total_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+        }
+    })
+    .to_string()
+}
+
+/// Run the statusline command with `input` on stdin, capture stdout.
+/// Bounded — a hung statusline must never hang the GUI thread.
+fn run_statusline(command: &str, input: &str) -> Result<String, String> {
+    run_command_with_timeout(
+        command,
+        input,
+        std::time::Duration::from_secs(3),
+        "statusline",
+    )
+}
+
+/// Run `command` (through the system shell) with `input` on stdin and
+/// capture stdout, giving up once it outlives `timeout`.
+fn run_command_with_timeout(
+    command: &str,
+    input: &str,
+    timeout: std::time::Duration,
+    what: &str,
+) -> Result<String, String> {
+    use std::io::Write;
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot spawn {what}: {e}"))?;
+    {
+        let Some(mut stdin) = child.stdin.take() else {
+            return Err("cannot write to stdin".into());
+        };
+        stdin
+            .write_all(input.as_bytes())
+            .map_err(|e| format!("cannot write input: {e}"))?;
+    } // drop closes stdin — commands reading to EOF finish
+
+    // Collect the output on a helper thread (wait_with_output needs
+    // ownership of the child); the caller side enforces the deadline so a
+    // hung command can't hang the UI.
+    let done = std::sync::mpsc::channel();
+    let handle = child;
+    std::thread::spawn(move || {
+        let out = handle.wait_with_output();
+        let _ = done.0.send(out);
+    });
+    match done
+        .1
+        .recv_timeout(timeout)
+        .map_err(|_| format!("{what} timed out"))?
+    {
+        Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(format!(
+                "exit {}; stderr: {}",
+                out.status,
+                stderr.trim().chars().take(200).collect::<String>()
+            ))
+        }
+        Err(e) => Err(format!("wait: {e}")),
+    }
+}
+
+/// Strip ANSI escape sequences (colors) from a statusline output string.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // ESC [ … letter — skip the whole control sequence.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// File a permission scope edits: (project dir or None for user, target
@@ -1197,5 +1492,109 @@ mod perm_tests {
         );
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// The debug pane picks up hook runs recorded in an open session's
+    /// transcript (newest first) and ignores non-hook records.
+    #[test]
+    fn hook_activity_rows_from_open_sessions() {
+        use crate::state::OpenSession;
+        let lines = [
+            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"fmt"},"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:09.000Z"}"#,
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":3,"sessionId":"s1","uuid":"h2","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            r#"{"type":"user","sessionId":"s1","uuid":"u1","message":{"role":"user","content":"hi"}}"#,
+        ];
+        let bytes: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+            .collect();
+        let mut state = AigState::default();
+        state.open_sessions.push(OpenSession {
+            summary: aig_core::SessionSummary {
+                title: "test session".into(),
+                ..Default::default()
+            },
+            entries: aig_core::sessions::parse_transcript_bytes(&bytes),
+            ..Default::default()
+        });
+        let rows = hook_activity_rows(&state);
+        assert_eq!(rows.len(), 2);
+        // Walked backwards: the newest record (stop_hook_summary) first.
+        assert_eq!(rows[0].activity.kind, "stop_hook_summary");
+        assert_eq!(rows[0].time, "2026-11-25 10:00");
+        assert_eq!(rows[0].session, "test session");
+        assert_eq!(rows[1].activity.kind, "hook_success");
+        assert_eq!(rows[1].activity.name.as_deref(), Some("fmt"));
+    }
+
+    /// Statusline preview plumbing: captures stdout, reports non-zero
+    /// exits, enforces the timeout, and strips ANSI colors. Quick commands
+    /// get a generous deadline (the suite spawns dozens of processes in
+    /// parallel); the timeout case proves the bound still fires.
+    #[test]
+    fn statusline_runner_and_ansi_strip() {
+        let slow = std::time::Duration::from_secs(60);
+        let out = run_command_with_timeout("printf hi", "{}", slow, "test").unwrap();
+        assert_eq!(out, "hi");
+
+        let err =
+            run_command_with_timeout("echo boom >&2; exit 3", "{}", slow, "test").unwrap_err();
+        assert!(err.contains("exit") && err.contains("boom"), "{err}");
+
+        let err =
+            run_command_with_timeout("sleep 60", "{}", std::time::Duration::from_secs(1), "test")
+                .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+
+        assert_eq!(strip_ansi("\x1b[32mok\x1b[0m plain"), "ok plain");
+        assert_eq!(strip_ansi("no escapes"), "no escapes");
+    }
+
+    /// The Hooks tab renders end to end with configured hooks, activity
+    /// rows and a statusline present.
+    #[test]
+    fn hooks_tab_renders_with_activity() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut state = AigState {
+            config: aig_core::ConfigSnapshot {
+                settings: serde_json::json!({
+                    "statusLine": { "type": "command", "command": "echo ok", "padding": 0 }
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.ecosystem.hooks.push(aig_core::HookInfo {
+            event: "PreToolUse".into(),
+            matcher: "Bash".into(),
+            command: "echo hook".into(),
+        });
+        let lines = [
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            "\n",
+        ];
+        let bytes: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+            .collect();
+        state.open_sessions.push(crate::state::OpenSession {
+            summary: aig_core::SessionSummary {
+                title: "t".into(),
+                ..Default::default()
+            },
+            entries: aig_core::sessions::parse_transcript_bytes(&bytes),
+            ..Default::default()
+        });
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hooks(&mut state, ui, &theme);
+            });
+        });
+        assert_eq!(hook_activity_rows(&state).len(), 1);
     }
 }

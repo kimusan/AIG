@@ -90,6 +90,13 @@ pub enum PermScope {
     Project(usize),
 }
 
+/// Draft state for the Hooks tab: statusline preview output (last run).
+#[derive(Default)]
+pub struct HooksUi {
+    pub preview: Option<String>,
+    pub preview_error: Option<String>,
+}
+
 /// Draft state for the Permissions tab (tool allow/deny/ask rules).
 #[derive(Default)]
 pub struct PermissionsUi {
@@ -143,6 +150,8 @@ pub struct AigState {
     pub settings_editor: Option<SettingsEditor>,
     /// Draft state for the Permissions tab.
     pub permissions_ui: PermissionsUi,
+    /// Draft state for the Hooks tab (statusline preview).
+    pub hooks_ui: HooksUi,
     /// Split-compare view: indices into `open_sessions` shown side by side.
     pub split: Option<(usize, usize)>,
     /// Per-session fold-state persistence (`folds.json` in the config dir).

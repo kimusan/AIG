@@ -412,6 +412,74 @@ fn attachment_meta(raw: &Value) -> Option<MetaLine> {
     }
 }
 
+/// One hook execution record found in a transcript. The CLI logs hook runs
+/// as `system` lines (`subtype: stop_hook_summary` and friends) and
+/// `attachment` lines (`type: hook_success` and friends); this surfaces
+/// them for the hooks debug pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookActivity {
+    /// Record kind: the `subtype` / attachment `type` (`hook_success`,
+    /// `stop_hook_summary`, …).
+    pub kind: String,
+    /// Hook name when the record carries one (`hookName`).
+    pub name: Option<String>,
+    /// One-line human summary, matching what the session viewer shows.
+    pub title: String,
+    pub raw: Value,
+}
+
+/// Extract a hook execution record from a transcript entry, if it is one.
+pub fn hook_activity(e: &TranscriptEntry) -> Option<HookActivity> {
+    let ty = e.raw.get("type").and_then(|v| v.as_str())?;
+    match ty {
+        "system" => {
+            let subtype = e
+                .raw
+                .get("subtype")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if !subtype.contains("hook") {
+                return None;
+            }
+            let title = match subtype {
+                "stop_hook_summary" => {
+                    let n = e.raw.get("hookCount").and_then(|v| v.as_u64()).unwrap_or(0);
+                    format!("stop hooks · {n} ran")
+                }
+                other => other.to_string(),
+            };
+            Some(HookActivity {
+                kind: subtype.to_string(),
+                name: None,
+                title,
+                raw: e.raw.clone(),
+            })
+        }
+        "attachment" => {
+            let att = e.raw.get("attachment")?;
+            let att_ty = att.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+            if !att_ty.contains("hook") {
+                return None;
+            }
+            let name = att
+                .get("hookName")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let title = match att_ty {
+                "hook_success" => format!("hook {} ✓", name.as_deref().unwrap_or("hook")),
+                other => other.to_string(),
+            };
+            Some(HookActivity {
+                kind: att_ty.to_string(),
+                name,
+                title,
+                raw: att.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Parse one JSONL line into a [`TranscriptEntry`]. Never fails: malformed
 /// JSON becomes an `Unknown` entry carrying the raw text.
 pub fn parse_line(line: &str) -> TranscriptEntry {
@@ -695,6 +763,40 @@ mod tests {
         r#"{"type":"future_format","whatever":{"x":1},"sessionId":"s1"}"#,
         "\n",
     );
+
+    #[test]
+    fn hook_activity_extracts_hook_records_only() {
+        let lines = [
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":2,"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"my-hook"},"sessionId":"s1","uuid":"h2","timestamp":"2026-11-25T10:00:09.000Z"}"#,
+            r#"{"type":"attachment","attachment":{"type":"environment","cwd":"/h"},"sessionId":"s1","uuid":"v1"}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":1200,"sessionId":"s1","uuid":"h3"}"#,
+            r#"{"type":"user","sessionId":"s1","uuid":"u1","message":{"role":"user","content":"hi"}}"#,
+        ];
+        let entries = parse_transcript_bytes(
+            &lines
+                .iter()
+                .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+                .collect::<Vec<u8>>(),
+        );
+
+        let a = hook_activity(&entries[0]).expect("stop_hook_summary is hook activity");
+        assert_eq!(a.kind, "stop_hook_summary");
+        assert_eq!(a.title, "stop hooks · 2 ran");
+
+        let a = hook_activity(&entries[1]).expect("hook_success is hook activity");
+        assert_eq!(a.kind, "hook_success");
+        assert_eq!(a.name.as_deref(), Some("my-hook"));
+        assert_eq!(a.title, "hook my-hook ✓");
+
+        for e in &entries[2..] {
+            assert!(
+                hook_activity(e).is_none(),
+                "{} must not count as hook activity",
+                e.uuid
+            );
+        }
+    }
 
     #[test]
     fn parses_fixture() {
