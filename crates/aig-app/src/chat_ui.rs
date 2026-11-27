@@ -43,6 +43,20 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             send_clicked = true;
             resp.request_focus();
         }
+        // Prompt recall, as in the chat composer.
+        if resp.has_focus() {
+            if resp.changed() {
+                session.history.stop_browsing();
+            }
+            let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+            let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+            if up && (session.composer_input.trim().is_empty() || session.history.browsing()) {
+                session.history.up(&mut session.composer_input);
+            }
+            if down && session.history.browsing() {
+                session.history.down(&mut session.composer_input);
+            }
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
@@ -276,6 +290,22 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
                 if resp.has_focus() && enter_to_send {
                     chat.send();
                     resp.request_focus();
+                }
+                // Prompt recall: Up steps through history when the buffer
+                // is empty or already browsing; Down steps back toward the
+                // live draft; editing a recalled prompt leaves browse mode.
+                if resp.has_focus() {
+                    if resp.changed() {
+                        chat.history.stop_browsing();
+                    }
+                    let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                    let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                    if up && (chat.input.trim().is_empty() || chat.history.browsing()) {
+                        chat.history.up(&mut chat.input);
+                    }
+                    if down && chat.history.browsing() {
+                        chat.history.down(&mut chat.input);
+                    }
                 }
             });
             ui.add_space(2.0);
@@ -1074,6 +1104,7 @@ mod meta_render_tests {
             needs_attention: false,
             highlight: None,
             jump_pending: false,
+            history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
             resume_request: None,
         }
@@ -1315,6 +1346,75 @@ mod meta_render_tests {
         // Escape clears the highlight.
         run(&ctx, &mut session, true);
         assert_eq!(session.highlight, None);
+    }
+
+    /// Prompt recall wiring: focusing the composer (click) and pressing
+    /// Up fills it with the newest history entry; Down walks back to the
+    /// empty draft.
+    #[test]
+    fn composer_up_arrow_recalls_history() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let lines = [r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#];
+        let mut session = session_with(&lines);
+        session.history = crate::input_history::InputHistory::from_entries([
+            "old prompt".to_string(),
+            "newer prompt".to_string(),
+        ]);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let run = |ctx: &egui::Context, session: &mut OpenSession, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(ui, &theme, session);
+                });
+            });
+        };
+
+        // One settle frame to register the composer widget.
+        run(&ctx, &mut session, vec![]);
+        let composer_id = egui::Id::new("session_composer").with("sess-1");
+        // Focus the composer directly: egui's focus state is what the
+        // recall wiring keys off (`resp.has_focus()`). One extra empty
+        // frame lets the TextEdit install its focus-lock filter (it does
+        // so one pass after gaining focus) — otherwise egui treats the
+        // arrow keys as cardinal focus movement and jumps focus away,
+        // exactly like a click would behave in the real app.
+        ctx.memory_mut(|m| m.request_focus(composer_id));
+        run(&ctx, &mut session, vec![]);
+
+        // Up recalls the newest prompt; a second Up goes older.
+        run(&ctx, &mut session, vec![key(egui::Key::ArrowUp)]);
+        assert_eq!(
+            session.composer_input, "newer prompt",
+            "Up did not recall the newest history entry"
+        );
+        run(&ctx, &mut session, vec![key(egui::Key::ArrowUp)]);
+        assert_eq!(session.composer_input, "old prompt");
+
+        // Down twice: back to the newest, then back to the (empty) draft.
+        run(&ctx, &mut session, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(session.composer_input, "newer prompt");
+        run(&ctx, &mut session, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(session.composer_input, "");
+    }
+
+    fn key(k: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
     }
 
     /// Folded-by-default notes: meta note bodies start folded; opening one

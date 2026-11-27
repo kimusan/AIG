@@ -323,6 +323,7 @@ impl AigApp {
                 compare = true;
             }
             if let Some(text) = session.resume_request.take() {
+                session.history.record(&text);
                 resume = Some((session.summary.clone(), text));
             }
         }

@@ -31,6 +31,9 @@ pub struct OpenSession {
     /// Scroll the highlighted entry into view on the next frame (once per
     /// jump — the highlight itself stays until dismissed).
     pub jump_pending: bool,
+    /// Up/Down prompt recall for the composer (CLI per-project history +
+    /// prompts sent through it).
+    pub history: crate::input_history::InputHistory,
     /// Draft text in the session composer.
     pub composer_input: String,
     /// Set when the user sends from the session composer; the app layer
@@ -204,9 +207,11 @@ impl AigState {
         }
         let entries = aig_core::sessions::load_transcript(&summary.file_path);
         let loaded_size = summary.size_bytes;
+        let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
         self.open_sessions.push(OpenSession {
             summary,
             entries,
+            history,
             folded: Default::default(),
             // Start stuck to the bottom: the latest turns are what you open
             // a session for. Scrolling up un-sticks (egui semantics).

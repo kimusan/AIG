@@ -8,6 +8,7 @@
 mod app;
 mod chat;
 mod chat_ui;
+mod input_history;
 mod palette;
 mod prefs;
 mod sidebar;

@@ -4,6 +4,8 @@
 use aig_core::{MessageKind, TranscriptContent, TranscriptEntry, UserContent};
 use aig_ipc::{AppEvent, Driver, DriverHandle, DriverOptions};
 
+use crate::input_history::InputHistory;
+
 pub struct ChatTab {
     pub title: String,
     pub cwd: Option<std::path::PathBuf>,
@@ -23,6 +25,8 @@ pub struct ChatTab {
     pub needs_attention: bool,
     /// Turns that finished unseen; shown on the tab badge.
     pub unseen_turns: u32,
+    /// Up/Down prompt recall (CLI per-project history + prompts sent here).
+    pub history: InputHistory,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
 }
@@ -31,6 +35,7 @@ impl ChatTab {
     pub fn start(opts: DriverOptions, title: String) -> anyhow::Result<Self> {
         let cwd = opts.cwd.clone();
         let driver = Driver::spawn(opts)?;
+        let history = InputHistory::load(cwd.as_deref());
         Ok(ChatTab {
             title,
             cwd,
@@ -47,6 +52,7 @@ impl ChatTab {
             error: None,
             needs_attention: false,
             unseen_turns: 0,
+            history,
             folded: Default::default(),
         })
     }
@@ -132,6 +138,7 @@ impl ChatTab {
         // Optimistically show the user turn.
         self.entries.push(user_entry(&text));
         self.busy = true;
+        self.history.record(&text);
         self.driver.send_user_turn(&text);
     }
 
