@@ -17,6 +17,7 @@ license = "MIT"
 aig-core = { path = "crates/aig-core" }
 aig-ipc = { path = "crates/aig-ipc" }
 aig-render = { path = "crates/aig-render" }
+aig-search = { path = "crates/aig-search" }
 
 # shared
 serde = { version = "1", features = ["derive"] }

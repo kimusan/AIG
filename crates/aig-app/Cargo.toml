@@ -12,6 +12,7 @@ path = "src/main.rs"
 aig-core = { workspace = true }
 aig-ipc = { workspace = true }
 aig-render = { workspace = true }
+aig-search = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 egui_extras = { version = "0.33", default-features = false, features = ["image"] }

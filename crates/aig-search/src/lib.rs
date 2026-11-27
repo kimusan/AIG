@@ -362,12 +362,15 @@ impl SearchIndex {
             *count += 1;
 
             let text = doc_str(&doc, self.fields.text);
-            let snippet = snipper.snippet_from_doc(&doc).to_html();
+            let snip = snipper.snippet_from_doc(&doc);
+            // First highlighted term's offset inside the fragment; 0 when
+            // the generator produced no explicit range (rare).
+            let pos_in_fragment = snip.highlighted().first().map(|r| r.start).unwrap_or(0);
             out.push(SearchDoc {
                 session_id,
                 entry_uuid: doc_str(&doc, self.fields.entry_uuid),
                 role: doc_str(&doc, self.fields.role),
-                snippet: oneline_snippet(&text, &snippet),
+                snippet: oneline_snippet(&text, snip.fragment(), pos_in_fragment),
                 timestamp_ms: match doc.get_first(self.fields.timestamp_ms) {
                     Some(v) => match OwnedValue::from(v) {
                         OwnedValue::I64(ms) => ms,
@@ -390,38 +393,35 @@ fn doc_str(doc: &TantivyDocument, field: Field) -> String {
     }
 }
 
-/// Collapse a highlighted fragment to the matched line, trimmed and capped,
-/// the way the old linear scan displayed snippets.
-fn oneline_snippet(source_text: &str, highlighted: &str) -> String {
-    // The snippet generator may stitch fragments from different places in
-    // long texts; prefer the line around the first <mark> in the source.
-    if let Some(pos) = highlighted.find("<mark>") {
-        // Locate the same content in the source to pick its line.
-        let plain: String = highlighted.replace("<mark>", "").replace("</mark>", "");
-        let anchor = &plain[pos..];
-        let anchor_line = anchor.lines().next().unwrap_or_default().trim();
-        if let Some(at) = source_text.find(anchor_line) {
-            let start = source_text[..at].rfind('\n').map(|p| p + 1).unwrap_or(0);
-            let end = source_text[at..]
-                .find('\n')
-                .map(|p| at + p)
-                .unwrap_or(source_text.len());
-            let line = source_text[start..end].trim();
-            let mut s: String = line.chars().take(120).collect();
-            if line.chars().count() > 120 {
-                s.push('…');
-            }
-            return s;
+/// Collapse the match to the source line containing it, trimmed and capped
+/// (the way a transcript hit reads best in a one-line result list).
+/// `fragment` is a window of `source_text` around the match;
+/// `pos_in_fragment` points at the first matched term inside it.
+fn oneline_snippet(source_text: &str, fragment: &str, pos_in_fragment: usize) -> String {
+    let cap = |line: &str| -> String {
+        let trimmed = line.trim();
+        let mut s: String = trimmed.chars().take(120).collect();
+        if trimmed.chars().count() > 120 {
+            s.push('…');
         }
+        s
+    };
+    // Locate the fragment inside the source, then the line around the
+    // match position.
+    if let Some(at) = source_text.find(fragment) {
+        let match_at = at + pos_in_fragment.min(fragment.len().saturating_sub(1));
+        let start = source_text[..match_at]
+            .rfind('\n')
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let end = source_text[match_at..]
+            .find('\n')
+            .map(|p| match_at + p)
+            .unwrap_or(source_text.len());
+        return cap(&source_text[start..end]);
     }
-    // Fallback: strip marks, one line, capped.
-    let plain = highlighted.replace("<mark>", "").replace("</mark>", "");
-    let line = plain.lines().next().unwrap_or_default().trim();
-    let mut s: String = line.chars().take(120).collect();
-    if line.chars().count() > 120 {
-        s.push('…');
-    }
-    s
+    // Fragment not found verbatim (shouldn't happen); show it directly.
+    cap(fragment)
 }
 
 #[cfg(test)]

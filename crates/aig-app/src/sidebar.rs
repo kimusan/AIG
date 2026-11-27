@@ -105,7 +105,131 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             run = true;
         }
     });
-    if run {
+
+    // Filters. Changing any of them re-runs the search (when there is a
+    // query), the same way pressing Find does.
+    let mut picked: Option<(&str, Option<String>)> = None; // (which, value)
+    egui::Grid::new("search_filters")
+        .num_columns(2)
+        .spacing([6.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("In").small().color(theme.text_faint));
+            let project_label = state
+                .search_filter_project
+                .as_deref()
+                .map(shorten_path)
+                .unwrap_or_else(|| "All projects".into());
+            egui::ComboBox::from_id_salt("search_filter_project")
+                .selected_text(RichText::new(project_label).small())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(state.search_filter_project.is_none(), "All projects")
+                        .clicked()
+                    {
+                        picked = Some(("project", None));
+                    }
+                    for p in &state.index.projects {
+                        let path = p.path.to_string_lossy().into_owned();
+                        let selected =
+                            state.search_filter_project.as_deref() == Some(path.as_str());
+                        if ui.selectable_label(selected, shorten_path(&path)).clicked() {
+                            picked = Some(("project", Some(path)));
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label(RichText::new("From").small().color(theme.text_faint));
+            let role_label = state
+                .search_filter_role
+                .clone()
+                .unwrap_or_else(|| "Any role".into());
+            egui::ComboBox::from_id_salt("search_filter_role")
+                .selected_text(RichText::new(role_label).small())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (None, "Any role"),
+                        (Some("user"), "user"),
+                        (Some("assistant"), "assistant"),
+                        (Some("tool"), "tool"),
+                    ] {
+                        let selected = state.search_filter_role.as_deref() == value;
+                        if ui.selectable_label(selected, label).clicked() {
+                            picked = Some(("role", value.map(str::to_string)));
+                        }
+                    }
+                });
+            ui.end_row();
+
+            let models: std::collections::BTreeSet<String> = state
+                .index
+                .projects
+                .iter()
+                .flat_map(|p| p.sessions.iter())
+                .flat_map(|s| s.models.iter().cloned())
+                .collect();
+            if !models.is_empty() {
+                ui.label(RichText::new("Model").small().color(theme.text_faint));
+                let model_label = state
+                    .search_filter_model
+                    .clone()
+                    .unwrap_or_else(|| "Any model".into());
+                egui::ComboBox::from_id_salt("search_filter_model")
+                    .selected_text(RichText::new(model_label).small())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(state.search_filter_model.is_none(), "Any model")
+                            .clicked()
+                        {
+                            picked = Some(("model", None));
+                        }
+                        for m in &models {
+                            let selected = state.search_filter_model.as_deref() == Some(m.as_str());
+                            if ui.selectable_label(selected, m).clicked() {
+                                picked = Some(("model", Some(m.clone())));
+                            }
+                        }
+                    });
+                ui.end_row();
+            }
+
+            ui.label(RichText::new("When").small().color(theme.text_faint));
+            egui::ComboBox::from_id_salt("search_filter_date")
+                .selected_text(
+                    RichText::new(
+                        crate::state::DATE_PRESETS[state
+                            .search_date_preset
+                            .min(crate::state::DATE_PRESETS.len() - 1)],
+                    )
+                    .small(),
+                )
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (i, label) in crate::state::DATE_PRESETS.iter().enumerate() {
+                        if ui
+                            .selectable_label(state.search_date_preset == i, *label)
+                            .clicked()
+                        {
+                            state.search_date_preset = i;
+                            run = true;
+                        }
+                    }
+                });
+            ui.end_row();
+        });
+    if let Some((which, value)) = picked {
+        match which {
+            "project" => state.search_filter_project = value,
+            "role" => state.search_filter_role = value,
+            "model" => state.search_filter_model = value,
+            _ => {}
+        }
+        run = true;
+    }
+    if run && !state.search_query.trim().is_empty() {
         state.run_search();
     }
 

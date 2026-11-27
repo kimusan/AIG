@@ -144,6 +144,7 @@ dependencies = [
  "aig-core",
  "aig-ipc",
  "aig-render",
+ "aig-search",
  "anyhow",
  "base64 0.23.1",
  "directories",

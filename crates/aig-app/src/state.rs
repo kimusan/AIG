@@ -56,7 +56,7 @@ impl OpenSession {
 pub struct SearchHit {
     pub session: aig_core::SessionSummary,
     /// "user" | "assistant" | "tool"
-    pub role: &'static str,
+    pub role: String,
     pub snippet: String,
     /// Uuid of the transcript entry the hit is in — used to jump to and
     /// highlight it when the hit is clicked.
@@ -123,6 +123,15 @@ pub struct AigState {
     pub search_mode: bool,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
+    /// Tantivy index over all indexed sessions; built lazily on the first
+    /// search and maintained incrementally (transcript-size change detection).
+    pub search_index: Option<aig_search::SearchIndex>,
+    /// Search filters (None = no filter).
+    pub search_filter_project: Option<String>,
+    pub search_filter_role: Option<String>,
+    pub search_filter_model: Option<String>,
+    /// Index into [`DATE_PRESETS`].
+    pub search_date_preset: usize,
     /// Active user-settings editor, if the Settings tab is editing.
     pub settings_editor: Option<SettingsEditor>,
     /// Draft state for the Permissions tab.
@@ -286,94 +295,124 @@ impl AigState {
         });
     }
 
-    /// Full-text search across every indexed session's transcript.
+    /// Full-text search across every indexed session's transcript via the
+    /// tantivy index (built on first use, maintained incrementally).
     ///
-    /// Scans user text, assistant text blocks, and tool results
-    /// (case-insensitive substring). Results are capped; snippets show the
-    /// matching line trimmed around the hit.
+    /// The query goes through tantivy's query language (bare terms, quoted
+    /// phrases, wildcards); a parse error falls back to treating the whole
+    /// input as one literal phrase. Results are capped and mapped back to
+    /// session summaries so a click can jump to the hit's entry.
     pub fn run_search(&mut self) {
-        let query = self.search_query.trim().to_lowercase();
-        let mut results: Vec<SearchHit> = Vec::new();
+        let query = self.search_query.trim().to_string();
+        self.search_results.clear();
         if query.is_empty() {
-            self.search_results = results;
             return;
         }
+        self.sync_search_index();
+
         const MAX_HITS: usize = 100;
         const MAX_PER_SESSION: usize = 5;
+        let base = aig_search::SearchQuery {
+            text: query.clone(),
+            project: self.search_filter_project.clone(),
+            role: self.search_filter_role.clone(),
+            model: self.search_filter_model.clone(),
+            since_ms: self.search_since_ms(),
+            until_ms: None,
+            limit: MAX_HITS,
+            max_per_session: MAX_PER_SESSION,
+        };
+        // The user may type query-language syntax unintentionally
+        // ("foo(bar", stray quotes…); retry the raw input as one phrase.
+        let literal = aig_search::SearchQuery {
+            text: format!("\"{}\"", query.replace('"', " ")),
+            ..base.clone()
+        };
+        let docs = {
+            let Some(idx) = self.search_index.as_ref() else {
+                return;
+            };
+            idx.search(&base).or_else(|_| idx.search(&literal))
+        };
+        let docs = match docs {
+            Ok(d) => d,
+            Err(e) => {
+                self.status = format!("search failed: {e}");
+                return;
+            }
+        };
 
-        'sessions: for project in &self.index.projects {
+        // Map index documents back to session summaries; documents of
+        // sessions missing from the current index are dropped.
+        let summaries: std::collections::HashMap<_, _> = self
+            .index
+            .projects
+            .iter()
+            .flat_map(|p| p.sessions.iter())
+            .map(|s| (s.session_id.clone(), s.clone()))
+            .collect();
+        self.search_results = docs
+            .iter()
+            .filter_map(|d| {
+                summaries.get(&d.session_id).map(|s| SearchHit {
+                    session: s.clone(),
+                    role: d.role.clone(),
+                    snippet: d.snippet.clone(),
+                    entry_uuid: d.entry_uuid.clone(),
+                })
+            })
+            .collect();
+    }
+
+    /// Ensure the search index exists and reflects every indexed session:
+    /// transcripts whose size changed are re-read and re-indexed, sessions
+    /// that vanished from disk are retired. The first call builds the full
+    /// index (one transcript pass); later calls only touch changed files.
+    fn sync_search_index(&mut self) {
+        if self.search_index.is_none() {
+            self.search_index = Some(aig_search::SearchIndex::in_memory());
+        }
+        let Some(idx) = self.search_index.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        let mut keep = std::collections::HashSet::new();
+        for project in &self.index.projects {
             for summary in &project.sessions {
-                let entries = aig_core::sessions::load_transcript(&summary.file_path);
-                let mut hits_in_session = 0;
-                for e in &entries {
-                    for (role, text) in searchable_text(e) {
-                        if let Some(snippet) = snippet_around(&text, &query) {
-                            results.push(SearchHit {
-                                session: summary.clone(),
-                                role,
-                                snippet,
-                                entry_uuid: e.uuid.clone(),
-                            });
-                            hits_in_session += 1;
-                        }
-                        if results.len() >= MAX_HITS {
-                            break 'sessions;
-                        }
-                        if hits_in_session >= MAX_PER_SESSION {
-                            break;
-                        }
-                    }
+                keep.insert(summary.session_id.clone());
+                if idx.needs_reindex(summary) {
+                    let entries = aig_core::sessions::load_transcript(&summary.file_path);
+                    idx.sync_session(summary, &entries);
+                    changed = true;
                 }
             }
         }
-        self.search_results = results;
+        let before = idx.indexed_sessions();
+        idx.retire(&keep);
+        if changed || idx.indexed_sessions() != before {
+            idx.commit();
+        }
+    }
+
+    /// `since` bound of the selected date preset, epoch milliseconds.
+    pub fn search_since_ms(&self) -> Option<i64> {
+        let days = match self.search_date_preset {
+            1 => 1,
+            2 => 7,
+            3 => 30,
+            _ => return None,
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Some(now - days * 86_400_000)
     }
 }
 
-/// Extract (role, text) pairs searched in one transcript entry.
-fn searchable_text(e: &TranscriptEntry) -> Vec<(&'static str, String)> {
-    use aig_core::{TranscriptContent, UserContent};
-    let mut out = Vec::new();
-    match &e.content {
-        Some(TranscriptContent::User(UserContent::Text(t))) => {
-            out.push(("user", t.clone()));
-        }
-        Some(TranscriptContent::User(UserContent::Blocks(blocks))) => {
-            for b in blocks {
-                if let aig_core::ContentBlock::ToolResult { content, .. } = b {
-                    out.push(("tool", content.clone()));
-                }
-            }
-        }
-        Some(TranscriptContent::Assistant(blocks)) => {
-            for b in blocks {
-                if let aig_core::ContentBlock::Text(t) = b {
-                    out.push(("assistant", t.clone()));
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-/// One-line snippet around the first case-insensitive match, or None.
-fn snippet_around(text: &str, query: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    let pos = lower.find(query)?;
-    // The line containing the match.
-    let line_start = text[..pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
-    let line_end = text[pos..]
-        .find('\n')
-        .map(|p| pos + p)
-        .unwrap_or(text.len());
-    let line = &text[line_start..line_end];
-    let mut s: String = line.trim().chars().take(120).collect();
-    if line.trim().chars().count() > 120 {
-        s.push('…');
-    }
-    Some(s)
-}
+/// Sidebar date-filter presets; index stored in
+/// [`AigState::search_date_preset`].
+pub const DATE_PRESETS: &[&str] = &["Any time", "Past day", "Past week", "Past month"];
 
 #[cfg(test)]
 mod tests {
@@ -547,13 +586,107 @@ mod tests {
         assert_eq!(hit.entry_uuid, "u1", "hit must locate its transcript entry");
         assert!(hit.snippet.to_lowercase().contains("first question"));
 
-        state.search_query = "nonexistent-thing".into();
+        // A single absent token: multi-word queries are tokenized, so a
+        // hyphenated "nonexistent-thing" would match docs containing
+        // either word — a genuinely absent token is the no-hit case.
+        state.search_query = "zzqnonexistentqzz".into();
         state.run_search();
         assert!(state.search_results.is_empty());
+
+        // Query-language syntax typed unintentionally falls back to a
+        // literal phrase search instead of erroring out.
+        state.search_query = "first (question".into();
+        state.run_search();
+        assert_eq!(
+            state.search_results.len(),
+            1,
+            "literal fallback for bad syntax"
+        );
 
         state.search_query = "   ".into();
         state.run_search();
         assert!(state.search_results.is_empty());
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Search filters: project, role and model restrict the hits; date
+    /// presets produce sane since bounds.
+    #[test]
+    fn search_filters_project_role_model() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("aig-filter-test-{nanos}"));
+        for (dir, session, _cwd, line) in [
+            (
+                "-home-u-alpha",
+                "s1",
+                "/home/u/alpha",
+                r#"{"type":"user","sessionId":"s1","uuid":"u1","cwd":"/home/u/alpha","timestamp":"2026-11-20T10:00:00.000Z","message":{"role":"user","content":"needle from the user"}}"#,
+            ),
+            (
+                "-home-u-beta",
+                "s2",
+                "/home/u/beta",
+                r#"{"type":"assistant","sessionId":"s2","uuid":"a1","cwd":"/home/u/beta","timestamp":"2026-11-20T10:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"needle answered by the model"}]}}"#,
+            ),
+        ] {
+            let dir = home.join(".claude/projects").join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{session}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        assert_eq!(state.index.projects.len(), 2);
+
+        state.search_query = "needle".into();
+        state.run_search();
+        assert_eq!(state.search_results.len(), 2, "unfiltered");
+
+        state.search_filter_project = Some("/home/u/alpha".into());
+        state.run_search();
+        assert_eq!(state.search_results.len(), 1);
+        assert_eq!(state.search_results[0].session.session_id, "s1");
+
+        state.search_filter_project = None;
+        state.search_filter_role = Some("assistant".into());
+        state.run_search();
+        assert_eq!(state.search_results.len(), 1);
+        assert_eq!(state.search_results[0].session.session_id, "s2");
+
+        state.search_filter_role = None;
+        state.search_filter_model = Some("claude-sonnet-4-5".into());
+        state.run_search();
+        assert_eq!(state.search_results.len(), 1);
+        assert_eq!(state.search_results[0].session.session_id, "s2");
+
+        state.search_filter_model = None;
+        state.run_search();
+        assert_eq!(state.search_results.len(), 2);
+
+        // Date presets: 0 is unbounded, the rest grow monotonically.
+        assert_eq!(state.search_since_ms(), None);
+        let day = {
+            state.search_date_preset = 1;
+            state.search_since_ms().unwrap()
+        };
+        let week = {
+            state.search_date_preset = 2;
+            state.search_since_ms().unwrap()
+        };
+        let month = {
+            state.search_date_preset = 3;
+            state.search_since_ms().unwrap()
+        };
+        assert!(
+            day > week && week > month,
+            "presets must widen: {day} > {week} > {month}"
+        );
 
         fs::remove_dir_all(&home).ok();
     }
