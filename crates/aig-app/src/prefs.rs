@@ -25,18 +25,20 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
     let mut open = state.show_prefs;
     egui::Window::new("Preferences — Ecosystem Inspector")
         .open(&mut open)
-        .default_size([720.0, 520.0])
-        .min_width(560.0)
+        // Static size: identical for every tab; per-tab content scrolls.
+        .fixed_size([780.0, 560.0])
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (i, tab) in TABS.iter().enumerate() {
-                    if ui
-                        .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
-                        .clicked()
-                    {
-                        state.prefs_tab = i;
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, tab) in TABS.iter().enumerate() {
+                        if ui
+                            .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
+                            .clicked()
+                        {
+                            state.prefs_tab = i;
+                        }
                     }
-                }
+                });
             });
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| match state.prefs_tab {
@@ -51,6 +53,11 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
                 8 => theme_tab(state, ui, theme),
                 _ => about(state, ui, theme),
             });
+            // egui sizes even a fixed-size window to its content
+            // (`Resize::end` uses last_content_size when not resizable), so
+            // claim the whole interior — this is what actually keeps the
+            // window the same size on every tab.
+            ui.expand_to_include_rect(ui.max_rect());
         });
     state.show_prefs = open;
 }
@@ -440,7 +447,7 @@ fn settings_editor_ui(
     let changed = editor.draft != editor.original;
 
     egui::ScrollArea::vertical()
-        .max_height(ui.available_height() - 60.0)
+        .max_height(320.0)
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut editor.draft)
@@ -522,4 +529,64 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preferences window must keep the same size on every tab (fixed
+    /// size, content scrolls), and every tab must render headlessly.
+    #[test]
+    fn prefs_window_size_is_static_across_tabs() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let window_id = egui::Id::new("Preferences — Ecosystem Inspector");
+        let mut state = AigState {
+            show_prefs: true,
+            ..Default::default()
+        };
+
+        let window_rect = |ctx: &egui::Context| {
+            ctx.memory(|m| m.area_rect(window_id))
+                .expect("prefs window has no area state")
+        };
+
+        let mut sizes: Vec<egui::Rect> = Vec::new();
+        for tab in 0..TABS.len() {
+            state.prefs_tab = tab;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                show(&mut state, ctx, &theme);
+            });
+            sizes.push(window_rect(&ctx));
+            assert!(state.show_prefs, "window closed itself on tab {tab}");
+        }
+
+        // Run one extra frame on each tab to let auto-size settle, then all
+        // rects must still be identical.
+        for tab in 0..TABS.len() {
+            state.prefs_tab = tab;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                show(&mut state, ctx, &theme);
+            });
+            assert_eq!(
+                window_rect(&ctx),
+                sizes[tab],
+                "prefs window resized on tab {tab} ({})",
+                TABS[tab]
+            );
+        }
+
+        // Theme tab is present and selectable themes don't panic when chosen.
+        state.prefs_tab = 8;
+        for pref in aig_render::BUILTIN_THEMES {
+            state.theme_pref = *pref;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                show(&mut state, ctx, &theme);
+            });
+        }
+    }
 }
