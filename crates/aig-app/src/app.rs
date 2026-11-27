@@ -15,7 +15,7 @@ pub struct AigApp {
     watcher: Option<watcher::SessionWatcher>,
     palette_query: String,
     palette_open: bool,
-    /// Session whose "⧉ Compare" button was pressed; pairs with the picker.
+    /// Session whose "◫ Compare" button was pressed; pairs with the picker.
     compare_origin: Option<usize>,
     show_compare_dialog: bool,
 }
@@ -25,9 +25,9 @@ impl AigApp {
         // PNG/JPEG/GIF/WebP decoding for inline transcript images.
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
-        // Nice font fallbacks (emoji/CJK-friendly default stack).
+        // Nice font fallbacks: symbols (▸ ✓ ⏳ …) the built-in fonts lack.
         let mut fonts = egui::FontDefinitions::default();
-        egui_extras_none(&mut fonts);
+        install_symbol_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
         let state = AigState::new();
@@ -154,7 +154,7 @@ impl AigApp {
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                if ui.button("＋ New chat").clicked() {
+                if ui.button("+ New chat").clicked() {
                     self.new_chat_dir = self
                         .state
                         .active_project_path()
@@ -330,7 +330,7 @@ impl AigApp {
     fn show_split(&mut self, ui: &mut egui::Ui, li: usize, ri: usize) {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("⧉ split view — folding and scrolling are per side")
+                RichText::new("◫ split view — folding and scrolling are per side")
                     .small()
                     .color(self.theme.text_faint),
             );
@@ -350,7 +350,7 @@ impl AigApp {
         self.session_pane(ui, ri);
     }
 
-    /// Picker window shown after "⧉ Compare": choose the second session.
+    /// Picker window shown after "◫ Compare": choose the second session.
     fn compare_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_compare_dialog {
             return;
@@ -773,9 +773,31 @@ fn truncate(s: &str, n: usize) -> String {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-/// Keep egui's default fonts (which include fallbacks); nothing to extend
-/// yet — placeholder for the Phase 4 CJK/emoji font pass.
-fn egui_extras_none(_fonts: &mut egui::FontDefinitions) {}
+/// Register bundled symbol fonts as glyph fallbacks for both font families.
+/// egui's built-in fonts (Ubuntu-Light, emoji fonts) lack most of the
+/// symbols used for icons (▸ ▾ ✓ ● ↵ ↻ ⏳ ⑂ …), which would render as tofu.
+fn install_symbol_fonts(fonts: &mut egui::FontDefinitions) {
+    fonts.font_data.insert(
+        "dejavu".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/DejaVuSans.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "noto-symbols2".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/NotoSansSymbols2-Regular.ttf"
+        ))),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let list = fonts
+            .families
+            .get_mut(&family)
+            .expect("builtin font families always exist");
+        list.push("dejavu".into());
+        list.push("noto-symbols2".into());
+    }
+}
 
 // pending_version: a global slot the version-probe thread writes into.
 pub mod pending {
@@ -909,5 +931,42 @@ mod tests {
             app.state.chats[0].title
         );
         app.state.chats[0].stop();
+    }
+
+    /// Every icon glyph the UI uses must resolve through the font fallback
+    /// chain: egui's built-in fonts lack most of them, which rendered as
+    /// tofu squares. This is why we bundle DejaVu Sans + Noto Sans Symbols 2.
+    #[test]
+    fn symbol_fonts_cover_all_icon_glyphs() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        install_symbol_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        // Fonts are lazily built on the first pass.
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        // Every decorative glyph used anywhere in the UI (verified against
+        // the bundled fonts' coverage).
+        const ICONS: &str = "▸▾✓●○⏳⑂↵↻↓×•→◫…";
+        ctx.fonts_mut(|f| {
+            assert!(
+                f.has_glyphs(&egui::FontId::proportional(14.0), ICONS),
+                "proportional fallback chain misses icon glyphs"
+            );
+            assert!(
+                f.has_glyphs(&egui::FontId::monospace(14.0), ICONS),
+                "monospace fallback chain misses icon glyphs"
+            );
+        });
+        // And without the bundled fonts the chain does NOT cover them —
+        // guards against the test passing vacuously.
+        let plain = egui::Context::default();
+        plain.set_fonts(egui::FontDefinitions::default());
+        let _ = plain.run(egui::RawInput::default(), |_ctx| {});
+        plain.fonts_mut(|f| {
+            assert!(
+                !f.has_glyphs(&egui::FontId::proportional(14.0), "▸⏳⑂"),
+                "built-in fonts unexpectedly cover the icons; bundled fonts unnecessary?"
+            );
+        });
     }
 }
