@@ -407,6 +407,8 @@ impl AigApp {
             cwd,
             resume_session: Some(summary.session_id.clone()),
             include_partial: true,
+            // Route permission prompts to AIG's card (see start_chat).
+            permission_prompt_tool: Some("stdio".into()),
             ..Default::default()
         };
         let title = format!("↻ {}", truncate(&summary.title, 24));
@@ -510,6 +512,8 @@ impl AigApp {
             resume_session: Some(summary.session_id.clone()),
             include_partial: true,
             extra_args: vec!["--fork-session".to_string()],
+            // Route permission prompts to AIG's card (see start_chat).
+            permission_prompt_tool: Some("stdio".into()),
             ..Default::default()
         };
         let title = format!("⑂ {}", truncate(&summary.title, 24));
@@ -730,6 +734,11 @@ impl AigApp {
         let opts = aig_ipc::DriverOptions {
             cwd: cwd.clone(),
             include_partial: true,
+            // Route permission prompts to AIG instead of the CLI blocking
+            // them: tool calls matching no allow/deny rule arrive as
+            // can_use_tool control requests answered by the permission
+            // card (allow runs the tool, deny feeds the message back).
+            permission_prompt_tool: Some("stdio".into()),
             ..Default::default()
         };
         if let Err(e) = self.spawn_chat(opts, "live · new".to_string(), None) {

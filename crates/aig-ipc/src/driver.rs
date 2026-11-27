@@ -39,6 +39,12 @@ pub struct DriverOptions {
     pub model: Option<String>,
     /// Permission mode (`default`, `acceptEdits`, `plan`, `bypassPermissions`).
     pub permission_mode: Option<String>,
+    /// Route permission prompts to the host over the stream-json control
+    /// protocol (`--permission-prompt-tool stdio`): tool calls matching no
+    /// allow/deny rule arrive as `can_use_tool` control requests, answered
+    /// by the app's permission card. Without it the CLI auto-blocks
+    /// prompted calls in `--print` mode.
+    pub permission_prompt_tool: Option<String>,
     /// Token-level streaming deltas.
     pub include_partial: bool,
     /// Extra CLI args appended verbatim.
@@ -67,6 +73,10 @@ impl DriverOptions {
         if let Some(p) = &self.permission_mode {
             args.push("--permission-mode".into());
             args.push(p.clone());
+        }
+        if let Some(t) = &self.permission_prompt_tool {
+            args.push("--permission-prompt-tool".into());
+            args.push(t.clone());
         }
         if self.include_partial {
             args.push("--include-partial-messages".into());
@@ -113,6 +123,33 @@ impl DriverHandle {
     pub fn send_user_turn(&self, text: &str) {
         let tx = self.tx.clone();
         let line = user_turn_line(text);
+        self.runtime.runtime.spawn(async move {
+            let guard = tx.lock().await;
+            let _ = guard.send(line).await;
+        });
+    }
+
+    /// Answer a permission request on the CLI's stdin (fire-and-forget on
+    /// the runtime, like user turns).
+    pub fn send_permission_response(
+        &self,
+        request_id: &str,
+        decision: &crate::events::PermissionDecision,
+    ) {
+        self.send_line(crate::events::permission_response_line(
+            request_id, decision,
+        ));
+    }
+
+    /// Reject a control request the app doesn't handle, so the CLI
+    /// unblocks instead of waiting forever.
+    pub fn send_control_error(&self, request_id: &str, error: &str) {
+        self.send_line(crate::events::control_error_line(request_id, error));
+    }
+
+    /// Write one raw JSON line to the CLI's stdin.
+    fn send_line(&self, line: String) {
+        let tx = self.tx.clone();
         self.runtime.runtime.spawn(async move {
             let guard = tx.lock().await;
             let _ = guard.send(line).await;
@@ -297,5 +334,25 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w == ["--output-format", "stream-json"]));
+        assert!(
+            !args.iter().any(|a| a.starts_with("--permission")),
+            "permission flags are opt-in"
+        );
+    }
+
+    /// Permission prompts route to the host when requested: the app sets
+    /// `--permission-prompt-tool stdio` on every chat it spawns.
+    #[test]
+    fn permission_prompt_tool_arg() {
+        let opts = DriverOptions {
+            permission_prompt_tool: Some("stdio".into()),
+            ..Default::default()
+        };
+        let args = opts.to_args();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-prompt-tool", "stdio"]),
+            "got {args:?}"
+        );
     }
 }

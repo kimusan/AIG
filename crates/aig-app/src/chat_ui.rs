@@ -476,6 +476,86 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
             ui.add_space(4.0);
         });
 
+    // Permission card: the CLI is BLOCKED waiting on this answer, so it
+    // must stay visible regardless of transcript length — a second bottom
+    // panel stacked above the composer.
+    let mut decision: Option<bool> = None;
+    if let Some(p) = &chat.pending_permission {
+        egui::TopBottomPanel::bottom(egui::Id::new("chat_permission_panel").with(chat.panel_key()))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.accent_dim)
+                    .stroke(egui::Stroke::new(1.0_f32, theme.accent))
+                    .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                    .inner_margin(egui::Margin::same(8)),
+            )
+            .resizable(false)
+            .show_inside(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("⚠ Permission needed — claude is waiting")
+                        .strong()
+                        .color(theme.warning),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&p.tool_name).strong().color(theme.text));
+                    ui.label(
+                        egui::RichText::new(permission_summary(&p.tool_name, &p.input))
+                            .monospace()
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                });
+                if !p.suggestions.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "rule suggestions: {}",
+                            p.suggestions
+                                .iter()
+                                .map(compact_json)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                        .small()
+                        .color(theme.text_faint),
+                    );
+                }
+                // Full input, folded by default (egui keeps the header's own
+                // state; the card is transient — one request at a time).
+                egui::CollapsingHeader::new(
+                    egui::RichText::new("input").small().color(theme.text_faint),
+                )
+                .id_salt(egui::Id::new("perm_input").with(chat.panel_key()))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(compact_json(&p.input))
+                            .monospace()
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(egui::RichText::new("Allow").strong())
+                        .on_hover_text("Run the tool with its original input")
+                        .clicked()
+                    {
+                        decision = Some(true);
+                    }
+                    if ui
+                        .button(egui::RichText::new("Deny").color(theme.warning))
+                        .on_hover_text("Refuse the call; claude sees \"User declined\"")
+                        .clicked()
+                    {
+                        decision = Some(false);
+                    }
+                });
+            });
+    }
+    if let Some(allow) = decision {
+        chat.resolve_permission(allow);
+    }
+
     // Transcript fills everything above the composer.
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -982,6 +1062,23 @@ fn tool_summary(name: &str, input: &serde_json::Value) -> String {
     String::new()
 }
 
+/// One-line description of a pending permission request's tool input for
+/// the card: the same key fields tool cards show, falling back to compact
+/// JSON when nothing recognized.
+fn permission_summary(tool_name: &str, input: &serde_json::Value) -> String {
+    let s = tool_summary(tool_name, input);
+    if s.is_empty() {
+        compact_json(input)
+    } else {
+        s
+    }
+}
+
+/// Compact single-line JSON, bounded for inline display.
+fn compact_json(v: &serde_json::Value) -> String {
+    truncate_chars(&v.to_string(), 120)
+}
+
 /// What a mutating tool call carries, for rich rendering.
 enum EditPayload {
     /// old -> new text, plus a syntax language guess.
@@ -1152,6 +1249,91 @@ mod tests {
             !rect.intersects(status_bar_rect),
             "composer input is overlapped by the status bar: {rect:?} vs {status_bar_rect:?}"
         );
+
+        chat.stop();
+    }
+
+    /// The permission card summary: recognized tools show their key input
+    /// field; anything else falls back to compact JSON so the card is
+    /// never blank.
+    #[test]
+    fn permission_summary_picks_key_fields() {
+        use serde_json::json;
+        assert_eq!(
+            permission_summary("Bash", &json!({"command": "rm -rf /"})),
+            "rm -rf /"
+        );
+        assert_eq!(
+            permission_summary(
+                "Write",
+                &json!({"file_path": "/tmp/a.txt", "content": "hi"})
+            ),
+            "/tmp/a.txt"
+        );
+        assert_eq!(
+            permission_summary(
+                "WebFetch",
+                &json!({"url": "https://example.com", "prompt": "p"})
+            ),
+            "https://example.com"
+        );
+        // Unknown tool / exotic input: compact JSON fallback.
+        let s = permission_summary("mcp__weird__tool", &json!({"a": 1}));
+        assert_eq!(s, r#"{"a":1}"#.to_string());
+        // Long fallbacks are bounded for the one-line card.
+        let long = permission_summary("mcp__weird__tool", &json!({"a": "x".repeat(400)}));
+        assert!(long.chars().count() <= 120, "{}", long.chars().count());
+    }
+
+    /// The permission card renders inside the chat layout (stacked above
+    /// the composer) without breaking it, and disappears once resolved.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn permission_card_renders_and_leaves_composer_visible() {
+        let opts = DriverOptions {
+            claude_path: Some(PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "perm-layout".into()).unwrap();
+        chat.pending_permission = Some(crate::chat::PendingPermission {
+            request_id: "r1".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            suggestions: vec![serde_json::json!({"type": "allow", "value": "Bash(ls)"})],
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        chat.poll();
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_chat(ui, &theme, &mut chat);
+                });
+            });
+        }
+        // The card rendered (no panic) and the composer still has space.
+        let resp = ctx
+            .read_response(input_id)
+            .expect("composer input was never rendered");
+        assert!(
+            resp.rect.height() > 8.0,
+            "composer lost space: {:?}",
+            resp.rect
+        );
+
+        // Resolving removes the card; the next frame renders without it.
+        chat.resolve_permission(false);
+        assert!(chat.pending_permission.is_none());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show_chat(ui, &theme, &mut chat);
+            });
+        });
 
         chat.stop();
     }

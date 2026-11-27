@@ -29,6 +29,28 @@ pub enum AppEvent {
     SystemNotice {
         text: String,
     },
+    /// The CLI asked the host (AIG) to decide a tool call: the
+    /// `control_request`/`can_use_tool` protocol used when a call matches no
+    /// allow/deny rule (`--permission-prompts host`, the CLI default in
+    /// stream-json mode). The CLI blocks until the host answers with
+    /// [`permission_response_line`].
+    PermissionRequest {
+        request_id: String,
+        tool_name: String,
+        input: Value,
+        /// Suggested permission-rule updates the CLI offers (may be empty).
+        suggestions: Vec<Value>,
+        /// The full `control_request` line, for the card's raw view.
+        raw: Value,
+    },
+    /// A `control_request` subtype AIG doesn't handle (hook_callback,
+    /// mcp_message, future ones). The host must still answer — the CLI
+    /// blocks on every control request — so the UI layer sends an error
+    /// response via [`control_error_line`].
+    UnsupportedControlRequest {
+        request_id: String,
+        subtype: String,
+    },
     /// Process exited (cleanly or not).
     Exited {
         success: bool,
@@ -37,6 +59,15 @@ pub enum AppEvent {
     Error {
         message: String,
     },
+}
+
+/// Host answer to a [`AppEvent::PermissionRequest`]: allow the call (with
+/// the original or an edited input) or deny it with a message the model
+/// sees as the tool result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PermissionDecision {
+    Allow { updated_input: Value },
+    Deny { message: String },
 }
 
 /// Convert a raw stream-json line into [`AppEvent`]s (usually one, sometimes
@@ -92,6 +123,44 @@ pub fn line_to_events(line: &str) -> Vec<AppEvent> {
                 }]
             }
         }
+        // SDK control protocol: the CLI asks the host to decide something
+        // and blocks until a control_response arrives on stdin. Never let
+        // these fall into the Unknown-entry path — an unanswered request
+        // would hang the session.
+        "control_request" => {
+            let request_id = v
+                .get("request_id")
+                .and_then(|s| s.as_str())
+                .unwrap_or_default()
+                .to_string();
+            match v.pointer("/request/subtype").and_then(|s| s.as_str()) {
+                Some("can_use_tool") => {
+                    vec![AppEvent::PermissionRequest {
+                        request_id,
+                        tool_name: v
+                            .pointer("/request/tool_name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        input: v
+                            .pointer("/request/input")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({})),
+                        suggestions: v
+                            .pointer("/request/permission_suggestions")
+                            .and_then(|s| s.as_array())
+                            .cloned()
+                            .unwrap_or_default(),
+                        raw: v,
+                    }]
+                }
+                Some(subtype) => vec![AppEvent::UnsupportedControlRequest {
+                    request_id,
+                    subtype: subtype.to_string(),
+                }],
+                None => Vec::new(),
+            }
+        }
         _ => vec![AppEvent::Entry(entry)],
     }
 }
@@ -105,6 +174,48 @@ pub fn user_turn_line(text: &str) -> String {
     obj.insert("type".into(), Value::String("user".into()));
     obj.insert("message".into(), Value::Object(msg));
     Value::Object(obj).to_string()
+}
+
+/// Build the stdin `control_response` line answering a permission request.
+/// Wire format (matches the official agent SDKs):
+/// `{"type":"control_response","response":{"subtype":"success","request_id":
+///   "…","response":{"behavior":"allow","updatedInput":{…}}}}` — deny carries
+/// `{"behavior":"deny","message":"…"}` instead. `updatedInput` is always
+/// sent on allow (older CLIs reject its omission).
+pub fn permission_response_line(request_id: &str, decision: &PermissionDecision) -> String {
+    let response = match decision {
+        PermissionDecision::Allow { updated_input } => serde_json::json!({
+            "behavior": "allow",
+            "updatedInput": updated_input,
+        }),
+        PermissionDecision::Deny { message } => serde_json::json!({
+            "behavior": "deny",
+            "message": message,
+        }),
+    };
+    serde_json::json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": response,
+        },
+    })
+    .to_string()
+}
+
+/// Build the stdin `control_response` line that rejects a control request
+/// AIG cannot handle — the CLI unblocks and treats it as a failed handler.
+pub fn control_error_line(request_id: &str, error: &str) -> String {
+    serde_json::json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "error",
+            "request_id": request_id,
+            "error": error,
+        },
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -167,5 +278,102 @@ mod tests {
         assert_eq!(v["type"], "user");
         assert_eq!(v["message"]["role"], "user");
         assert_eq!(v["message"]["content"], "hello");
+    }
+
+    /// A `can_use_tool` control request parses into a PermissionRequest
+    /// with every field the permission card needs.
+    #[test]
+    fn control_request_can_use_tool() {
+        let line = r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf /tmp/x"},"permission_suggestions":[{"type":"allow","value":"Bash(rm:*)","display":"Allow rm commands"}],"tool_use_id":"t1","blocked_path":null}}"#;
+        let evs = line_to_events(line);
+        let AppEvent::PermissionRequest {
+            request_id,
+            tool_name,
+            input,
+            suggestions,
+            ..
+        } = &evs[0]
+        else {
+            panic!("expected PermissionRequest, got {:?}", evs[0]);
+        };
+        assert_eq!(request_id, "req-1");
+        assert_eq!(tool_name, "Bash");
+        assert_eq!(input["command"], "rm -rf /tmp/x");
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0]["value"], "Bash(rm:*)");
+    }
+
+    /// Null / missing suggestions parse to an empty list, not a crash.
+    #[test]
+    fn control_request_null_suggestions() {
+        let line = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Read","input":{}}}"#;
+        let evs = line_to_events(line);
+        assert!(matches!(
+            &evs[0],
+            AppEvent::PermissionRequest { suggestions, .. } if suggestions.is_empty()
+        ));
+    }
+
+    /// Control subtypes AIG doesn't implement surface as Unsupported so
+    /// the UI can answer with an error instead of leaving the CLI hanging.
+    #[test]
+    fn control_request_unknown_subtype() {
+        let line = r#"{"type":"control_request","request_id":"req-2","request":{"subtype":"hook_callback","callback_id":"c1","input":{}}}"#;
+        let evs = line_to_events(line);
+        assert!(matches!(
+            &evs[0],
+            AppEvent::UnsupportedControlRequest { request_id, subtype }
+                if request_id == "req-2" && subtype == "hook_callback"
+        ));
+    }
+
+    /// Non-control unknown types still degrade to transcript entries.
+    #[test]
+    fn unknown_types_still_entries() {
+        let line = r#"{"type":"future_kind","whatever":1,"sessionId":"s"}"#;
+        let evs = line_to_events(line);
+        assert!(matches!(&evs[0], AppEvent::Entry(_)));
+    }
+
+    /// Allow responses carry `updatedInput` (required: older CLIs reject
+    /// its omission); deny responses carry the message; both nest under
+    /// the control_response envelope with the request id.
+    #[test]
+    fn permission_response_wire_shape() {
+        let allow = permission_response_line(
+            "req-1",
+            &PermissionDecision::Allow {
+                updated_input: serde_json::json!({"command": "ls"}),
+            },
+        );
+        let v: Value = serde_json::from_str(&allow).unwrap();
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["request_id"], "req-1");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+        assert_eq!(v["response"]["response"]["updatedInput"]["command"], "ls");
+
+        let deny = permission_response_line(
+            "req-2",
+            &PermissionDecision::Deny {
+                message: "User declined".into(),
+            },
+        );
+        let v: Value = serde_json::from_str(&deny).unwrap();
+        assert_eq!(v["response"]["response"]["behavior"], "deny");
+        assert_eq!(v["response"]["response"]["message"], "User declined");
+        assert!(v["response"]["response"].get("updatedInput").is_none());
+    }
+
+    /// Error responses use the error envelope the SDKs send for unhandled
+    /// control requests.
+    #[test]
+    fn control_error_wire_shape() {
+        let s = control_error_line("req-3", "unsupported");
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "error");
+        assert_eq!(v["response"]["request_id"], "req-3");
+        assert_eq!(v["response"]["error"], "unsupported");
     }
 }

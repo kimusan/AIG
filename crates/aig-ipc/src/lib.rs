@@ -9,4 +9,4 @@ pub mod driver;
 pub mod events;
 
 pub use driver::{Driver, DriverHandle, DriverOptions, DriverState};
-pub use events::AppEvent;
+pub use events::{AppEvent, PermissionDecision};

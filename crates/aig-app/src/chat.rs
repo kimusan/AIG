@@ -2,9 +2,21 @@
 //! from AppEvents (identical model to replayed sessions).
 
 use aig_core::{MessageKind, TranscriptContent, TranscriptEntry, UserContent};
-use aig_ipc::{AppEvent, Driver, DriverHandle, DriverOptions};
+use aig_ipc::{AppEvent, Driver, DriverHandle, DriverOptions, PermissionDecision};
 
 use crate::input_history::InputHistory;
+
+/// A tool call the CLI asked AIG to decide (`can_use_tool` control request).
+/// The CLI is blocked until [`ChatTab::resolve_permission`] answers.
+#[derive(Debug, Clone)]
+pub struct PendingPermission {
+    pub request_id: String,
+    pub tool_name: String,
+    pub input: serde_json::Value,
+    /// Suggested permission-rule updates the CLI offers ("always allow
+    /// Bash(cmd:*)", …); shown on the card for context.
+    pub suggestions: Vec<serde_json::Value>,
+}
 
 pub struct ChatTab {
     pub title: String,
@@ -32,6 +44,9 @@ pub struct ChatTab {
     pub history: InputHistory,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
+    /// Tool call awaiting an allow/deny decision; the CLI blocks until it
+    /// is answered.
+    pub pending_permission: Option<PendingPermission>,
 }
 
 impl ChatTab {
@@ -58,6 +73,7 @@ impl ChatTab {
             unseen_turns: 0,
             history,
             folded: Default::default(),
+            pending_permission: None,
         })
     }
 
@@ -114,11 +130,46 @@ impl ChatTab {
                     self.unseen_turns += 1;
                 }
                 AppEvent::SystemNotice { .. } => {}
+                AppEvent::PermissionRequest {
+                    request_id,
+                    tool_name,
+                    input,
+                    suggestions,
+                    ..
+                } => {
+                    // A prompt while one is already pending shouldn't happen
+                    // (the CLI asks one at a time), but never leave a
+                    // request unanswered: reject the stale one.
+                    if let Some(stale) = self.pending_permission.replace(PendingPermission {
+                        request_id,
+                        tool_name,
+                        input,
+                        suggestions,
+                    }) {
+                        self.driver
+                            .send_control_error(&stale.request_id, "superseded by a newer request");
+                    }
+                    // The CLI is blocked on the answer — as attention-worthy
+                    // as a finished turn for a background chat.
+                    self.needs_attention = true;
+                    self.attention_reason = Some("permission needed".into());
+                }
+                AppEvent::UnsupportedControlRequest { request_id, .. } => {
+                    // hook callbacks, SDK MCP and future subtypes: AIG
+                    // advertises none of them, but answer anyway so the CLI
+                    // can't hang on the request.
+                    self.driver.send_control_error(
+                        &request_id,
+                        "AIG does not handle this control request",
+                    );
+                }
                 AppEvent::Exited {
                     success,
                     stderr_tail,
                 } => {
                     self.busy = false;
+                    // The CLI is gone: nothing left to answer.
+                    self.pending_permission = None;
                     if !success && !stderr_tail.trim().is_empty() {
                         self.error = Some(stderr_tail);
                         self.needs_attention = true;
@@ -128,6 +179,7 @@ impl ChatTab {
                 AppEvent::Error { message } => {
                     self.error = Some(message);
                     self.busy = false;
+                    self.pending_permission = None;
                     self.needs_attention = true;
                     self.attention_reason = Some("driver error".into());
                 }
@@ -152,6 +204,30 @@ impl ChatTab {
     pub fn stop(&mut self) {
         self.driver.stop();
         self.busy = false;
+    }
+
+    /// Answer the pending permission request: allow runs the tool with its
+    /// original input, deny returns the message to the model as the tool
+    /// result. A no-op when nothing is pending (or the driver already
+    /// exited — the send just drops).
+    pub fn resolve_permission(&mut self, allow: bool) {
+        let Some(p) = self.pending_permission.take() else {
+            return;
+        };
+        let decision = if allow {
+            PermissionDecision::Allow {
+                updated_input: p.input.clone(),
+            }
+        } else {
+            PermissionDecision::Deny {
+                message: "User declined".into(),
+            }
+        };
+        self.driver
+            .send_permission_response(&p.request_id, &decision);
+        // The turn resumes (or ends with the denial); either way the prompt
+        // itself is resolved.
+        self.attention_reason = None;
     }
 }
 
@@ -201,6 +277,142 @@ mod tests {
         chat.poll();
         assert!(chat.error.is_some(), "stand-in did not fail");
         assert!(chat.needs_attention, "driver error did not mark attention");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// End to end over a stand-in CLI: a `can_use_tool` control request on
+    /// stdout becomes a pending permission, Allow writes the
+    /// control_response line back to the CLI's stdin, and the CLI resumes
+    /// (result arrives, driver exits cleanly).
+    #[cfg(unix)] // needs a unix shell script stand-in for claude
+    #[test]
+    fn permission_card_round_trip() {
+        let dir = std::env::temp_dir().join(format!("aig-perm-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let answer_file = dir.join("answer.json");
+        // Stand-in claude: announce the session, ask for Bash permission,
+        // capture whatever AIG writes to stdin, then finish the turn.
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"perm-test\",\"model\":\"m\"}}'\n\
+             echo '{{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{{\"command\":\"rm -rf /important\"}},\"permission_suggestions\":[]}}}}'\n\
+             read -r line\n\
+             printf '%s' \"$line\" > {answer}\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0.0,\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}},\"duration_ms\":1.0}}'\n",
+            answer = answer_file.display(),
+        );
+        let script_path = dir.join("claude-standin.sh");
+        std::fs::write(&script_path, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = DriverOptions {
+            claude_path: Some(script_path),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "perm-chat".into()).unwrap();
+
+        // Wait for the request to arrive, then answer it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while chat.pending_permission.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stand-in never asked for permission"
+            );
+            chat.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(chat.needs_attention, "a prompt must badge the chat");
+        assert_eq!(
+            chat.attention_reason.as_deref(),
+            Some("permission needed"),
+            "the notification reason names the prompt"
+        );
+        chat.needs_attention = false; // user is looking at it now
+        chat.resolve_permission(true);
+        assert!(chat.pending_permission.is_none(), "resolved means consumed");
+
+        // The CLI unblocks and finishes its turn (result => unseen_turns).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            chat.poll();
+            if chat.unseen_turns > 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn never finished after allow"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        // What the CLI saw on stdin: an allow control_response echoing the
+        // original input as updatedInput.
+        let answer =
+            std::fs::read_to_string(&answer_file).expect("stand-in never received a response");
+        let v: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["request_id"], "r1");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            v["response"]["response"]["updatedInput"]["command"],
+            "rm -rf /important"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deny answers carry the message the model sees; resolving with
+    /// nothing pending is a no-op.
+    #[cfg(unix)] // needs a unix shell script stand-in for claude
+    #[test]
+    fn permission_deny_round_trip() {
+        let dir =
+            std::env::temp_dir().join(format!("aig-perm-deny-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let answer_file = dir.join("answer.json");
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"WebFetch\",\"input\":{{\"url\":\"https://x.example\"}}}}}}'\n\
+             read -r line\n\
+             printf '%s' \"$line\" > {answer}\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0.0,\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}},\"duration_ms\":1.0}}'\n",
+            answer = answer_file.display(),
+        );
+        let script_path = dir.join("claude-standin.sh");
+        std::fs::write(&script_path, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = DriverOptions {
+            claude_path: Some(script_path),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "deny-chat".into()).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while chat.pending_permission.is_none() {
+            assert!(std::time::Instant::now() < deadline, "no prompt arrived");
+            chat.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        chat.resolve_permission(false);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !answer_file.exists() {
+            assert!(std::time::Instant::now() < deadline, "no answer written");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let answer = std::fs::read_to_string(&answer_file).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(v["response"]["response"]["behavior"], "deny");
+        assert_eq!(v["response"]["response"]["message"], "User declined");
+
+        // No-op resolve: nothing pending, nothing panics.
+        chat.resolve_permission(true);
+        assert!(chat.pending_permission.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
