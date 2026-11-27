@@ -159,7 +159,7 @@ enum AppEvent {
 21. Image rendering inline in sessions (user attachments, screenshots from tools)
 22. Hooks runner status (zellij hooks show firing in a debug pane), statusline preview
 23. Subagent (`isSidechain`) traces rendered as indented collapsible trees under the parent turn
-24. Notifications: OS-native on turn completion (honoring existing Notification hooks is bonus)
+24. **Attention system**: when a turn finishes, a driver error occurs, or a watched (attach-mode) session grows **while that view is not the focused one**, the session is marked for attention — colored badge/dot with unseen-turn count on its tab and sidebar entry; when the AIG window itself is unfocused, additionally a native window attention request (taskbar/dock flash). Markers clear when the view becomes active and the window is focused. Growth caused by a live chat the user is actively watching (resume) does not count. OS-native desktop notifications on turn completion as an opt-in extra (honoring existing Notification hooks is bonus).
 
 **Tier 2 — Depth**
 25. Token-level streaming (`--include-partial-messages`) with smooth progressive rendering
