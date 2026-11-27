@@ -145,15 +145,41 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
     ui.add_space(4.0);
 
     // Transcript fills everything between toolbar and composer.
+    let mut jumped = false;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .stick_to_bottom(session.auto_scroll)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for e in &session.entries {
-                entry(ui, theme, e, &mut session.folded);
+                if session.highlight.as_deref() == Some(e.uuid.as_str()) {
+                    // Search-hit marker: outlined frame; the first frame
+                    // after the jump also scrolls it into view.
+                    let inner = egui::Frame::new()
+                        .fill(theme.accent_dim)
+                        .stroke(egui::Stroke::new(1.5_f32, theme.accent))
+                        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                        .inner_margin(egui::Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            entry(ui, theme, e, &mut session.folded);
+                        });
+                    if session.jump_pending {
+                        inner.response.scroll_to_me(Some(egui::Align::Center));
+                        jumped = true;
+                    }
+                } else {
+                    entry(ui, theme, e, &mut session.folded);
+                }
             }
         });
+    if jumped {
+        session.jump_pending = false;
+    }
+    // Escape dismisses the search-hit highlight.
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && session.highlight.is_some() {
+        session.highlight = None;
+    }
 }
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
@@ -1046,6 +1072,8 @@ mod meta_render_tests {
             fork_requested: false,
             compare_requested: false,
             needs_attention: false,
+            highlight: None,
+            jump_pending: false,
             composer_input: String::new(),
             resume_request: None,
         }
@@ -1218,6 +1246,75 @@ mod meta_render_tests {
         folded.extend(foldable_ids(&session.entries));
         assert!(fold_state(folded.contains("a1:1"), false));
         assert!(fold_state(folded.contains("a1:2"), false));
+    }
+
+    /// Search-hit highlight: the highlighted entry gets an outlined frame,
+    /// the pending jump scrolls exactly once, and Escape clears it.
+    #[test]
+    fn highlight_jumps_once_and_escape_clears() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"first line"},"uuid":"u1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"the hit is here"},"uuid":"u2"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"last line"},"uuid":"u3"}"#,
+        ];
+        let mut session = session_with(&lines);
+        session.highlight = Some("u2".into());
+        session.jump_pending = true;
+
+        let run = |ctx: &egui::Context, session: &mut OpenSession, escape: bool| {
+            let events = if escape {
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }]
+            } else {
+                vec![]
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(ui, &theme, session);
+                });
+            })
+        };
+
+        // Frame 1: highlight rendered (outlined frame exists around u2) and
+        // the jump is consumed.
+        let full = run(&ctx, &mut session, false);
+        assert!(
+            !session.jump_pending,
+            "pending jump was not consumed by the first frame"
+        );
+        assert_eq!(session.highlight.as_deref(), Some("u2"));
+
+        // The outlined frame is painted: the accent-colored stroke must
+        // appear in the tessellated output.
+        let accent = theme.accent;
+        let prims = ctx.tessellate(full.shapes, 1.0);
+        let framed = prims.iter().any(|cp| match &cp.primitive {
+            egui::epaint::Primitive::Mesh(m) => m.vertices.iter().any(|v| v.color == accent),
+            _ => false,
+        });
+        assert!(framed, "highlight outline not painted");
+
+        // Escape clears the highlight.
+        run(&ctx, &mut session, true);
+        assert_eq!(session.highlight, None);
     }
 
     /// Folded-by-default notes: meta note bodies start folded; opening one

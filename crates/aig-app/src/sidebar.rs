@@ -109,7 +109,7 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         state.run_search();
     }
 
-    let mut clicked: Option<SessionSummary> = None;
+    let mut clicked: Option<(SessionSummary, String)> = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.set_width(ui.available_width());
         if state.search_results.is_empty() {
@@ -150,14 +150,14 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                             .wrap(),
                     );
                     if resp.interact(egui::Sense::click()).clicked() {
-                        clicked = Some(hit.session.clone());
+                        clicked = Some((hit.session.clone(), hit.entry_uuid.clone()));
                     }
                 });
             ui.add_space(3.0);
         }
     });
-    if let Some(session) = clicked {
-        state.open_session(session);
+    if let Some((session, uuid)) = clicked {
+        state.open_session_and_jump(session, uuid);
     }
 }
 

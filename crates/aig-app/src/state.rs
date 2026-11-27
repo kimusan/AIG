@@ -26,6 +26,11 @@ pub struct OpenSession {
     /// The transcript grew while this session was not the active view
     /// (attach mode) — shown as a badge until the user looks at it.
     pub needs_attention: bool,
+    /// Entry uuid to highlight (from a search hit); cleared with Escape.
+    pub highlight: Option<String>,
+    /// Scroll the highlighted entry into view on the next frame (once per
+    /// jump — the highlight itself stays until dismissed).
+    pub jump_pending: bool,
     /// Draft text in the session composer.
     pub composer_input: String,
     /// Set when the user sends from the session composer; the app layer
@@ -50,6 +55,9 @@ pub struct SearchHit {
     /// "user" | "assistant" | "tool"
     pub role: &'static str,
     pub snippet: String,
+    /// Uuid of the transcript entry the hit is in — used to jump to and
+    /// highlight it when the hit is clicked.
+    pub entry_uuid: String,
 }
 
 /// In-progress user-settings edit (Preferences → Settings).
@@ -171,6 +179,19 @@ impl AigState {
         self.split = None;
     }
 
+    /// Open (or switch to) a session and jump to one of its entries —
+    /// used by search results: the entry is highlighted and scrolled
+    /// into view.
+    pub fn open_session_and_jump(&mut self, summary: aig_core::SessionSummary, entry_uuid: String) {
+        let i = self.ensure_session_open(summary);
+        self.active_session = Some(i);
+        self.split = None;
+        if let Some(open) = self.open_sessions.get_mut(i) {
+            open.highlight = Some(entry_uuid);
+            open.jump_pending = true;
+        }
+    }
+
     /// Ensure a session is open, returning its index. Does not change the
     /// active session or leave split mode (used by the compare picker).
     pub fn ensure_session_open(&mut self, summary: aig_core::SessionSummary) -> usize {
@@ -195,6 +216,8 @@ impl AigState {
             fork_requested: false,
             compare_requested: false,
             needs_attention: false,
+            highlight: None,
+            jump_pending: false,
             composer_input: String::new(),
             resume_request: None,
         });
@@ -253,6 +276,7 @@ impl AigState {
                                 session: summary.clone(),
                                 role,
                                 snippet,
+                                entry_uuid: e.uuid.clone(),
                             });
                             hits_in_session += 1;
                         }
@@ -484,6 +508,7 @@ mod tests {
         let hit = &state.search_results[0];
         assert_eq!(hit.role, "user");
         assert_eq!(hit.session.session_id, "s1");
+        assert_eq!(hit.entry_uuid, "u1", "hit must locate its transcript entry");
         assert!(hit.snippet.to_lowercase().contains("first question"));
 
         state.search_query = "nonexistent-thing".into();
@@ -493,6 +518,33 @@ mod tests {
         state.search_query = "   ".into();
         state.run_search();
         assert!(state.search_results.is_empty());
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Search jump: clicking a hit opens the session with the matching
+    /// entry highlighted and a pending scroll; opening the same session
+    /// again (second hit) replaces the highlight.
+    #[test]
+    fn search_jump_sets_highlight() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        state.search_query = "first question".into();
+        state.run_search();
+        let hit = state.search_results[0].clone();
+
+        state.open_session_and_jump(hit.session.clone(), hit.entry_uuid.clone());
+        assert_eq!(state.active_session, Some(0));
+        assert_eq!(state.open_sessions[0].highlight.as_deref(), Some("u1"));
+        assert!(state.open_sessions[0].jump_pending);
+
+        // A second jump to the same session replaces the highlight target.
+        state.open_session_and_jump(hit.session, "u9".into());
+        assert_eq!(state.open_sessions[0].highlight.as_deref(), Some("u9"));
 
         fs::remove_dir_all(&home).ok();
     }
