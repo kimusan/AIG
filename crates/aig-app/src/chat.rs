@@ -23,6 +23,9 @@ pub struct ChatTab {
     /// A turn finished (or the driver errored) while this chat was not the
     /// active view — shown as a badge until the user looks at it.
     pub needs_attention: bool,
+    /// Why attention was requested (notification text); None while the
+    /// chat isn't awaiting attention.
+    pub attention_reason: Option<String>,
     /// Turns that finished unseen; shown on the tab badge.
     pub unseen_turns: u32,
     /// Up/Down prompt recall (CLI per-project history + prompts sent here).
@@ -51,6 +54,7 @@ impl ChatTab {
             busy: false,
             error: None,
             needs_attention: false,
+            attention_reason: None,
             unseen_turns: 0,
             history,
             folded: Default::default(),
@@ -106,6 +110,7 @@ impl ChatTab {
                     self.streaming_text.clear();
                     self.busy = false;
                     self.needs_attention = true;
+                    self.attention_reason = Some("turn finished".into());
                     self.unseen_turns += 1;
                 }
                 AppEvent::SystemNotice { .. } => {}
@@ -117,12 +122,14 @@ impl ChatTab {
                     if !success && !stderr_tail.trim().is_empty() {
                         self.error = Some(stderr_tail);
                         self.needs_attention = true;
+                        self.attention_reason = Some("driver exited with an error".into());
                     }
                 }
                 AppEvent::Error { message } => {
                     self.error = Some(message);
                     self.busy = false;
                     self.needs_attention = true;
+                    self.attention_reason = Some("driver error".into());
                 }
             }
         }

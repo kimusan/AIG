@@ -40,6 +40,7 @@ impl AigApp {
         // so the very first frame already shows the saved theme.
         let app_config = crate::app_config::AppConfig::load();
         state.theme_pref = app_config.theme;
+        state.notify_on_attention = app_config.notify_on_attention;
         let theme = state.theme_pref.theme();
         theme.apply(&cc.egui_ctx);
 
@@ -118,6 +119,8 @@ impl AigApp {
         // Poll ALL chats every frame — background chats must keep draining
         // driver events (and record attention) even while another view is
         // active.
+        let chat_attention_before: Vec<bool> =
+            self.state.chats.iter().map(|c| c.needs_attention).collect();
         for chat in &mut self.state.chats {
             chat.poll();
         }
@@ -126,6 +129,30 @@ impl AigApp {
         // window is unfocused, ask the OS for a taskbar/dock flash (once).
         // The in-view clearing happens in central_content/session_pane.
         let focused = ctx.input(|i| i.focused);
+
+        // Desktop notifications (opt-in): one per attention edge, only
+        // while the window is unfocused — the in-app badge covers the
+        // focused case. Queued session events plus fresh chat transitions
+        // this frame; anything else is dropped, never queued.
+        let session_events = std::mem::take(&mut self.state.attention_events);
+        if self.state.notify_on_attention && !focused {
+            let chat_edges: Vec<(String, Option<String>)> = self
+                .state
+                .chats
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    let was = chat_attention_before.get(*i).copied().unwrap_or(true);
+                    !was
+                })
+                .filter(|(_, c)| c.needs_attention)
+                .map(|(_, c)| (c.title.clone(), c.attention_reason.clone()))
+                .collect();
+            for (title, reason) in due_notifications(session_events, chat_edges) {
+                notify_desktop(&title, &reason);
+            }
+        }
+
         let any_attention = self.state.chats.iter().any(|c| c.needs_attention)
             || self.state.open_sessions.iter().any(|s| s.needs_attention);
         if any_attention && !focused {
@@ -165,6 +192,12 @@ impl AigApp {
             }
         }
         self.theme = theme;
+
+        // Same persistence pattern for the notification preference.
+        if self.app_config.notify_on_attention != self.state.notify_on_attention {
+            self.app_config.notify_on_attention = self.state.notify_on_attention;
+            let _ = self.app_config.save();
+        }
 
         // egui panels must be shown before the CentralPanel: the central
         // panel does NOT shrink available_rect (windows may cover it), so a
@@ -290,6 +323,7 @@ impl AigApp {
                 // attention it gathered is seen.
                 if ui.input(|i| i.focused) {
                     chat.needs_attention = false;
+                    chat.attention_reason = None;
                     chat.unseen_turns = 0;
                 }
                 chat_ui::show_chat(ui, &self.theme, chat);
@@ -826,6 +860,35 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
     }
 }
 
+/// Attention edges worth a desktop notification: the queued session-growth
+/// events plus chats that transitioned to needing attention during this
+/// frame's poll (passed as (title, reason) pairs — the caller derives the
+/// edges by comparing pre-poll attention state). One notification per edge,
+/// like the taskbar flash; already-attending chats don't re-notify.
+fn due_notifications(
+    session_events: Vec<(String, String)>,
+    newly_attending_chats: Vec<(String, Option<String>)>,
+) -> Vec<(String, String)> {
+    let mut notes = session_events;
+    for (title, reason) in newly_attending_chats {
+        let reason = reason.unwrap_or_else(|| "needs attention".into());
+        notes.push((title, reason));
+    }
+    notes
+}
+
+/// Fire an OS desktop notification off-thread: the portal/dbus call can
+/// block briefly and must never stall the UI thread.
+fn notify_desktop(title: &str, reason: &str) {
+    let body = format!("{title}: {reason}");
+    std::thread::spawn(move || {
+        let _ = notify_rust::Notification::new()
+            .summary("AIG")
+            .body(&body)
+            .show();
+    });
+}
+
 fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -897,6 +960,32 @@ pub mod pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notification dispatcher: session-growth events and fresh chat
+    /// attention edges map to (title, reason) notifications; chats without
+    /// a reason get the generic text.
+    #[test]
+    fn due_notifications_combine_events_and_chat_edges() {
+        let events = vec![(
+            "watched session".into(),
+            "session grew while out of view".into(),
+        )];
+        let chat_edges = vec![
+            ("bg chat".into(), Some("turn finished".into())),
+            ("errored chat".into(), None),
+        ];
+        let notes = due_notifications(events, chat_edges);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0].0, "watched session");
+        assert_eq!(
+            notes[1],
+            ("bg chat".to_string(), "turn finished".to_string())
+        );
+        assert_eq!(
+            notes[2],
+            ("errored chat".to_string(), "needs attention".to_string())
+        );
+    }
 
     /// Drive the REAL app frame (top bar, status bar, sidebar, tab bar,
     /// central panel) with an active live chat and assert the composer is

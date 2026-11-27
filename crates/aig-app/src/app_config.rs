@@ -12,6 +12,9 @@ use aig_render::ThemePreference;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AppConfig {
     pub theme: ThemePreference,
+    /// OS desktop notifications on attention (turn finished, watched
+    /// session grew) while the window is unfocused. Opt-in.
+    pub notify_on_attention: bool,
 }
 
 impl AppConfig {
@@ -54,6 +57,10 @@ impl AppConfig {
                 .and_then(|t| t.as_str())
                 .map(ThemePreference::from_key)
                 .unwrap_or_default(),
+            notify_on_attention: v
+                .get("notifyOnAttention")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
         }
     }
 
@@ -63,7 +70,11 @@ impl AppConfig {
             .ok_or_else(|| "config path has no parent".to_string())?;
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        let json = serde_json::json!({ "theme": self.theme.key() }).to_string();
+        let json = serde_json::json!({
+            "theme": self.theme.key(),
+            "notifyOnAttention": self.notify_on_attention,
+        })
+        .to_string();
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path)
@@ -104,13 +115,29 @@ mod tests {
         let path = scratch("rt").join("aig/config.json");
         let cfg = AppConfig {
             theme: ThemePreference::SolarizedLight,
+            notify_on_attention: true,
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
             AppConfig::load_from(&path),
             cfg,
-            "theme must survive save+reload"
+            "theme and notification pref must survive save+reload"
         );
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn older_config_without_notify_key_defaults_off() {
+        let path = scratch("old").join("aig/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({ "theme": "solarized-light" }).to_string(),
+        )
+        .unwrap();
+        let cfg = AppConfig::load_from(&path);
+        assert_eq!(cfg.theme, ThemePreference::SolarizedLight);
+        assert!(!cfg.notify_on_attention, "opt-in: missing key = off");
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 

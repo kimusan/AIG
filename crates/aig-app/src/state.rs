@@ -212,6 +212,13 @@ pub struct AigState {
     pub split: Option<(usize, usize)>,
     /// Per-session fold-state persistence (`folds.json` in the config dir).
     pub fold_store: crate::fold_store::FoldStore,
+    /// OS desktop notifications on attention while unfocused (opt-in,
+    /// persisted in AppConfig).
+    pub notify_on_attention: bool,
+    /// Attention events raised this frame ((title, reason) pairs): watched
+    /// sessions that grew while out of view. The app layer drains this to
+    /// fire desktop notifications; in-app badges are handled separately.
+    pub attention_events: Vec<(String, String)>,
 }
 
 impl AigState {
@@ -234,6 +241,7 @@ impl AigState {
         // Attach mode: any open session whose file grew gets its entries
         // reloaded so the view follows the live conversation.
         let mut updates: Vec<(usize, aig_core::SessionSummary)> = Vec::new();
+        let mut new_events: Vec<(String, String)> = Vec::new();
         for (i, open) in self.open_sessions.iter().enumerate() {
             for p in &self.index.projects {
                 for s in &p.sessions {
@@ -258,6 +266,14 @@ impl AigState {
                     .is_some_and(|c| c.session_id == Some(updated.session_id.clone()))
             });
             if !is_active_view && !watched_by_active_chat {
+                if !open.needs_attention {
+                    // Newly attending: worth a desktop notification (the
+                    // in-app badge covers every subsequent refresh).
+                    new_events.push((
+                        updated.title.clone(),
+                        "session grew while out of view".to_string(),
+                    ));
+                }
                 open.needs_attention = true;
             }
             open.entries = aig_core::sessions::load_transcript(&updated.file_path);
@@ -267,6 +283,7 @@ impl AigState {
             }
             open.summary = updated;
         }
+        self.attention_events.extend(new_events);
 
         let project = self.active_project_path();
         self.config = ConfigSnapshot::load(&self.paths, project.as_deref());
@@ -650,6 +667,52 @@ mod tests {
         fs::write(&file, doubled).unwrap();
         state.refresh();
         assert!(state.open_sessions[0].folded.contains("keep"));
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Watched-session growth queues exactly one attention event per edge:
+    /// the first refresh that sees the growth records it, subsequent
+    /// refreshes of the same (still-unseen) state don't re-queue.
+    #[test]
+    fn session_growth_queues_one_attention_event_per_edge() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+        state.open_session(summary);
+        // Watch it out of view: attention (and notifications) only apply
+        // to sessions the user is not currently looking at.
+        state.active_session = None;
+        state.active_chat = None;
+        assert!(state.attention_events.is_empty());
+
+        let file = home.join(".claude/projects/-home-u-proj/s1.jsonl");
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str(concat!(
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a1","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"answer"}]}}"#,
+            "\n",
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&file, &text).unwrap();
+
+        state.refresh();
+        assert_eq!(state.attention_events.len(), 1, "growth = one event");
+        assert_eq!(
+            state.attention_events[0].1,
+            "session grew while out of view"
+        );
+
+        // Same out-of-view state again: no second notification edge.
+        state.refresh();
+        assert_eq!(
+            state.attention_events.len(),
+            1,
+            "already-attending sessions don't re-queue"
+        );
 
         fs::remove_dir_all(&home).ok();
     }

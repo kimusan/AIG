@@ -22,3 +22,4 @@ notify = { workspace = true }
 rfd = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
+notify-rust = "4.19.0"

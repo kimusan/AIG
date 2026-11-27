@@ -9,6 +9,7 @@ use aig_render::Theme;
 use crate::state::{AigState, PermScope, SettingsEditor};
 
 const TABS: &[&str] = &[
+    "General",
     "Models",
     "Skills",
     "MCP",
@@ -52,16 +53,17 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
             egui::ScrollArea::vertical()
                 .id_salt("prefs_tab_content")
                 .show(ui, |ui| match state.prefs_tab {
-                    0 => models(state, ui, theme),
-                    1 => skills(state, ui, theme),
-                    2 => mcp(state, ui, theme),
-                    3 => plugins(state, ui, theme),
-                    4 => commands(state, ui, theme),
-                    5 => subagents(state, ui, theme),
-                    6 => hooks(state, ui, theme),
-                    7 => permissions(state, ui, theme),
-                    8 => settings(state, ui, theme),
-                    9 => theme_tab(state, ui, theme),
+                    0 => general(state, ui, theme),
+                    1 => models(state, ui, theme),
+                    2 => skills(state, ui, theme),
+                    3 => mcp(state, ui, theme),
+                    4 => plugins(state, ui, theme),
+                    5 => commands(state, ui, theme),
+                    6 => subagents(state, ui, theme),
+                    7 => hooks(state, ui, theme),
+                    8 => permissions(state, ui, theme),
+                    9 => settings(state, ui, theme),
+                    10 => theme_tab(state, ui, theme),
                     _ => about(state, ui, theme),
                 });
             // egui sizes even a fixed-size window to its content
@@ -151,6 +153,28 @@ fn empty(theme: &Theme, ui: &mut egui::Ui, what: &str) {
 }
 
 // --- tabs -------------------------------------------------------------------
+
+/// AIG's own application preferences (as opposed to the Settings tab, which
+/// edits claude-cli's settings.json).
+fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.label(RichText::new("Application").strong().color(theme.text));
+    ui.add_space(4.0);
+    card(theme, ui, |ui| {
+        ui.checkbox(&mut state.notify_on_attention, "Desktop notifications")
+            .on_hover_text(
+                "Show an OS notification when a turn finishes or a watched \
+                 session grows while the AIG window is unfocused. Off by \
+                 default; the in-app attention badge and taskbar flash are \
+                 always on.",
+            );
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("claude-cli models, skills and settings live in their own tabs.")
+            .small()
+            .color(theme.text_faint),
+    );
+}
 
 fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     match &state.config.model {
