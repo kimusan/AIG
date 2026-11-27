@@ -46,24 +46,63 @@ pub struct Theme {
 
 impl Theme {
     /// Apply as the egui visuals (fonts stay managed by the app).
+    ///
+    /// Written into both the dark and light style slots so the OS system
+    /// theme can never flip egui back to its builtin visuals.
     pub fn apply(&self, ctx: &egui::Context) {
-        let mut v = egui::Visuals::dark();
+        // Start from the builtin matching the theme's mode: dark_mode also
+        // controls text color blending, so light themes must not build on
+        // Visuals::dark().
+        let mut v = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
         v.panel_fill = self.bg;
         v.window_fill = self.panel;
+        v.window_stroke = egui::Stroke::new(1.0_f32, self.border);
         v.extreme_bg_color = self.code_bg;
         v.faint_bg_color = self.sidebar;
+        v.hyperlink_color = self.accent;
+        v.code_bg_color = self.code_bg;
+
+        // Widget visuals: egui paints buttons, tabs, selectable labels and
+        // collapsing headers with weak_bg_fill (not bg_fill), so every
+        // state needs both slots plus a themed frame stroke.
+        v.widgets.noninteractive.weak_bg_fill = egui::Color32::TRANSPARENT;
         v.widgets.noninteractive.bg_fill = self.panel;
-        v.widgets.inactive.bg_fill = self.panel;
-        v.widgets.hovered.bg_fill = self.accent_dim;
-        v.widgets.active.bg_fill = self.accent;
-        v.widgets.inactive.fg_stroke.color = self.text;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, self.border);
         v.widgets.noninteractive.fg_stroke.color = self.text_dim;
+
+        v.widgets.inactive.weak_bg_fill = self.tool_card;
+        v.widgets.inactive.bg_fill = self.tool_card;
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, self.border);
+        v.widgets.inactive.fg_stroke.color = self.text;
+
+        v.widgets.hovered.weak_bg_fill = self.accent_dim;
+        v.widgets.hovered.bg_fill = self.accent_dim;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, self.accent);
         v.widgets.hovered.fg_stroke.color = self.text;
+
+        v.widgets.active.weak_bg_fill = self.accent_dim;
+        v.widgets.active.bg_fill = self.accent;
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, self.accent);
         v.widgets.active.fg_stroke.color = self.text;
+
+        // Open state: collapsing headers that are expanded.
+        v.widgets.open.weak_bg_fill = self.tool_card;
+        v.widgets.open.bg_fill = self.panel;
+        v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, self.border);
+        v.widgets.open.fg_stroke.color = self.text;
+
         v.selection.bg_fill = self.accent_dim;
         v.selection.stroke.color = self.text;
         v.override_text_color = Some(self.text);
-        ctx.set_visuals(v);
+
+        // Both slots: ctx.set_visuals only overrides the currently active
+        // one, and a system-theme event would resurrect the other builtin.
+        ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+        ctx.set_visuals_of(egui::Theme::Light, v);
     }
 }
 
@@ -103,6 +142,30 @@ impl ThemePreference {
             ThemePreference::Nord => "Nord",
             ThemePreference::HighContrast => "High Contrast",
         }
+    }
+
+    /// Stable machine identifier for the config file. Never rename an
+    /// existing key; only add new ones.
+    pub fn key(&self) -> &'static str {
+        match self {
+            ThemePreference::Dark => "midnight-dark",
+            ThemePreference::Light => "daylight-light",
+            ThemePreference::SolarizedDark => "solarized-dark",
+            ThemePreference::SolarizedLight => "solarized-light",
+            ThemePreference::GruvboxDark => "gruvbox-dark",
+            ThemePreference::TokyoNight => "tokyo-night",
+            ThemePreference::Nord => "nord",
+            ThemePreference::HighContrast => "high-contrast",
+        }
+    }
+
+    /// Inverse of [`Self::key`]; unknown keys fall back to Dark.
+    pub fn from_key(key: &str) -> Self {
+        BUILTIN_THEMES
+            .iter()
+            .find(|t| t.key() == key)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn theme(&self) -> Theme {
@@ -317,4 +380,100 @@ fn c(rgb: u32) -> Color32 {
         ((rgb >> 8) & 0xff) as u8,
         (rgb & 0xff) as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both egui style slots must carry the theme's visuals (a system-theme
+    /// event must not resurrect egui's builtin dark/light style), buttons
+    /// must use the themed weak_bg_fill (that's the slot egui paints
+    /// buttons/tabs/collapsing headers from), and light themes must not be
+    /// built on Visuals::dark().
+    #[test]
+    fn apply_themes_all_widget_slots_in_both_style_slots() {
+        for pref in BUILTIN_THEMES {
+            let ctx = egui::Context::default();
+            let theme = pref.theme();
+            theme.apply(&ctx);
+
+            for slot in [egui::Theme::Dark, egui::Theme::Light] {
+                let v = ctx.style_of(slot).visuals.clone();
+                assert_eq!(v.dark_mode, theme.dark, "{}: dark_mode", theme.name);
+                assert_eq!(v.panel_fill, theme.bg, "{}: panel_fill", theme.name);
+                assert_eq!(
+                    v.widgets.inactive.weak_bg_fill, theme.tool_card,
+                    "{}: button background must follow the theme (weak_bg_fill)",
+                    theme.name,
+                );
+                assert_eq!(
+                    v.widgets.inactive.bg_fill, theme.tool_card,
+                    "{}: checkbox background",
+                    theme.name,
+                );
+                assert_eq!(
+                    v.widgets.open.weak_bg_fill, theme.tool_card,
+                    "{}: open slot",
+                    theme.name
+                );
+                assert_eq!(
+                    v.widgets.hovered.weak_bg_fill, theme.accent_dim,
+                    "{}: hover",
+                    theme.name
+                );
+                assert_eq!(
+                    v.widgets.active.bg_fill, theme.accent,
+                    "{}: active",
+                    theme.name
+                );
+                assert_eq!(
+                    v.widgets.noninteractive.bg_stroke.color, theme.border,
+                    "{}: frames",
+                    theme.name
+                );
+            }
+        }
+    }
+
+    /// Buttons actually painted with the Light theme must be light, not the
+    /// builtin dark gray — the regression behind "tabs stay dark gray".
+    #[test]
+    fn light_theme_paints_light_buttons() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = ThemePreference::Light.theme();
+        theme.apply(&ctx);
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ui.button("hello");
+                let _ = ui.selectable_label(true, "tab");
+                egui::CollapsingHeader::new("fold").show(ui, |ui| {
+                    ui.label("body");
+                });
+            });
+        });
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ui.button("hello");
+                let _ = ui.selectable_label(true, "tab");
+                egui::CollapsingHeader::new("fold").show(ui, |ui| {
+                    ui.label("body");
+                });
+            });
+        });
+        let prims = ctx.tessellate(output.shapes, 1.0);
+        let dark_button_fill = Color32::from_gray(60); // egui dark builtin
+        for cp in &prims {
+            if let egui::epaint::Primitive::Mesh(m) = &cp.primitive {
+                for v in &m.vertices {
+                    assert_ne!(
+                        v.color, dark_button_fill,
+                        "builtin dark button fill painted under the Light theme"
+                    );
+                }
+            }
+        }
+    }
 }
