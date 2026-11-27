@@ -28,31 +28,40 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
         // Static size: identical for every tab; per-tab content scrolls.
         .fixed_size([780.0, 560.0])
         .show(ctx, |ui| {
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, tab) in TABS.iter().enumerate() {
-                        if ui
-                            .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
-                            .clicked()
-                        {
-                            state.prefs_tab = i;
+            // Unique id_salt for every ScrollArea: with the default salt the
+            // tab strip and the tab content share one persistent state entry,
+            // and the horizontal strip clamps the shared offset to its own
+            // max_offset of [0, 0] every frame, resetting the vertical scroll
+            // (the Settings tab appeared unscrollable).
+            egui::ScrollArea::horizontal()
+                .id_salt("prefs_tab_strip")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, tab) in TABS.iter().enumerate() {
+                            if ui
+                                .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
+                                .clicked()
+                            {
+                                state.prefs_tab = i;
+                            }
                         }
-                    }
+                    });
                 });
-            });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| match state.prefs_tab {
-                0 => models(state, ui, theme),
-                1 => skills(state, ui, theme),
-                2 => mcp(state, ui, theme),
-                3 => plugins(state, ui, theme),
-                4 => commands(state, ui, theme),
-                5 => subagents(state, ui, theme),
-                6 => hooks(state, ui, theme),
-                7 => settings(state, ui, theme),
-                8 => theme_tab(state, ui, theme),
-                _ => about(state, ui, theme),
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("prefs_tab_content")
+                .show(ui, |ui| match state.prefs_tab {
+                    0 => models(state, ui, theme),
+                    1 => skills(state, ui, theme),
+                    2 => mcp(state, ui, theme),
+                    3 => plugins(state, ui, theme),
+                    4 => commands(state, ui, theme),
+                    5 => subagents(state, ui, theme),
+                    6 => hooks(state, ui, theme),
+                    7 => settings(state, ui, theme),
+                    8 => theme_tab(state, ui, theme),
+                    _ => about(state, ui, theme),
+                });
             // egui sizes even a fixed-size window to its content
             // (`Resize::end` uses last_content_size when not resizable), so
             // claim the whole interior — this is what actually keeps the
@@ -414,6 +423,15 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 .color(theme.text_faint),
         );
     });
+
+    // 1px hover-only marker at the bottom of the tab; lets tests observe
+    // the on-screen position of the tab content (scroll offset applied).
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(1.0), egui::Sense::hover());
+    let _ = ui.interact(
+        rect,
+        egui::Id::new("aig-settings-bottom-marker"),
+        egui::Sense::hover(),
+    );
 }
 
 enum EditorOutcome {
@@ -588,5 +606,197 @@ mod tests {
                 show(&mut state, ctx, &theme);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    fn tall_settings_state() -> AigState {
+        let mut state = AigState::default();
+        // A merged-settings JSON with many long lines — taller and wider
+        // than the preferences viewport.
+        let mut json = serde_json::Map::new();
+        for i in 0..80 {
+            json.insert(
+                format!("setting_{i:02}"),
+                serde_json::Value::String(format!(
+                    "a fairly long value line number {i} padded with text to overflow width"
+                )),
+            );
+        }
+        state.config.settings = serde_json::Value::Object(json);
+        state.prefs_tab = 7; // Settings
+        state
+    }
+
+    /// Reproduce the preferences Settings-tab scroll mechanics headlessly:
+    /// an outer vertical ScrollArea over the tab content (label + code_block
+    /// with its inner horizontal ScrollArea + button), with wheel events
+    /// sent at a given pointer position. Returns the bottom-marker rect.
+    fn render(state: &mut AigState, wheel_y: f32, pointer: egui::Vec2) -> egui::Rect {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut events = vec![egui::Event::PointerMoved(egui::Pos2::new(
+            pointer.x, pointer.y,
+        ))];
+        if wheel_y != 0.0 {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, wheel_y),
+                modifiers: Default::default(),
+            });
+        }
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(780.0, 560.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut marker = egui::Rect::NOTHING;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("prefs_tab_content_test")
+                    .show(ui, |ui| {
+                        settings(state, ui, &theme);
+                        marker = ui.label("BOTTOM-MARKER").rect;
+                    });
+            });
+        });
+        marker
+    }
+
+    #[test]
+    fn settings_tab_content_scrolls_with_mouse_wheel() {
+        let mut state = tall_settings_state();
+
+        // First frame: no wheel; the marker must start below the fold.
+        let before = render(&mut state, 0.0, egui::vec2(390.0, 280.0));
+        assert!(
+            before.min.y > 560.0,
+            "content does not overflow; test fixture too small: {before:?}"
+        );
+
+        // Scroll the wheel down over the middle of the view: the marker
+        // must move up into view.
+        let after = render(&mut state, -20.0, egui::vec2(390.0, 280.0));
+        assert!(
+            after.min.y < before.min.y,
+            "vertical wheel did not scroll the settings tab: {before:?} -> {after:?}"
+        );
+
+        // Scrolling over the code block itself (its inner horizontal
+        // ScrollArea) must still let the vertical wheel reach the outer
+        // area — this is the reported bug.
+        let over_code = render(&mut state, -20.0, egui::vec2(300.0, 200.0));
+        assert!(
+            over_code.min.y < before.min.y,
+            "wheel over the merged-settings code block does not scroll: {before:?} -> {over_code:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod window_scroll_tests {
+    use super::*;
+
+    /// The real preferences window, tall merged settings, wheel events sent
+    /// at the pointer: the Settings tab content must actually scroll.
+    #[test]
+    fn prefs_window_settings_tab_scrolls() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut state = AigState {
+            show_prefs: true,
+            ..Default::default()
+        };
+        let mut json = serde_json::Map::new();
+        for i in 0..80 {
+            json.insert(
+                format!("setting_{i:02}"),
+                serde_json::Value::String(format!(
+                    "a fairly long value line number {i} padded with text to overflow width"
+                )),
+            );
+        }
+        state.config.settings = serde_json::Value::Object(json);
+        state.prefs_tab = 7; // Settings
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let window_id = egui::Id::new("Preferences — Ecosystem Inspector");
+
+        // Frame 1: window appears, no wheel; marker must start below the fold.
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(screen.center())],
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let marker_before = {
+            let _ = ctx.run(input, |ctx| {
+                show(&mut state, ctx, &theme);
+            });
+            ctx.read_response(egui::Id::new("aig-settings-bottom-marker"))
+                .expect("settings tab bottom marker missing")
+                .rect
+        };
+        let win = ctx
+            .memory(|m| m.area_rect(window_id))
+            .expect("prefs window missing");
+        assert!(
+            marker_before.min.y > screen.bottom(),
+            "fixture does not overflow the window: {marker_before:?} vs window {win:?}"
+        );
+
+        // Wheel down over the middle of the window: marker must move up.
+        let pointer = win.center();
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -20.0),
+                    modifiers: Default::default(),
+                },
+            ],
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            show(&mut state, ctx, &theme);
+        });
+        // The wheel lands in ScrollArea state at the end of the frame it
+        // was sent in; the scrolled view shows up on the NEXT frame.
+        // `read_response` reports the previous frame's rect, so run a
+        // second settle frame before reading the marker.
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                show(&mut state, ctx, &theme);
+            });
+        }
+        let marker_after = ctx
+            .read_response(egui::Id::new("aig-settings-bottom-marker"))
+            .expect("settings tab bottom marker missing")
+            .rect;
+        assert!(
+            marker_after.min.y < marker_before.min.y,
+            "wheel over the prefs window did not scroll the Settings tab: \
+             {marker_before:?} -> {marker_after:?}, window {win:?}"
+        );
     }
 }

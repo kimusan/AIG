@@ -6,6 +6,7 @@
 
 use egui::RichText;
 
+use crate::code::fnv;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,33 +150,42 @@ fn tint(c: egui::Color32) -> egui::Color32 {
 /// Render a colored unified diff.
 pub fn diff_view(ui: &mut egui::Ui, theme: &Theme, old: &str, new: &str) {
     let lines = line_diff(old, new);
+    // Unique id_salt per diff: sibling diff views in one transcript would
+    // otherwise share one persistent scroll state entry (see code_block).
+    let scroll_id = format!(
+        "diff-scroll-{:x}{:x}",
+        fnv(old.as_bytes()),
+        fnv(new.as_bytes())
+    );
     egui::Frame::new()
         .fill(theme.code_bg)
         .corner_radius(egui::CornerRadius::same(theme.radius as u8))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for l in &lines {
-                    let (marker, color, bg) = match l.kind {
-                        DiffKind::Equal => ("  ", theme.text_dim, egui::Color32::TRANSPARENT),
-                        DiffKind::Added => ("+ ", theme.success, tint(theme.success)),
-                        DiffKind::Removed => ("- ", theme.warning, tint(theme.warning)),
-                    };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .inner_margin(egui::Margin::same(0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(format!("{marker}{}", l.text))
-                                    .monospace()
-                                    .color(color),
-                            );
-                        });
-                }
-            });
+            egui::ScrollArea::horizontal()
+                .id_salt(scroll_id)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for l in &lines {
+                        let (marker, color, bg) = match l.kind {
+                            DiffKind::Equal => ("  ", theme.text_dim, egui::Color32::TRANSPARENT),
+                            DiffKind::Added => ("+ ", theme.success, tint(theme.success)),
+                            DiffKind::Removed => ("- ", theme.warning, tint(theme.warning)),
+                        };
+                        egui::Frame::new()
+                            .fill(bg)
+                            .inner_margin(egui::Margin::same(0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("{marker}{}", l.text))
+                                        .monospace()
+                                        .color(color),
+                                );
+                            });
+                    }
+                });
         });
 }
 
