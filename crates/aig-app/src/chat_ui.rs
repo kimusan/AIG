@@ -1,7 +1,9 @@
 //! Central panel: transcript rendering shared by replayed sessions and live
 //! chats, plus the composer for live chats.
 
-use aig_core::{ContentBlock, MessageKind, TranscriptContent, TranscriptEntry, UserContent};
+use aig_core::{
+    ContentBlock, MessageKind, MetaLine, TranscriptContent, TranscriptEntry, UserContent,
+};
 use aig_render::markdown::markdown;
 use aig_render::theme::Theme;
 
@@ -13,85 +15,99 @@ use crate::state::OpenSession;
 // ---------------------------------------------------------------------------
 
 pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
-    // Fold controls + export
-    let mut export_clicked = false;
-    ui.horizontal(|ui| {
-        let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
-        if ui
-            .button("Fold all")
-            .on_hover_text("Collapse every tool run and thinking block")
-            .clicked()
-        {
-            session.fold_all(true, all_ids.into_iter());
-        }
-        if ui.button("Unfold all").clicked() {
-            session.fold_all(false, std::iter::empty());
-        }
-        if ui
-            .button("Export ⤓")
-            .on_hover_text("Save this session as a Markdown file")
-            .clicked()
-        {
-            export_clicked = true;
-        }
-        if ui
-            .button("⑂ Fork")
-            .on_hover_text("Resume this conversation in a new live session (original untouched)")
-            .clicked()
-        {
-            session.fork_requested = true;
-        }
-        if ui
-            .button("⧉ Compare")
-            .on_hover_text("Show this session side by side with another one")
-            .clicked()
-        {
-            session.compare_requested = true;
-        }
-        if session.summary.is_live() {
-            ui.label(egui::RichText::new("● live").small().color(theme.live));
-        }
-        ui.separator();
-        ui.weak(format!(
-            "{} entries · {}",
-            session.entries.len(),
-            session.summary.file_path.display()
-        ));
-    });
-    if export_clicked {
-        let md = aig_core::export_markdown(&session.summary.title, &session.entries);
-        let file_name = format!("{}.md", session.summary.session_id);
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Export session as Markdown")
-            .set_file_name(file_name)
-            .save_file()
-        {
-            if let Err(e) = std::fs::write(&path, md) {
-                session.export_error = Some(format!("{path:?}: {e}"));
-            }
-        }
-    }
-    if let Some(err) = session.export_error.take() {
-        egui::Frame::new()
-            .fill(theme.tool_error)
-            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.label(egui::RichText::new(format!("export failed: {err}")).color(theme.warning));
-            });
-    }
-    ui.add_space(4.0);
-    ui.separator();
+    // Bottom-up layout (see show_chat): content is measured and placed in
+    // the very same frame, so nothing can be pushed off-screen.
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+        ui.set_width(ui.available_width());
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .stick_to_bottom(session.auto_scroll)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for e in &session.entries {
-                entry(ui, theme, e, &mut session.folded);
+        // Transcript fills the space between toolbar and composer.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(session.auto_scroll)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for e in &session.entries {
+                    entry(ui, theme, e, &mut session.folded);
+                }
+            });
+
+        // Fold controls + export (ends up at the top in bottom-up layout).
+        let mut export_clicked = false;
+        ui.horizontal(|ui| {
+            let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+            if ui
+                .button("Fold all")
+                .on_hover_text("Collapse every tool run and thinking block")
+                .clicked()
+            {
+                session.fold_all(true, all_ids.into_iter());
             }
+            if ui.button("Unfold all").clicked() {
+                session.fold_all(false, std::iter::empty());
+            }
+            if ui
+                .button("Export ⤓")
+                .on_hover_text("Save this session as a Markdown file")
+                .clicked()
+            {
+                export_clicked = true;
+            }
+            if ui
+                .button("⑂ Fork")
+                .on_hover_text(
+                    "Resume this conversation in a new live session (original untouched)",
+                )
+                .clicked()
+            {
+                session.fork_requested = true;
+            }
+            if ui
+                .button("⧉ Compare")
+                .on_hover_text("Show this session side by side with another one")
+                .clicked()
+            {
+                session.compare_requested = true;
+            }
+            if session.summary.is_live() {
+                ui.label(egui::RichText::new("● live").small().color(theme.live));
+            }
+            ui.separator();
+            let messages = session
+                .entries
+                .iter()
+                .filter(|e| matches!(e.kind, MessageKind::User | MessageKind::Assistant))
+                .count();
+            ui.weak(format!(
+                "{messages} messages · {}",
+                session.summary.file_path.display()
+            ));
         });
+        if export_clicked {
+            let md = aig_core::export_markdown(&session.summary.title, &session.entries);
+            let file_name = format!("{}.md", session.summary.session_id);
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Export session as Markdown")
+                .set_file_name(file_name)
+                .save_file()
+            {
+                if let Err(e) = std::fs::write(&path, md) {
+                    session.export_error = Some(format!("{path:?}: {e}"));
+                }
+            }
+        }
+        if let Some(err) = session.export_error.take() {
+            egui::Frame::new()
+                .fill(theme.tool_error)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("export failed: {err}")).color(theme.warning),
+                    );
+                });
+        }
+        ui.add_space(4.0);
+    });
 }
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
@@ -253,6 +269,13 @@ pub fn entry(
         return;
     }
 
+    // Non-message lines (CLI bookkeeping, queued prompts, attachments,
+    // hooks): classified summaries instead of raw JSON dumps.
+    if let Some(meta) = aig_core::sessions::meta_line(e) {
+        meta_ui(ui, theme, e, meta, folded);
+        return;
+    }
+
     match (&e.kind, &e.content) {
         (MessageKind::User, Some(TranscriptContent::User(content))) => {
             user_content(ui, theme, content);
@@ -272,12 +295,17 @@ pub fn entry(
             );
         }
         (MessageKind::System, _) => {
-            ui.label(
-                egui::RichText::new("system")
-                    .small()
-                    .color(theme.text_faint),
+            // Unreachable for well-formed lines (meta_line classifies all
+            // "system" types); kept as a folded fallback.
+            collapsible(
+                ui,
+                theme,
+                &e.uuid,
+                "system".into(),
+                folded,
+                |ui| raw_json(ui, theme, &e.raw),
+                theme.tool_card,
             );
-            raw_json(ui, theme, &e.raw);
         }
         _ => {
             ui.label(
@@ -289,6 +317,70 @@ pub fn entry(
         }
     }
     ui.add_space(theme.spacing.y);
+}
+
+/// Render a classified non-message line: hidden ones vanish, notes become
+/// folded one-liners, queued prompts and mid-turn messages stay visible as
+/// (compact) user content.
+fn meta_ui(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    e: &TranscriptEntry,
+    meta: MetaLine,
+    folded: &mut std::collections::HashSet<String>,
+) {
+    match meta {
+        MetaLine::Hidden => {}
+        MetaLine::QueuedPrompt { content } => {
+            ui.label(
+                egui::RichText::new(format!("⏳ queued: {content}"))
+                    .small()
+                    .color(theme.text_faint),
+            );
+        }
+        MetaLine::MidTurnMessage { prompt } => {
+            egui::Frame::new()
+                .fill(theme.user_bubble)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(&prompt).color(theme.text).strong());
+                    ui.label(
+                        egui::RichText::new("sent while a turn was running")
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                });
+        }
+        MetaLine::Note { title, body } => {
+            if let Some(body) = body {
+                collapsible_default_folded(
+                    ui,
+                    theme,
+                    &meta_id(e),
+                    title,
+                    folded,
+                    |ui| raw_json(ui, theme, &body),
+                    theme.tool_card,
+                );
+            } else {
+                ui.label(egui::RichText::new(title).small().color(theme.text_faint));
+            }
+        }
+    }
+    ui.add_space(theme.spacing.y);
+}
+
+/// Stable fold id for a meta line: uuid when present, else a hash of the
+/// raw JSON (queue and bookkeeping lines often carry no uuid).
+fn meta_id(e: &TranscriptEntry) -> String {
+    if !e.uuid.is_empty() {
+        return format!("meta-{}", e.uuid);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hasher::write(&mut h, &serde_json::to_vec(&e.raw).unwrap_or_default());
+    format!("meta-{:x}", std::hash::Hasher::finish(&h))
 }
 
 fn kind_label(k: MessageKind) -> &'static str {
@@ -535,7 +627,36 @@ fn collapsible(
     body: impl FnOnce(&mut egui::Ui),
     bg: egui::Color32,
 ) {
-    let is_folded = folded.contains(id);
+    collapsible_inner(ui, theme, id, title, folded, false, body, bg)
+}
+
+/// Like [`collapsible`], but the body starts folded; being in the set means
+/// the user has opened it. Used for meta notes whose raw JSON is a "just in
+/// case" detail, not the primary content.
+fn collapsible_default_folded(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    title: String,
+    folded: &mut std::collections::HashSet<String>,
+    body: impl FnOnce(&mut egui::Ui),
+    bg: egui::Color32,
+) {
+    collapsible_inner(ui, theme, id, title, folded, true, body, bg)
+}
+
+#[allow(clippy::too_many_arguments)] // internal helper; the two wrappers keep call sites short
+fn collapsible_inner(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    title: String,
+    folded: &mut std::collections::HashSet<String>,
+    default_folded: bool,
+    body: impl FnOnce(&mut egui::Ui),
+    bg: egui::Color32,
+) {
+    let mut is_folded = fold_state(folded.contains(id), default_folded);
     egui::Frame::new()
         .fill(bg)
         .corner_radius(egui::CornerRadius::same(theme.radius as u8))
@@ -552,17 +673,37 @@ fn collapsible(
                     )
                     .clicked()
                 {
-                    if is_folded {
-                        folded.remove(id);
-                    } else {
-                        folded.insert(id.to_string());
-                    }
+                    toggle_fold(folded, id, default_folded);
+                    is_folded = fold_state(folded.contains(id), default_folded);
                 }
             });
             if !is_folded {
                 body(ui);
             }
         });
+}
+
+/// Whether a collapsible is folded given its set membership and default.
+/// `default_folded = false`: in the set = folded (classic tool cards).
+/// `default_folded = true`: in the set = opened by the user (meta notes).
+fn fold_state(in_set: bool, default_folded: bool) -> bool {
+    in_set != default_folded
+}
+
+/// Flip the fold state of one collapsible, honoring its default.
+fn toggle_fold(folded: &mut std::collections::HashSet<String>, id: &str, default_folded: bool) {
+    if fold_state(folded.contains(id), default_folded) {
+        // was folded → open
+        if default_folded {
+            folded.insert(id.to_string());
+        } else {
+            folded.remove(id);
+        }
+    } else if default_folded {
+        folded.remove(id);
+    } else {
+        folded.insert(id.to_string());
+    }
 }
 
 fn raw_json(ui: &mut egui::Ui, theme: &Theme, v: &serde_json::Value) {
@@ -801,5 +942,109 @@ mod tests {
                 });
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod meta_render_tests {
+    use super::*;
+    use crate::state::OpenSession;
+
+    fn session_with(lines: &[&str]) -> OpenSession {
+        let bytes: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+            .collect();
+        OpenSession {
+            summary: aig_core::SessionSummary {
+                file_path: "/tmp/x.jsonl".into(),
+                session_id: "sess-1".into(),
+                project_path: Some("/tmp".into()),
+                title: "test".into(),
+                first_timestamp: None,
+                last_timestamp: None,
+                size_bytes: 0,
+                line_count: lines.len() as u64,
+                models: vec![],
+                git_branch: None,
+                modified: None,
+            },
+            entries: aig_core::sessions::parse_transcript_bytes(&bytes),
+            folded: Default::default(),
+            auto_scroll: true,
+            loaded_size: 0,
+            export_error: None,
+            fork_requested: false,
+            compare_requested: false,
+        }
+    }
+
+    /// A realistic noisy transcript (hooks, queued prompts, cache-control
+    /// request payloads, attachments, mode switches) must render without
+    /// panicking — the classified meta lines replace the raw JSON dumps.
+    #[test]
+    fn noisy_meta_lines_render_cleanly() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut session = session_with(&[
+            r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"and this?","sessionId":"s"}"#,
+            r#"{"type":"queue-operation","operation":"dequeue","sessionId":"s"}"#,
+            r#"{"type":"api-request","sessionId":"s","params":{"cacheControl":{"type":"ephemeral"},"model":"x"}}"#,
+            r#"{"type":"api-request-blob","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>…"}]}}"#,
+            r#"{"type":"mode","mode":"normal","sessionId":"s"}"#,
+            r#"{"type":"file-history-snapshot","messageId":"m1","snapshot":{}}"#,
+            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"SessionStart:startup","exitCode":0},"uuid":"h1"}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"and this?","commandMode":"prompt"},"uuid":"q1"}"#,
+            r#"{"type":"attachment","attachment":{"type":"environment","cwd":"/h"},"uuid":"v1"}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":1234,"uuid":"d1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]},"uuid":"a1"}"#,
+        ]);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(ui, &theme, &mut session);
+                });
+            });
+        }
+
+        // Hidden meta lines must not leave any raw-JSON code blocks behind:
+        // count painted widgets is hard headlessly, but the full render must
+        // at least not panic — covered by reaching this point.
+    }
+
+    /// Folded-by-default notes: meta note bodies start folded; opening one
+    /// registers the fold id, so the state round-trips.
+    #[test]
+    fn meta_notes_start_folded() {
+        let lines =
+            [r#"{"type":"attachment","attachment":{"type":"environment","cwd":"/h"},"uuid":"v1"}"#];
+        let mut session = session_with(&lines);
+        assert!(session.folded.is_empty());
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show_session(ui, &theme, &mut session);
+            });
+        });
+        // After one frame without clicks the note stays folded: the fold id
+        // is only registered when the user opens it.
+        assert!(
+            session.folded.is_empty(),
+            "meta note body must not start expanded"
+        );
     }
 }
