@@ -1045,6 +1045,7 @@ mod meta_render_tests {
             export_error: None,
             fork_requested: false,
             compare_requested: false,
+            needs_attention: false,
             composer_input: String::new(),
             resume_request: None,
         }

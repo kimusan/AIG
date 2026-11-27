@@ -23,6 +23,9 @@ pub struct OpenSession {
     pub fork_requested: bool,
     /// Set by the Compare button; consumed by the app layer.
     pub compare_requested: bool,
+    /// The transcript grew while this session was not the active view
+    /// (attach mode) — shown as a badge until the user looks at it.
+    pub needs_attention: bool,
     /// Draft text in the session composer.
     pub composer_input: String,
     /// Set when the user sends from the session composer; the app layer
@@ -118,6 +121,19 @@ impl AigState {
             let Some(open) = self.open_sessions.get_mut(i) else {
                 continue;
             };
+            // Attention: the conversation advanced while the user was
+            // looking at something else. Skipped when this session IS the
+            // active view, or when the growth comes from a live chat the
+            // user is actively watching (a resume of this very session).
+            let is_active_view = self.active_chat.is_none() && self.active_session == Some(i);
+            let watched_by_active_chat = self.active_chat.is_some_and(|ci| {
+                self.chats
+                    .get(ci)
+                    .is_some_and(|c| c.session_id == Some(updated.session_id.clone()))
+            });
+            if !is_active_view && !watched_by_active_chat {
+                open.needs_attention = true;
+            }
             open.entries = aig_core::sessions::load_transcript(&updated.file_path);
             open.loaded_size = updated.size_bytes;
             if updated.is_live() {
@@ -178,6 +194,7 @@ impl AigState {
             export_error: None,
             fork_requested: false,
             compare_requested: false,
+            needs_attention: false,
             composer_input: String::new(),
             resume_request: None,
         });
@@ -366,6 +383,89 @@ mod tests {
         state.refresh();
         assert!(state.open_sessions[0].folded.contains("keep"));
 
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Attention: transcript growth marks an open session only when the
+    /// user is not looking at it.
+    #[test]
+    fn growth_marks_attention_only_when_not_viewed() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+        state.open_session(summary); // becomes the active view
+
+        // Grow while it IS the active view → no attention.
+        let file = home.join(".claude/projects/-home-u-proj/s1.jsonl");
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str(concat!(
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a1","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"answer"}]}}"#,
+            "\n",
+        ));
+        fs::write(&file, &text).unwrap();
+        state.refresh();
+        assert!(!state.open_sessions[0].needs_attention);
+
+        // Switch the view away, grow again → attention.
+        state.active_session = None;
+        text.push_str(concat!(
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a2","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"more"}]}}"#,
+            "\n",
+        ));
+        fs::write(&file, &text).unwrap();
+        state.refresh();
+        assert!(
+            state.open_sessions[0].needs_attention,
+            "growth while out of view did not mark attention"
+        );
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Growth caused by a live chat the user is actively watching (a
+    /// resume of that very session) must not mark the session.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn growth_from_watched_chat_does_not_mark() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+        state.open_session(summary);
+
+        // Simulate the resume flow: the active view is a live chat that
+        // writes to this session's transcript.
+        let opts = aig_ipc::DriverOptions {
+            claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let mut chat = crate::chat::ChatTab::start(opts, "live".into()).unwrap();
+        chat.session_id = Some("s1".into());
+        state.chats.push(chat);
+        state.active_chat = Some(0);
+        state.active_session = None;
+
+        let file = home.join(".claude/projects/-home-u-proj/s1.jsonl");
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str(concat!(
+            r#"{"type":"assistant","sessionId":"s1","uuid":"a1","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"answer"}]}}"#,
+            "\n",
+        ));
+        fs::write(&file, &text).unwrap();
+        state.refresh();
+        assert!(
+            !state.open_sessions[0].needs_attention,
+            "growth from the watched live chat marked the session"
+        );
+
+        state.chats[0].stop();
         fs::remove_dir_all(&home).ok();
     }
 

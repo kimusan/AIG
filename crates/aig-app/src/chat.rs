@@ -18,6 +18,11 @@ pub struct ChatTab {
     pub output_tokens: u64,
     pub busy: bool,
     pub error: Option<String>,
+    /// A turn finished (or the driver errored) while this chat was not the
+    /// active view — shown as a badge until the user looks at it.
+    pub needs_attention: bool,
+    /// Turns that finished unseen; shown on the tab badge.
+    pub unseen_turns: u32,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
 }
@@ -40,6 +45,8 @@ impl ChatTab {
             output_tokens: 0,
             busy: false,
             error: None,
+            needs_attention: false,
+            unseen_turns: 0,
             folded: Default::default(),
         })
     }
@@ -92,6 +99,8 @@ impl ChatTab {
                     }
                     self.streaming_text.clear();
                     self.busy = false;
+                    self.needs_attention = true;
+                    self.unseen_turns += 1;
                 }
                 AppEvent::SystemNotice { .. } => {}
                 AppEvent::Exited {
@@ -101,11 +110,13 @@ impl ChatTab {
                     self.busy = false;
                     if !success && !stderr_tail.trim().is_empty() {
                         self.error = Some(stderr_tail);
+                        self.needs_attention = true;
                     }
                 }
                 AppEvent::Error { message } => {
                     self.error = Some(message);
                     self.busy = false;
+                    self.needs_attention = true;
                 }
             }
         }
@@ -147,5 +158,35 @@ pub fn user_entry(text: &str) -> TranscriptEntry {
         model_or_usertype: Some("external".into()),
         content: Some(TranscriptContent::User(UserContent::Text(text.to_string()))),
         raw: serde_json::Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Driver errors and failed exits mark the chat for attention so its
+    /// tab can badge it while the user is elsewhere.
+    #[cfg(unix)] // needs a unix shell script stand-in for claude
+    #[test]
+    fn poll_marks_attention_on_driver_error() {
+        let dir = std::env::temp_dir().join(format!("aig-err-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fail.sh");
+        std::fs::write(&script, "#!/bin/sh\necho boom >&2\nexit 1\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = DriverOptions {
+            claude_path: Some(script),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "err-chat".into()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        chat.poll();
+        assert!(chat.error.is_some(), "stand-in did not fail");
+        assert!(chat.needs_attention, "driver error did not mark attention");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -37,6 +37,21 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         .active_session
         .and_then(|i| state.open_sessions.get(i))
         .map(|s| s.summary.session_id.clone());
+    // Session ids that gathered attention while out of view (open sessions
+    // in attach mode, or live chats resumed from them).
+    let attention_ids: std::collections::HashSet<String> = state
+        .open_sessions
+        .iter()
+        .filter(|s| s.needs_attention)
+        .map(|s| s.summary.session_id.clone())
+        .chain(
+            state
+                .chats
+                .iter()
+                .filter(|c| c.needs_attention)
+                .filter_map(|c| c.session_id.clone()),
+        )
+        .collect();
     let default_open = state.index.projects.len() <= 5;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -64,6 +79,7 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 project,
                 default_open,
                 &active_session_id,
+                &attention_ids,
                 &mut clicked,
             );
         }
@@ -151,6 +167,7 @@ fn project_group(
     project: &ProjectInfo,
     default_open: bool,
     active_session_id: &Option<String>,
+    attention_ids: &std::collections::HashSet<String>,
     clicked: &mut Option<SessionSummary>,
 ) {
     let header = format!(
@@ -164,7 +181,14 @@ fn project_group(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for session in &project.sessions {
-                session_row(ui, theme, session, active_session_id, clicked);
+                session_row(
+                    ui,
+                    theme,
+                    session,
+                    active_session_id,
+                    attention_ids,
+                    clicked,
+                );
             }
         });
 }
@@ -174,6 +198,7 @@ fn session_row(
     theme: &Theme,
     session: &SessionSummary,
     active_session_id: &Option<String>,
+    attention_ids: &std::collections::HashSet<String>,
     clicked: &mut Option<SessionSummary>,
 ) {
     let selected = active_session_id.as_deref() == Some(session.session_id.as_str());
@@ -216,6 +241,9 @@ fn session_row(
         }));
         if session.is_live() {
             ui.label(RichText::new("● live").small().color(theme.live));
+        } else if attention_ids.contains(&session.session_id) {
+            ui.label(RichText::new("● new").small().color(theme.warning))
+                .on_hover_text("this session advanced while you were elsewhere");
         }
     });
 }

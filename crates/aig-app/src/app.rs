@@ -18,6 +18,9 @@ pub struct AigApp {
     /// Session whose "◫ Compare" button was pressed; pairs with the picker.
     compare_origin: Option<usize>,
     show_compare_dialog: bool,
+    /// A window attention request (taskbar flash) is outstanding; don't
+    /// spam one every frame while unfocused sessions wait.
+    attention_requested: bool,
 }
 
 impl AigApp {
@@ -63,6 +66,7 @@ impl AigApp {
             palette_open: false,
             compare_origin: None,
             show_compare_dialog: false,
+            attention_requested: false,
         }
     }
 
@@ -102,6 +106,30 @@ impl AigApp {
         if let Some(v) = pending::take() {
             self.state.claude_version = Some(v);
             self.state.claude_found = true;
+        }
+
+        // Poll ALL chats every frame — background chats must keep draining
+        // driver events (and record attention) even while another view is
+        // active.
+        for chat in &mut self.state.chats {
+            chat.poll();
+        }
+
+        // Attention: if any session/chat finished while out of view and the
+        // window is unfocused, ask the OS for a taskbar/dock flash (once).
+        // The in-view clearing happens in central_content/session_pane.
+        let focused = ctx.input(|i| i.focused);
+        let any_attention = self.state.chats.iter().any(|c| c.needs_attention)
+            || self.state.open_sessions.iter().any(|s| s.needs_attention);
+        if any_attention && !focused {
+            if !self.attention_requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+                self.attention_requested = true;
+            }
+        } else {
+            self.attention_requested = false;
         }
 
         // Global keys.
@@ -245,7 +273,12 @@ impl AigApp {
         // Live chat takes precedence over replayed sessions.
         if let Some(ci) = self.state.active_chat {
             if let Some(chat) = self.state.chats.get_mut(ci) {
-                chat.poll();
+                // The user is looking at this chat (window focused) — any
+                // attention it gathered is seen.
+                if ui.input(|i| i.focused) {
+                    chat.needs_attention = false;
+                    chat.unseen_turns = 0;
+                }
                 chat_ui::show_chat(ui, &self.theme, chat);
                 return;
             }
@@ -275,6 +308,11 @@ impl AigApp {
         let mut compare = false;
         let mut resume = None;
         if let Some(session) = self.state.open_sessions.get_mut(idx) {
+            // This pane is on screen (single or split view) with the window
+            // focused — attention it gathered is seen.
+            if ui.input(|i| i.focused) {
+                session.needs_attention = false;
+            }
             chat_ui::show_session(ui, &self.theme, session);
             if session.fork_requested {
                 session.fork_requested = false;
@@ -710,6 +748,10 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                 // Clicking a tab focuses it; that leaves split mode.
                 state.split = None;
             }
+            if s.needs_attention && !selected {
+                ui.label(RichText::new("●").small().color(theme.warning))
+                    .on_hover_text("this session advanced while you were elsewhere");
+            }
             if ui
                 .small_button(RichText::new("×").color(theme.text_faint))
                 .on_hover_text("close")
@@ -732,6 +774,15 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             {
                 state.active_chat = Some(i);
                 state.active_session = None;
+            }
+            if c.needs_attention && !selected {
+                let badge = if c.unseen_turns > 1 {
+                    format!("● {}", c.unseen_turns)
+                } else {
+                    "●".to_string()
+                };
+                ui.label(RichText::new(badge).small().color(theme.warning))
+                    .on_hover_text("turns finished while you were elsewhere");
             }
             if ui
                 .small_button(RichText::new("×").color(theme.text_faint))
@@ -857,6 +908,7 @@ mod tests {
             palette_open: false,
             compare_origin: None,
             show_compare_dialog: false,
+            attention_requested: false,
         };
         app.state.chats.push(chat);
         app.state.active_chat = Some(0);
@@ -909,6 +961,7 @@ mod tests {
             palette_open: false,
             compare_origin: None,
             show_compare_dialog: false,
+            attention_requested: false,
         };
         // /bin/cat ignores --resume and exits at once: the spawn succeeds,
         // the prompt is written to its stdin, nothing crashes.
@@ -968,5 +1021,176 @@ mod tests {
                 "built-in fonts unexpectedly cover the icons; bundled fonts unnecessary?"
             );
         });
+    }
+
+    /// A claude stand-in that ignores the driver's args, produces no output
+    /// and stays alive until stopped — for layout/attention tests that need
+    /// a quiet, running chat.
+    #[cfg(unix)]
+    fn silent_stand_in() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aig-standin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("quiet.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 60\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        script
+    }
+
+    /// Attention lifecycle: a background chat that finished turns gets a
+    /// badge on its tab and triggers a window attention request while the
+    /// window is unfocused; viewing it with the window focused clears it.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn attention_badge_and_flash_lifecycle() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        egui_extras::install_image_loaders(&ctx);
+
+        let opts = aig_ipc::DriverOptions {
+            // A stand-in that ignores the driver's args and stays alive
+            // (unlike /bin/cat, which exits on the unknown options).
+            claude_path: Some(silent_stand_in()),
+            ..Default::default()
+        };
+        let chat = crate::chat::ChatTab::start(opts, "bg-chat".into()).unwrap();
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+        };
+        app.state.chats.push(chat);
+        app.state.active_chat = None; // background chat → welcome view
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let run_frame = |ctx: &egui::Context, app: &mut AigApp, focused: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                focused,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.run(ctx));
+        };
+        // Widgets in the top band (top bar + tab bar), for badge detection.
+        let count_band = |ctx: &egui::Context| -> usize {
+            let mut n = 0;
+            ctx.viewport(|vp| {
+                for (_, rects) in vp.prev_pass.widgets.layers() {
+                    for w in rects {
+                        if w.rect.min.y < 45.0 {
+                            n += 1;
+                        }
+                    }
+                }
+            });
+            n
+        };
+
+        // Baseline: no attention, window unfocused → no flash requested.
+        run_frame(&ctx, &mut app, false);
+        assert!(!app.attention_requested);
+
+        // A turn finished in the background → badge rendered and the
+        // window requests attention (taskbar flash).
+        let before = count_band(&ctx);
+        app.state.chats[0].needs_attention = true;
+        app.state.chats[0].unseen_turns = 2;
+        run_frame(&ctx, &mut app, false);
+        assert!(app.attention_requested, "window flash not requested");
+        assert!(
+            count_band(&ctx) > before,
+            "attention badge not rendered in the tab bar"
+        );
+
+        // Opening the chat while the window is unfocused keeps the marker…
+        app.state.active_chat = Some(0);
+        run_frame(&ctx, &mut app, false);
+        assert!(
+            app.state.chats[0].needs_attention,
+            "attention cleared while the window was unfocused"
+        );
+        // …and focusing the window clears it.
+        run_frame(&ctx, &mut app, true);
+        assert!(!app.state.chats[0].needs_attention);
+        assert_eq!(app.state.chats[0].unseen_turns, 0);
+        assert!(!app.attention_requested);
+
+        app.state.chats[0].stop();
+    }
+
+    /// Session attention: a replayed session marked for attention clears
+    /// when it is the active view and the window is focused.
+    #[test]
+    fn session_attention_clears_when_viewed() {
+        // Minimal session fixture in a temp home.
+        let home = std::env::temp_dir().join(format!("aig-att-{}-{}", std::process::id(), line!()));
+        let dir = home.join(".claude/projects/-home-u-proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s1","uuid":"u1","cwd":"/home/u/proj","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let mut state = AigState {
+            paths: aig_core::ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+        state.open_session(summary);
+        state.open_sessions[0].needs_attention = true;
+
+        let mut app = AigApp {
+            theme: state.theme_pref.theme(),
+            state,
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        // Unfocused frame keeps the marker…
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            focused: false,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.run(ctx));
+        assert!(
+            app.state.open_sessions[0].needs_attention,
+            "attention cleared while the window was unfocused"
+        );
+        // …the focused frame clears it.
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            focused: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.run(ctx));
+        assert!(
+            !app.state.open_sessions[0].needs_attention,
+            "viewing the session with the window focused did not clear attention"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
