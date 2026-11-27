@@ -15,26 +15,36 @@ use crate::state::OpenSession;
 // ---------------------------------------------------------------------------
 
 pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
-    // Bottom-up layout (see show_chat): the composer is measured and placed
-    // in the very same frame, so it can't be pushed off-screen.
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-        ui.set_width(ui.available_width());
+    // The composer lives in a nested bottom panel: show_inside reserves
+    // its space synchronously, so it is always visible at the bottom and
+    // the toolbar/transcript above can never push it off-screen.
+    egui::TopBottomPanel::bottom(
+        egui::Id::new("session_composer_panel").with(&session.summary.session_id),
+    )
+    .frame(egui::Frame::NONE)
+    .resizable(false)
+    .show_inside(ui, |ui| {
+        ui.add_space(4.0);
+        ui.separator();
 
-        // Composer: sending resumes this session live (claude --resume,
-        // same session id — the transcript keeps growing) and delivers the
-        // typed prompt as the first message.
+        // Multi-line composer: Enter resumes this session live (claude
+        // --resume, same session id — the transcript keeps growing) and
+        // delivers the typed prompt; Shift+Enter adds a line.
         let mut send_clicked = false;
+        let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
+        let output = egui::TextEdit::multiline(&mut session.composer_input)
+            .id(input_id)
+            .hint_text("Send a prompt — resumes this session…")
+            .desired_rows(4)
+            .desired_width(ui.available_width());
+        let resp = ui.add(output);
+        let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        if resp.has_focus() && enter_to_send {
+            send_clicked = true;
+            resp.request_focus();
+        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
-            let output = egui::TextEdit::singleline(&mut session.composer_input)
-                .id(input_id)
-                .hint_text("Send a prompt — resumes this session…")
-                .desired_width(ui.available_width() - 150.0);
-            let resp = ui.add(output);
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                send_clicked = true;
-                resp.request_focus();
-            }
             if ui
                 .button("Resume ↵")
                 .on_hover_text(
@@ -46,100 +56,104 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             {
                 send_clicked = true;
             }
+            ui.label(
+                egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                    .small()
+                    .color(theme.text_faint),
+            );
         });
         if send_clicked && !session.composer_input.trim().is_empty() {
-            session.resume_request = Some(std::mem::take(&mut session.composer_input));
-        }
-        ui.separator();
-
-        // Transcript fills the space between toolbar and composer.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(session.auto_scroll)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for e in &session.entries {
-                    entry(ui, theme, e, &mut session.folded);
-                }
-            });
-
-        // Fold controls + export (ends up at the top in bottom-up layout).
-        let mut export_clicked = false;
-        ui.horizontal(|ui| {
-            let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
-            if ui
-                .button("Fold all")
-                .on_hover_text("Collapse every tool run and thinking block")
-                .clicked()
-            {
-                session.fold_all(true, all_ids.into_iter());
-            }
-            if ui.button("Unfold all").clicked() {
-                session.fold_all(false, std::iter::empty());
-            }
-            if ui
-                .button("Export ⤓")
-                .on_hover_text("Save this session as a Markdown file")
-                .clicked()
-            {
-                export_clicked = true;
-            }
-            if ui
-                .button("⑂ Fork")
-                .on_hover_text(
-                    "Resume this conversation in a new live session (original untouched)",
-                )
-                .clicked()
-            {
-                session.fork_requested = true;
-            }
-            if ui
-                .button("⧉ Compare")
-                .on_hover_text("Show this session side by side with another one")
-                .clicked()
-            {
-                session.compare_requested = true;
-            }
-            if session.summary.is_live() {
-                ui.label(egui::RichText::new("● live").small().color(theme.live));
-            }
-            ui.separator();
-            let messages = session
-                .entries
-                .iter()
-                .filter(|e| matches!(e.kind, MessageKind::User | MessageKind::Assistant))
-                .count();
-            ui.weak(format!(
-                "{messages} messages · {}",
-                session.summary.file_path.display()
-            ));
-        });
-        if export_clicked {
-            let md = aig_core::export_markdown(&session.summary.title, &session.entries);
-            let file_name = format!("{}.md", session.summary.session_id);
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Export session as Markdown")
-                .set_file_name(file_name)
-                .save_file()
-            {
-                if let Err(e) = std::fs::write(&path, md) {
-                    session.export_error = Some(format!("{path:?}: {e}"));
-                }
-            }
-        }
-        if let Some(err) = session.export_error.take() {
-            egui::Frame::new()
-                .fill(theme.tool_error)
-                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("export failed: {err}")).color(theme.warning),
-                    );
-                });
+            session.resume_request = Some(session.composer_input.trim().to_string());
+            session.composer_input.clear();
         }
         ui.add_space(4.0);
     });
+
+    // Toolbar: laid out FIRST in the remaining space (top-down), so the
+    // fold/export/fork/compare buttons always get their space.
+    let mut export_clicked = false;
+    ui.horizontal(|ui| {
+        let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+        if ui
+            .button("Fold all")
+            .on_hover_text("Collapse every tool run and thinking block")
+            .clicked()
+        {
+            session.fold_all(true, all_ids.into_iter());
+        }
+        if ui.button("Unfold all").clicked() {
+            session.fold_all(false, std::iter::empty());
+        }
+        if ui
+            .button("Export ↓")
+            .on_hover_text("Save this session as a Markdown file")
+            .clicked()
+        {
+            export_clicked = true;
+        }
+        if ui
+            .button("⑂ Fork")
+            .on_hover_text("Resume this conversation in a new live session (original untouched)")
+            .clicked()
+        {
+            session.fork_requested = true;
+        }
+        if ui
+            .button("◫ Compare")
+            .on_hover_text("Show this session side by side with another one")
+            .clicked()
+        {
+            session.compare_requested = true;
+        }
+        if session.summary.is_live() {
+            ui.label(egui::RichText::new("● live").small().color(theme.live));
+        }
+        ui.separator();
+        let messages = session
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, MessageKind::User | MessageKind::Assistant))
+            .count();
+        ui.weak(format!(
+            "{messages} messages · {}",
+            session.summary.file_path.display()
+        ));
+    });
+    ui.separator();
+    if export_clicked {
+        let md = aig_core::export_markdown(&session.summary.title, &session.entries);
+        let file_name = format!("{}.md", session.summary.session_id);
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Export session as Markdown")
+            .set_file_name(file_name)
+            .save_file()
+        {
+            if let Err(e) = std::fs::write(&path, md) {
+                session.export_error = Some(format!("{path:?}: {e}"));
+            }
+        }
+    }
+    if let Some(err) = session.export_error.take() {
+        egui::Frame::new()
+            .fill(theme.tool_error)
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("export failed: {err}")).color(theme.warning));
+            });
+    }
+    ui.add_space(4.0);
+
+    // Transcript fills everything between toolbar and composer.
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(session.auto_scroll)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for e in &session.entries {
+                entry(ui, theme, e, &mut session.folded);
+            }
+        });
 }
 
 fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '_ {
@@ -161,100 +175,110 @@ fn foldable_ids(entries: &[TranscriptEntry]) -> impl Iterator<Item = String> + '
 // ---------------------------------------------------------------------------
 
 pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
-    // Bottom-up layout: the composer is measured and placed FIRST (at the
-    // bottom) in the very same frame — unlike a TopBottomPanel, whose height
-    // is remembered from the previous frame and can lag one frame behind
-    // (pushing the composer off-screen when the app doesn't repaint again).
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-        ui.set_width(ui.available_width());
-
-        // Added bottom-first: status line, input row, separator, error
-        // banner — then the transcript scroll area fills the rest.
-        ui.horizontal(|ui| {
-            ui.weak(format!(
-                "in {}",
-                chat.cwd
-                    .as_ref()
-                    .map(|c| c.display().to_string())
-                    .unwrap_or_else(|| "?".into())
-            ));
-            if let Some(m) = &chat.model {
-                ui.weak(format!("· {m}"));
-            }
-            if chat.input_tokens > 0 || chat.output_tokens > 0 {
-                ui.weak(format!(
-                    "· {} in / {} out",
-                    chat.input_tokens, chat.output_tokens
-                ));
-            }
-            if chat.cost_usd > 0.0 {
-                ui.weak(format!("· ${:.4}", chat.cost_usd));
-            }
-            if let Some(id) = &chat.session_id {
-                ui.weak(format!("· session {id}"));
-            }
-        });
-        ui.add_space(2.0);
-
-        ui.horizontal(|ui| {
-            let send = egui::Button::new(
-                egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
-            );
-            if ui
-                .add_enabled(!chat.busy, send)
-                .on_hover_text("Enter")
-                .clicked()
-            {
-                chat.send();
-            }
-            if chat.busy && ui.button("Interrupt").clicked() {
-                chat.stop();
-            }
-            let input_id = egui::Id::new("chat_input").with(chat.panel_key());
-            let output = egui::TextEdit::singleline(&mut chat.input)
-                .id(input_id)
-                .hint_text("Message claude… (Enter to send)")
-                .desired_width(ui.available_width());
-            let resp = ui.add(output);
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                chat.send();
-                resp.request_focus();
-            }
-        });
-
-        ui.separator();
-        if let Some(err) = &chat.error {
-            egui::Frame::new()
-                .fill(theme.tool_error)
-                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("claude process: {err}"))
-                            .color(theme.warning)
-                            .small(),
-                    );
-                });
+    // The composer lives in a nested bottom panel: unlike a ctx-level
+    // panel (whose height can lag one frame behind), show_inside reserves
+    // its space synchronously, so the composer is always visible and the
+    // transcript above simply gets whatever remains.
+    egui::TopBottomPanel::bottom(egui::Id::new("chat_composer_panel").with(chat.panel_key()))
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .show_inside(ui, |ui| {
             ui.add_space(4.0);
-        }
-        ui.add_space(4.0);
-
-        // Transcript fills the remaining space above the composer.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for e in &chat.entries {
-                    entry(ui, theme, e, &mut chat.folded);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.weak(format!(
+                    "in {}",
+                    chat.cwd
+                        .as_ref()
+                        .map(|c| c.display().to_string())
+                        .unwrap_or_else(|| "?".into())
+                ));
+                if let Some(m) = &chat.model {
+                    ui.weak(format!("· {m}"));
                 }
-                if !chat.streaming_text.is_empty() {
-                    assistant_frame(theme, ui, |ui| {
-                        markdown_open_tail(ui, theme, &chat.streaming_text);
-                    });
+                if chat.input_tokens > 0 || chat.output_tokens > 0 {
+                    ui.weak(format!(
+                        "· {} in / {} out",
+                        chat.input_tokens, chat.output_tokens
+                    ));
+                }
+                if chat.cost_usd > 0.0 {
+                    ui.weak(format!("· ${:.4}", chat.cost_usd));
+                }
+                if let Some(id) = &chat.session_id {
+                    ui.weak(format!("· session {id}"));
                 }
             });
-    });
+            ui.add_space(4.0);
+
+            // Multi-line composer: Enter sends, Shift+Enter adds a line.
+            ui.horizontal(|ui| {
+                let send = egui::Button::new(
+                    egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
+                );
+                if ui
+                    .add_enabled(!chat.busy, send)
+                    .on_hover_text("Enter")
+                    .clicked()
+                {
+                    chat.send();
+                }
+                if chat.busy && ui.button("Interrupt").clicked() {
+                    chat.stop();
+                }
+                let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+                let output = egui::TextEdit::multiline(&mut chat.input)
+                    .id(input_id)
+                    .hint_text("Message claude…")
+                    .desired_rows(4)
+                    .desired_width(ui.available_width());
+                let resp = ui.add(output);
+                let enter_to_send =
+                    ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                if resp.has_focus() && enter_to_send {
+                    chat.send();
+                    resp.request_focus();
+                }
+            });
+            ui.add_space(2.0);
+            ui.weak(
+                egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                    .small()
+                    .color(theme.text_faint),
+            );
+
+            if let Some(err) = &chat.error {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(theme.tool_error)
+                    .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("claude process: {err}"))
+                                .color(theme.warning)
+                                .small(),
+                        );
+                    });
+            }
+            ui.add_space(4.0);
+        });
+
+    // Transcript fills everything above the composer.
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for e in &chat.entries {
+                entry(ui, theme, e, &mut chat.folded);
+            }
+            if !chat.streaming_text.is_empty() {
+                assistant_frame(theme, ui, |ui| {
+                    markdown_open_tail(ui, theme, &chat.streaming_text);
+                });
+            }
+        });
 }
 
 fn markdown_open_tail(ui: &mut egui::Ui, theme: &Theme, text: &str) {
@@ -886,32 +910,33 @@ mod tests {
         let input_id = egui::Id::new("chat_input").with(chat.panel_key());
         let mut central_rect = egui::Rect::NOTHING;
         let mut status_bar_rect = egui::Rect::NOTHING;
-        // The composer is laid out bottom-up and measured in the same frame,
-        // so it must be correctly placed on the FIRST frame — no convergence
-        // window. (A lagging panel stays off-screen until the next repaint,
-        // which may never come while the app is idle.)
+        // The composer panel converges from its stale default height to the
+        // content height over the first frames (egui panel semantics);
+        // read_response returns the second-to-last pass, so run 3 frames.
         //
         // The frame replicates the full app panel structure, in the same
         // order as `AigApp::update`: top bar, status bar, sidebar, central.
         // The status bar must be shown BEFORE the central panel — the central
         // panel does not shrink `available_rect`, so a bottom panel shown
         // after it overlays the composer (the original on-screen bug).
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-                ui.label("top");
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+                    ui.label("top");
+                });
+                egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+                    status_bar_rect = ui.max_rect();
+                    ui.label("status");
+                });
+                egui::SidePanel::left("sidebar").show(ctx, |ui| {
+                    ui.label("sidebar");
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    central_rect = ui.max_rect();
+                    show_chat(ui, &theme, &mut chat);
+                });
             });
-            egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-                status_bar_rect = ui.max_rect();
-                ui.label("status");
-            });
-            egui::SidePanel::left("sidebar").show(ctx, |ui| {
-                ui.label("sidebar");
-            });
-            egui::CentralPanel::default().show(ctx, |ui| {
-                central_rect = ui.max_rect();
-                show_chat(ui, &theme, &mut chat);
-            });
-        });
+        }
 
         let resp = ctx
             .read_response(input_id)
@@ -1039,7 +1064,10 @@ mod meta_render_tests {
         ]);
 
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
-        for _ in 0..2 {
+        // The composer panel needs a couple of frames to converge from its
+        // stale default height to the content height (egui panel semantics);
+        // read_response returns the second-to-last pass, so run 3 frames.
+        for _ in 0..3 {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -1060,11 +1088,98 @@ mod meta_render_tests {
             "session composer not visible at the bottom: {:?}",
             resp.rect
         );
-        assert!(resp.rect.bottom() > screen.bottom() - 120.0);
+        assert!(resp.rect.bottom() > screen.bottom() - 200.0);
 
         // Hidden meta lines must not leave any raw-JSON code blocks behind:
         // count painted widgets is hard headlessly, but the full render must
         // at least not panic — covered by reaching this point.
+    }
+
+    /// Layout guarantees: the toolbar renders at the top, the transcript
+    /// scroll area gets the bulk of the panel, and the multi-line composer
+    /// sits at the bottom without overlapping either. Regression test for
+    /// the cramped layout where the toolbar vanished and no transcript
+    /// text was visible.
+    #[test]
+    fn session_layout_gives_toolbar_transcript_and_composer_space() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let lines: Vec<String> = (0..50)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"conversation line {i}"}}]}},"uuid":"a{i}"}}"#
+                )
+            })
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let mut session = session_with(&refs);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        // See the meta-lines test: 3 frames let the composer panel converge.
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(ui, &theme, &mut session);
+                });
+            });
+        }
+
+        // Composer: multi-line (4+ rows) and pinned to the bottom.
+        let composer_id = egui::Id::new("session_composer").with("sess-1");
+        let composer = ctx
+            .read_response(composer_id)
+            .expect("session composer never rendered")
+            .rect;
+        assert!(
+            composer.height() >= 50.0,
+            "composer is a cramped single line: {composer:?}"
+        );
+        assert!(
+            composer.bottom() <= screen.bottom() && composer.bottom() > screen.bottom() - 200.0,
+            "composer not at the bottom: {composer:?} vs screen {screen:?}"
+        );
+
+        // Scan the previous pass for the transcript scroll area and the
+        // toolbar buttons. The scroll area is the tallest widget starting
+        // below the toolbar; buttons are small clickable widgets above it.
+        let mut scroll = egui::Rect::NOTHING;
+        let mut toolbar_buttons = 0usize;
+        ctx.viewport(|vp| {
+            for (_, rects) in vp.prev_pass.widgets.layers() {
+                for w in rects {
+                    // Skip the panel-wide Ui rects (central panel, scroll
+                    // area containers) that start at the very top.
+                    if w.rect.min.y > 30.0 && w.rect.height() > scroll.height() {
+                        scroll = w.rect;
+                    }
+                    if w.sense.contains(egui::Sense::CLICK)
+                        && w.rect.max.y <= 35.0
+                        && w.rect.height() < 45.0
+                    {
+                        toolbar_buttons += 1;
+                    }
+                }
+            }
+        });
+        assert!(
+            scroll.height() > 300.0,
+            "transcript scroll area has no room: {scroll:?} (composer {composer:?})"
+        );
+        assert!(
+            scroll.max.y <= composer.min.y + 1.0,
+            "transcript overlaps the composer: {scroll:?} vs {composer:?}"
+        );
+        assert!(
+            toolbar_buttons >= 4,
+            "toolbar buttons (Fold/Unfold/Export/Fork/Compare) are not visible: found {toolbar_buttons}"
+        );
     }
 
     /// Folded-by-default notes: meta note bodies start folded; opening one

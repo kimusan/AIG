@@ -112,8 +112,10 @@ impl ChatTab {
     }
 
     pub fn send(&mut self) {
-        let text = std::mem::take(&mut self.input);
-        if text.trim().is_empty() {
+        // Multiline composer: Enter inserts a newline before we intercept
+        // it, so trim the buffer (leading/trailing blank lines too).
+        let text = std::mem::take(&mut self.input).trim().to_string();
+        if text.is_empty() {
             return;
         }
         // Optimistically show the user turn.
