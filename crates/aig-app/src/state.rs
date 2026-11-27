@@ -140,7 +140,9 @@ impl AigState {
             summary,
             entries,
             folded: Default::default(),
-            auto_scroll: false,
+            // Start stuck to the bottom: the latest turns are what you open
+            // a session for. Scrolling up un-sticks (egui semantics).
+            auto_scroll: true,
             loaded_size,
             export_error: None,
         });
@@ -291,7 +293,8 @@ mod tests {
         let summary = state.index.projects[0].sessions[0].clone();
         state.open_session(summary);
         assert_eq!(state.open_sessions[0].entries.len(), 1);
-        assert!(!state.open_sessions[0].auto_scroll);
+        // Sessions open stuck to the bottom (latest responses visible).
+        assert!(state.open_sessions[0].auto_scroll);
 
         // Append a turn (fresh mtime => live).
         std::thread::sleep(std::time::Duration::from_millis(20));
