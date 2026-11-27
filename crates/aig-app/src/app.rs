@@ -19,6 +19,9 @@ pub struct AigApp {
 
 impl AigApp {
     pub fn new(cc: &eframe::CreationContext) -> Self {
+        // PNG/JPEG/GIF/WebP decoding for inline transcript images.
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+
         // Nice font fallbacks (emoji/CJK-friendly default stack).
         let mut fonts = egui::FontDefinitions::default();
         egui_extras_none(&mut fonts);

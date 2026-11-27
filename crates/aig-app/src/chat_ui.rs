@@ -434,12 +434,7 @@ fn block_ui(
             tool_result_card(ui, theme, content, *is_error, id, folded);
         }
         ContentBlock::Image { media_type, data_b64 } => {
-            ui.label(
-                egui::RichText::new(format!("[image: {media_type}, {} bytes b64]", data_b64.len()))
-                    .small()
-                    .color(theme.text_faint),
-            );
-            // Decoding to a texture is a Phase 4 task.
+            image_block(ui, theme, id, media_type, data_b64);
         }
         ContentBlock::Unknown(v) => {
             collapsible(
@@ -479,6 +474,32 @@ fn tool_result_card(
             ui.label(egui::RichText::new(content).color(theme.text_dim));
         }
     }, bg);
+}
+
+/// Inline image block: base64-decode and render as a scaled texture.
+///
+/// The bytes go through egui's image loaders (`egui_extras::install_image_loaders`
+/// is called at startup), which cache decoded textures by URI — one decode per
+/// image block, not per frame.
+fn image_block(ui: &mut egui::Ui, theme: &Theme, id: &str, media_type: &str, data_b64: &str) {
+    use base64::Engine as _;
+
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
+        ui.label(
+            egui::RichText::new(format!("[image {media_type}: invalid base64]"))
+                .small()
+                .color(theme.warning),
+        );
+        return;
+    };
+    let _ = media_type; // the loaders sniff the format from the bytes
+    ui.add(
+        egui::Image::from_bytes(format!("bytes://{id}.img"), bytes)
+            .fit_to_original_size(1.0)
+            .max_width(ui.available_width())
+            .max_height(600.0)
+            .maintain_aspect_ratio(true),
+    );
 }
 
 fn collapsible(
@@ -688,5 +709,42 @@ mod tests {
         );
 
         chat.stop();
+    }
+
+    /// A 1x1 red PNG (hand-encoded: IHDR + IDAT + IEND, CRCs included).
+    const TINY_PNG_B64: &str = concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4",
+        "z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    );
+
+    /// Inline image blocks must render as an image widget without panicking,
+    /// and invalid base64 must degrade to a label, not a crash.
+    #[test]
+    fn image_block_renders_png_and_survives_bad_data() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        egui_extras::install_image_loaders(&ctx);
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                image_block(ui, &theme, "img-ok", "image/png", TINY_PNG_B64);
+                image_block(ui, &theme, "img-bad", "image/png", "!!!not-base64!!!");
+                // Valid base64 but garbage bytes: the loaders must error
+                // gracefully, not panic.
+                image_block(ui, &theme, "img-garbage", "image/png", "aGVsbG8=");
+            });
+        });
+        // Run enough frames for the async loader to settle and re-render.
+        for _ in 0..5 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    image_block(ui, &theme, "img-ok", "image/png", TINY_PNG_B64);
+                    image_block(ui, &theme, "img-bad", "image/png", "!!!not-base64!!!");
+                    image_block(ui, &theme, "img-garbage", "image/png", "aGVsbG8=");
+                });
+            });
+        }
     }
 }
