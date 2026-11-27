@@ -15,10 +15,42 @@ use crate::state::OpenSession;
 // ---------------------------------------------------------------------------
 
 pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
-    // Bottom-up layout (see show_chat): content is measured and placed in
-    // the very same frame, so nothing can be pushed off-screen.
+    // Bottom-up layout (see show_chat): the composer is measured and placed
+    // in the very same frame, so it can't be pushed off-screen.
     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
         ui.set_width(ui.available_width());
+
+        // Composer: sending resumes this session live (claude --resume,
+        // same session id — the transcript keeps growing) and delivers the
+        // typed prompt as the first message.
+        let mut send_clicked = false;
+        ui.horizontal(|ui| {
+            let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
+            let output = egui::TextEdit::singleline(&mut session.composer_input)
+                .id(input_id)
+                .hint_text("Send a prompt — resumes this session…")
+                .desired_width(ui.available_width() - 150.0);
+            let resp = ui.add(output);
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                send_clicked = true;
+                resp.request_focus();
+            }
+            if ui
+                .button("Resume ↵")
+                .on_hover_text(
+                    "Continue this conversation live: claude --resume appends to this\n\
+                     session, then your prompt is sent. Use ⑂ Fork instead to keep\n\
+                     the original session untouched.",
+                )
+                .clicked()
+            {
+                send_clicked = true;
+            }
+        });
+        if send_clicked && !session.composer_input.trim().is_empty() {
+            session.resume_request = Some(std::mem::take(&mut session.composer_input));
+        }
+        ui.separator();
 
         // Transcript fills the space between toolbar and composer.
         egui::ScrollArea::vertical()
@@ -976,14 +1008,16 @@ mod meta_render_tests {
             export_error: None,
             fork_requested: false,
             compare_requested: false,
+            composer_input: String::new(),
+            resume_request: None,
         }
     }
 
     /// A realistic noisy transcript (hooks, queued prompts, cache-control
     /// request payloads, attachments, mode switches) must render without
-    /// panicking — the classified meta lines replace the raw JSON dumps.
+    /// panicking — and the session composer must stay visible at the bottom.
     #[test]
-    fn noisy_meta_lines_render_cleanly() {
+    fn meta_lines_render_and_composer_stays_visible() {
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());
         let theme = aig_render::ThemePreference::Dark.theme();
@@ -1016,6 +1050,17 @@ mod meta_render_tests {
                 });
             });
         }
+
+        let composer_id = egui::Id::new("session_composer").with("sess-1");
+        let resp = ctx
+            .read_response(composer_id)
+            .expect("session composer never rendered");
+        assert!(
+            resp.rect.height() > 8.0 && resp.rect.bottom() <= screen.bottom(),
+            "session composer not visible at the bottom: {:?}",
+            resp.rect
+        );
+        assert!(resp.rect.bottom() > screen.bottom() - 120.0);
 
         // Hidden meta lines must not leave any raw-JSON code blocks behind:
         // count painted widgets is hard headlessly, but the full render must

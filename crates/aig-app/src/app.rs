@@ -73,6 +73,15 @@ impl AigApp {
 
 impl eframe::App for AigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run(ctx);
+    }
+}
+
+impl AigApp {
+    /// One full frame: watcher, global keys, theming, all panels and
+    /// overlays. Split from `eframe::App::update` so tests can drive the
+    /// real panel structure headlessly.
+    fn run(&mut self, ctx: &egui::Context) {
         // Session file watcher: rescan when writes have been quiet.
         if let Some(w) = &self.watcher {
             if w.take_dirty() {
@@ -260,10 +269,11 @@ impl AigApp {
     }
 
     /// Render one session view and consume its toolbar requests
-    /// (fork / compare). Used by both single and split layouts.
+    /// (fork / compare / composer). Used by both single and split layouts.
     fn session_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
         let mut fork = None;
         let mut compare = false;
+        let mut resume = None;
         if let Some(session) = self.state.open_sessions.get_mut(idx) {
             chat_ui::show_session(ui, &self.theme, session);
             if session.fork_requested {
@@ -274,6 +284,9 @@ impl AigApp {
                 session.compare_requested = false;
                 compare = true;
             }
+            if let Some(text) = session.resume_request.take() {
+                resume = Some((session.summary.clone(), text));
+            }
         }
         if let Some(summary) = fork {
             self.state.split = None; // the forked chat becomes the view
@@ -282,6 +295,34 @@ impl AigApp {
         if compare {
             self.compare_origin = Some(idx);
             self.show_compare_dialog = true;
+        }
+        if let Some((summary, text)) = resume {
+            self.state.split = None; // the resumed chat becomes the view
+            self.start_resume(&summary, &text);
+        }
+    }
+
+    /// Continue a replayed session live: `claude --resume` appends to the
+    /// same session transcript (the original keeps growing, exactly like
+    /// resuming in a terminal), then the typed prompt is delivered.
+    fn start_resume(&mut self, summary: &aig_core::SessionSummary, text: &str) {
+        let cwd = summary.project_path.clone().filter(|p| p.is_dir());
+        if cwd.is_none() {
+            self.state.status = format!(
+                "cannot resume {}: project folder not found",
+                summary.session_id
+            );
+            return;
+        }
+        let opts = aig_ipc::DriverOptions {
+            cwd,
+            resume_session: Some(summary.session_id.clone()),
+            include_partial: true,
+            ..Default::default()
+        };
+        let title = format!("↻ {}", truncate(&summary.title, 24));
+        if let Err(e) = self.spawn_chat(opts, title, Some(text.to_string())) {
+            self.state.status = format!("failed to resume session: {e}");
         }
     }
 
@@ -383,15 +424,8 @@ impl AigApp {
             ..Default::default()
         };
         let title = format!("⑂ {}", truncate(&summary.title, 24));
-        match crate::chat::ChatTab::start(opts, title) {
-            Ok(tab) => {
-                self.state.chats.push(tab);
-                self.state.active_chat = Some(self.state.chats.len() - 1);
-                self.state.active_session = None;
-            }
-            Err(e) => {
-                self.state.status = format!("failed to fork session: {e}");
-            }
+        if let Err(e) = self.spawn_chat(opts, title, None) {
+            self.state.status = format!("failed to fork session: {e}");
         }
     }
 
@@ -609,15 +643,32 @@ impl AigApp {
             include_partial: true,
             ..Default::default()
         };
-        match crate::chat::ChatTab::start(opts, "live · new".to_string()) {
-            Ok(tab) => {
+        if let Err(e) = self.spawn_chat(opts, "live · new".to_string(), None) {
+            self.state.status = format!("failed to start claude: {e}");
+        }
+    }
+
+    /// Spawn a live chat; on success it becomes the active view and an
+    /// optional first prompt is delivered. Shared by new chat, fork and
+    /// resume. Errors are returned for the caller to phrase in its status.
+    fn spawn_chat(
+        &mut self,
+        opts: aig_ipc::DriverOptions,
+        title: String,
+        first_prompt: Option<String>,
+    ) -> Result<(), String> {
+        match crate::chat::ChatTab::start(opts, title) {
+            Ok(mut tab) => {
+                if let Some(text) = first_prompt {
+                    tab.input = text;
+                    tab.send();
+                }
                 self.state.chats.push(tab);
                 self.state.active_chat = Some(self.state.chats.len() - 1);
                 self.state.active_session = None;
+                Ok(())
             }
-            Err(e) => {
-                self.state.status = format!("failed to start claude: {e}");
-            }
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -750,5 +801,113 @@ pub mod pending {
             return g.take();
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drive the REAL app frame (top bar, status bar, sidebar, tab bar,
+    /// central panel) with an active live chat and assert the composer is
+    /// visible: inside the central panel, at the bottom, not covered by the
+    /// status bar. This exercises the actual panel code, not a replica.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn composer_visible_in_real_app_frame() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        egui_extras::install_image_loaders(&ctx);
+
+        let opts = aig_ipc::DriverOptions {
+            claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let chat = crate::chat::ChatTab::start(opts, "app-frame-test".into()).unwrap();
+
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+        };
+        app.state.chats.push(chat);
+        app.state.active_chat = Some(0);
+        // A realistic laptop window, and a second frame so panels converge.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.run(ctx));
+        }
+
+        let input_id = egui::Id::new("chat_input").with(app.state.chats[0].panel_key());
+        let resp = ctx
+            .read_response(input_id)
+            .expect("composer input never rendered by the real app frame");
+        let rect = resp.rect;
+        assert!(
+            rect.height() > 8.0,
+            "composer input has no height: {rect:?}"
+        );
+        // The composer must sit in the visible band near the bottom of the
+        // window (the status bar is a thin strip below the central panel).
+        // Status-bar overlap itself is asserted in the chat_ui replica test,
+        // which can capture the panel rect from inside the panel.
+        assert!(
+            rect.bottom() <= screen.bottom() && rect.bottom() > screen.bottom() - 120.0,
+            "composer not near the bottom of the window: {rect:?}, screen {screen:?}"
+        );
+
+        if let Some(c) = app.state.chats.get_mut(0) {
+            c.stop();
+        }
+    }
+
+    /// The session composer's resume flow: spawn_chat must start a live
+    /// chat, make it the active view, and deliver the typed prompt as the
+    /// first message.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn session_resume_starts_chat_and_sends_prompt() {
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+        };
+        // /bin/cat ignores --resume and exits at once: the spawn succeeds,
+        // the prompt is written to its stdin, nothing crashes.
+        let opts = aig_ipc::DriverOptions {
+            claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+            resume_session: Some("test-session-id".into()),
+            include_partial: true,
+            ..Default::default()
+        };
+        app.spawn_chat(opts, "↻ test session".into(), Some("hello again".into()))
+            .expect("spawn_chat failed");
+
+        assert_eq!(app.state.chats.len(), 1, "resume did not start a chat");
+        assert_eq!(app.state.active_chat, Some(0));
+        assert_eq!(app.state.active_session, None);
+        assert!(app.state.chats[0].input.is_empty(), "prompt not consumed");
+        assert!(
+            app.state.chats[0].title.starts_with("↻"),
+            "chat title should mark a resumed session: {}",
+            app.state.chats[0].title
+        );
+        app.state.chats[0].stop();
     }
 }

@@ -23,6 +23,11 @@ pub struct OpenSession {
     pub fork_requested: bool,
     /// Set by the Compare button; consumed by the app layer.
     pub compare_requested: bool,
+    /// Draft text in the session composer.
+    pub composer_input: String,
+    /// Set when the user sends from the session composer; the app layer
+    /// resumes the session live and delivers the text.
+    pub resume_request: Option<String>,
 }
 
 impl OpenSession {
@@ -173,6 +178,8 @@ impl AigState {
             export_error: None,
             fork_requested: false,
             compare_requested: false,
+            composer_input: String::new(),
+            resume_request: None,
         });
         self.open_sessions.len() - 1
     }
