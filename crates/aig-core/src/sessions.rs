@@ -250,6 +250,168 @@ fn kind_from_str(s: &str) -> MessageKind {
     }
 }
 
+/// How a transcript line that is not a conversation message should be
+/// presented: claude-cli journals a lot of internal bookkeeping into the
+/// same JSONL file (API request shapes, queue operations, attachments,
+/// hook results, …) that would otherwise drown the actual conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetaLine {
+    /// Pure internal bookkeeping — not worth showing at all.
+    Hidden,
+    /// A one-line status note; the raw JSON stays available, folded.
+    Note { title: String, body: Option<Value> },
+    /// A prompt the user queued while a turn was still running.
+    QueuedPrompt { content: String },
+    /// A queued prompt the CLI delivered mid-turn (attachment/queued_command).
+    MidTurnMessage { prompt: String },
+}
+
+/// Line types that never carry user-visible conversation content: request
+/// payloads (incl. cache-control flags), file-history tracking, mode
+/// switches and other CLI-internal state.
+const HIDDEN_LINE_TYPES: &[&str] = &[
+    "api-request",
+    "api-request-blob",
+    "api-request-shape",
+    "atis-latch",
+    "ai-title",
+    "last-prompt",
+    "mode",
+    "permission-mode",
+    "tools-used",
+    "file-history-snapshot",
+    "file-history-delta",
+];
+
+/// Classify a transcript line for display. Returns `None` for real
+/// conversation content (user/assistant/summary lines, subagent traces,
+/// malformed lines) — those keep their own presentation — and `Some` for
+/// everything else, down to "render nothing" for pure bookkeeping.
+pub fn meta_line(e: &TranscriptEntry) -> Option<MetaLine> {
+    if e.is_sidechain {
+        return None; // subagent traces keep their own presentation
+    }
+    let ty = e.raw.get("type").and_then(|v| v.as_str())?;
+    match ty {
+        "user" | "assistant" | "summary" => None,
+        "system" => Some(system_meta(e)),
+        "queue-operation" => Some(queue_meta(&e.raw)),
+        "attachment" => attachment_meta(&e.raw),
+        other if HIDDEN_LINE_TYPES.contains(&other) => Some(MetaLine::Hidden),
+        _ => Some(MetaLine::Note {
+            title: format!("{ty} entry"),
+            body: Some(e.raw.clone()),
+        }),
+    }
+}
+
+fn system_meta(e: &TranscriptEntry) -> MetaLine {
+    let subtype = e
+        .raw
+        .get("subtype")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    match subtype {
+        "turn_duration" => {
+            let ms = e
+                .raw
+                .get("durationMs")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let secs = (ms / 1000.0).round() as u64;
+            MetaLine::Note {
+                title: format!("turn · {secs}s"),
+                body: None,
+            }
+        }
+        "stop_hook_summary" => {
+            let n = e.raw.get("hookCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            MetaLine::Note {
+                title: format!("stop hooks · {n} ran"),
+                body: Some(e.raw.clone()),
+            }
+        }
+        _ => {
+            // Older CLIs log plain system notices with a content string;
+            // show the message itself instead of the wrapping JSON.
+            let content = e
+                .raw
+                .get("content")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            match content {
+                Some(content) => MetaLine::Note {
+                    title: content.to_string(),
+                    body: None,
+                },
+                None => MetaLine::Note {
+                    title: "system".into(),
+                    body: Some(e.raw.clone()),
+                },
+            }
+        }
+    }
+}
+
+fn queue_meta(raw: &Value) -> MetaLine {
+    match raw
+        .get("operation")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+    {
+        // The enqueue line is the one real event: a prompt was queued.
+        "enqueue" => MetaLine::QueuedPrompt {
+            content: raw
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        },
+        // remove/dequeue are lifecycle echoes of the enqueue above; the
+        // delivered message itself shows up as a user turn or a
+        // queued_command attachment.
+        _ => MetaLine::Hidden,
+    }
+}
+
+fn attachment_meta(raw: &Value) -> Option<MetaLine> {
+    let att = raw.get("attachment")?;
+    let ty = att
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("attachment");
+    let note = |title: String| {
+        Some(MetaLine::Note {
+            title,
+            body: Some(att.clone()),
+        })
+    };
+    match ty {
+        "queued_command" => Some(MetaLine::MidTurnMessage {
+            prompt: att
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        }),
+        "hook_success" => note(format!(
+            "hook {} ✓",
+            att.get("hookName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("hook")
+        )),
+        "edited_text_file" => note(format!(
+            "edited {}",
+            att.get("filename")
+                .and_then(|v| v.as_str())
+                .unwrap_or("file")
+        )),
+        // Context injections (environment, model, prompt snapshots, skill
+        // listings, …): name what was attached, keep contents folded.
+        _ => note(format!("attached {ty}")),
+    }
+}
+
 /// Parse one JSONL line into a [`TranscriptEntry`]. Never fails: malformed
 /// JSON becomes an `Unknown` entry carrying the raw text.
 pub fn parse_line(line: &str) -> TranscriptEntry {
@@ -604,5 +766,140 @@ mod tests {
             ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+}
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+
+    fn classify(line: &str) -> Option<MetaLine> {
+        meta_line(&parse_line(line))
+    }
+
+    /// Conversation lines are never classified as meta.
+    #[test]
+    fn messages_are_not_meta() {
+        assert_eq!(
+            classify(r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#),
+            None
+        );
+        assert_eq!(classify(r#"{"type":"summary","summary":"t"}"#), None);
+        // Malformed lines (raw is not even an object) keep the raw fallback.
+        assert_eq!(classify("not json"), None);
+    }
+
+    /// Pure bookkeeping must vanish: API request payloads (cache-control
+    /// flags and friends), file-history tracking, mode switches.
+    #[test]
+    fn internal_bookkeeping_is_hidden() {
+        for ty in [
+            "api-request",
+            "api-request-blob",
+            "api-request-shape",
+            "atis-latch",
+            "ai-title",
+            "last-prompt",
+            "mode",
+            "permission-mode",
+            "tools-used",
+            "file-history-snapshot",
+            "file-history-delta",
+        ] {
+            let line = format!(r#"{{"type":"{ty}","sessionId":"s"}}"#);
+            assert_eq!(classify(&line), Some(MetaLine::Hidden), "{ty} not hidden");
+        }
+    }
+
+    /// A queued prompt is one visible line (the enqueue); the remove/
+    /// dequeue lifecycle echoes around it are hidden.
+    #[test]
+    fn queue_operations_collapse_to_one_line() {
+        let enqueue =
+            r#"{"type":"queue-operation","operation":"enqueue","content":"hi","sessionId":"s"}"#;
+        assert_eq!(
+            classify(enqueue),
+            Some(MetaLine::QueuedPrompt {
+                content: "hi".into()
+            })
+        );
+        let dequeue = r#"{"type":"queue-operation","operation":"dequeue","sessionId":"s"}"#;
+        assert_eq!(classify(dequeue), Some(MetaLine::Hidden));
+        let remove = r#"{"type":"queue-operation","operation":"remove","content":"hi","reason":"absorbed_mid_turn","sessionId":"s"}"#;
+        assert_eq!(classify(remove), Some(MetaLine::Hidden));
+    }
+
+    /// The mid-turn delivery of a queued prompt carries the prompt itself.
+    #[test]
+    fn queued_command_attachment_shows_the_prompt() {
+        let line = r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"fix dns","commandMode":"prompt"},"uuid":"q1"}"#;
+        assert_eq!(
+            classify(line),
+            Some(MetaLine::MidTurnMessage {
+                prompt: "fix dns".into()
+            })
+        );
+    }
+
+    /// Attachments become short notes with the payload folded away.
+    #[test]
+    fn attachments_become_short_notes() {
+        let hook = r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"SessionStart:startup","exitCode":0},"uuid":"h1"}"#;
+        assert!(matches!(
+            classify(hook),
+            Some(MetaLine::Note { title, body: Some(_) }) if title == "hook SessionStart:startup ✓"
+        ));
+        let edited = r#"{"type":"attachment","attachment":{"type":"edited_text_file","filename":"/x/y.kdl"},"uuid":"e1"}"#;
+        assert!(matches!(
+            classify(edited),
+            Some(MetaLine::Note { title, .. }) if title == "edited /x/y.kdl"
+        ));
+        let env = r#"{"type":"attachment","attachment":{"type":"environment","cwd":"/home"},"uuid":"v1"}"#;
+        assert!(matches!(
+            classify(env),
+            Some(MetaLine::Note { title, body: Some(_) }) if title == "attached environment"
+        ));
+    }
+
+    /// System lines: durations become one-liners, hook summaries short
+    /// notes, plain notices keep their message text.
+    #[test]
+    fn system_lines_summarize() {
+        let dur = r#"{"type":"system","subtype":"turn_duration","durationMs":179692,"uuid":"d1"}"#;
+        assert!(matches!(
+            classify(dur),
+            Some(MetaLine::Note { title, body: None }) if title == "turn · 180s"
+        ));
+        let hooks = r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"uuid":"h1"}"#;
+        assert!(matches!(
+            classify(hooks),
+            Some(MetaLine::Note { title, body: Some(_) }) if title == "stop hooks · 1 ran"
+        ));
+        let notice = r#"{"type":"system","content":"Prompt is too long","uuid":"n1"}"#;
+        assert!(matches!(
+            classify(notice),
+            Some(MetaLine::Note { title, body: None }) if title == "Prompt is too long"
+        ));
+    }
+
+    /// Unknown future line types degrade to a folded note, not a hidden
+    /// line — new CLI output stays inspectable.
+    #[test]
+    fn unknown_line_types_stay_visible_but_folded() {
+        let line = r#"{"type":"brand-new-thing","payload":{"x":1},"sessionId":"s"}"#;
+        assert!(matches!(
+            classify(line),
+            Some(MetaLine::Note { title, body: Some(_) }) if title == "brand-new-thing entry"
+        ));
+    }
+
+    /// Sidechain lines keep their own presentation regardless of type.
+    #[test]
+    fn sidechain_lines_are_never_meta() {
+        let line =
+            r#"{"type":"queue-operation","operation":"enqueue","content":"hi","isSidechain":true}"#;
+        let e = parse_line(line);
+        assert!(e.is_sidechain);
+        assert_eq!(meta_line(&e), None);
     }
 }
