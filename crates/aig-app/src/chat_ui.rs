@@ -685,6 +685,7 @@ mod tests {
     /// ScrollArea (auto_shrink(false)) must not consume the space the
     /// composer needs. Renders a real ChatTab headlessly with a long
     /// transcript and asserts the input field gets visible space.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
     #[test]
     fn composer_visible_with_long_transcript() {
         // /bin/cat stands in for claude: spawns fine, exits immediately —
