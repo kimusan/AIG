@@ -2,7 +2,7 @@
 
 use egui::{Key, RichText};
 
-use aig_render::{Theme, ThemePreference, BUILTIN_THEMES};
+use aig_render::{Theme, ThemePreference};
 
 use crate::{chat_ui, palette, prefs, sidebar, state::AigState, watcher};
 
@@ -153,17 +153,6 @@ impl AigApp {
                         .unwrap_or_default();
                     self.show_new_chat = true;
                 }
-                ui.separator();
-                ui.label(RichText::new("Theme").color(self.theme.text_dim).small());
-                let current = self.state.theme_pref;
-                egui::ComboBox::from_id_salt("theme-picker")
-                    .selected_text(current.label())
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for pref in BUILTIN_THEMES {
-                            ui.selectable_value(&mut self.state.theme_pref, *pref, pref.label());
-                        }
-                    });
                 ui.separator();
                 if ui.button("⚙ Preferences").clicked() {
                     self.state.show_prefs = true;

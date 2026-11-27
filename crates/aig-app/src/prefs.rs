@@ -17,6 +17,7 @@ const TABS: &[&str] = &[
     "Subagents",
     "Hooks",
     "Settings",
+    "Theme",
     "About",
 ];
 
@@ -47,10 +48,72 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
                 5 => subagents(state, ui, theme),
                 6 => hooks(state, ui, theme),
                 7 => settings(state, ui, theme),
+                8 => theme_tab(state, ui, theme),
                 _ => about(state, ui, theme),
             });
         });
     state.show_prefs = open;
+}
+
+/// Theme picker: every builtin theme as a selectable row with color swatches.
+fn theme_tab(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    ui.label(
+        RichText::new("Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.")
+            .small()
+            .color(theme.text_faint),
+    );
+    ui.add_space(6.0);
+    for pref in aig_render::BUILTIN_THEMES {
+        let t = pref.theme();
+        let selected = state.theme_pref == *pref;
+        let clicked = egui::Frame::new()
+            .fill(if selected {
+                theme.panel
+            } else {
+                theme.tool_card
+            })
+            .stroke(if selected {
+                egui::Stroke::new(2.0_f32, theme.accent)
+            } else {
+                egui::Stroke::new(1.0_f32, theme.border)
+            })
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    // The whole row is clickable; the radio is just visual.
+                    let _ = ui.radio(selected, "");
+                    ui.strong(t.name);
+                    // Mini preview: panel, text, accent, bubble colors.
+                    for (color, h) in [
+                        (t.bg, 22.0),
+                        (t.sidebar, 22.0),
+                        (t.user_bubble, 22.0),
+                        (t.assistant_bubble, 22.0),
+                        (t.accent, 22.0),
+                        (t.success, 22.0),
+                    ] {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::new(h, 14.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, egui::CornerRadius::same(3), color);
+                    }
+                    if t.dark {
+                        ui.label(RichText::new("dark").small().color(theme.text_faint));
+                    } else {
+                        ui.label(RichText::new("light").small().color(theme.text_faint));
+                    }
+                });
+            })
+            .response
+            .interact(egui::Sense::click())
+            .clicked();
+        if clicked {
+            state.theme_pref = *pref;
+        }
+        ui.add_space(4.0);
+    }
 }
 
 fn card(theme: &Theme, ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
