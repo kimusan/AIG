@@ -9,6 +9,8 @@ use crate::{chat_ui, palette, prefs, sidebar, state::AigState, watcher};
 pub struct AigApp {
     state: AigState,
     theme: Theme,
+    /// Persisted GUI preferences; saved whenever the theme changes.
+    app_config: crate::app_config::AppConfig,
     /// New-chat dialog inputs.
     new_chat_dir: String,
     show_new_chat: bool,
@@ -33,7 +35,11 @@ impl AigApp {
         install_symbol_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
-        let state = AigState::new();
+        let mut state = AigState::new();
+        // Persisted GUI preferences (theme, …). Applied before the visuals
+        // so the very first frame already shows the saved theme.
+        let app_config = crate::app_config::AppConfig::load();
+        state.theme_pref = app_config.theme;
         let theme = state.theme_pref.theme();
         theme.apply(&cc.egui_ctx);
 
@@ -59,6 +65,7 @@ impl AigApp {
         AigApp {
             state,
             theme,
+            app_config,
             new_chat_dir: String::new(),
             show_new_chat: false,
             watcher,
@@ -150,6 +157,12 @@ impl AigApp {
         let theme = self.current_theme_pref().theme();
         if theme.name != self.theme.name {
             theme.apply(ctx);
+            // Persist the new theme; best-effort (a read-only config dir
+            // must not break the app).
+            if self.app_config.theme != self.state.theme_pref {
+                self.app_config.theme = self.state.theme_pref;
+                let _ = self.app_config.save();
+            }
         }
         self.theme = theme;
 
@@ -902,6 +915,7 @@ mod tests {
         let mut app = AigApp {
             state: AigState::new(),
             theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
             new_chat_dir: String::new(),
             show_new_chat: false,
             watcher: None,
@@ -955,6 +969,7 @@ mod tests {
         let mut app = AigApp {
             state: AigState::new(),
             theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
             new_chat_dir: String::new(),
             show_new_chat: false,
             watcher: None,
@@ -1060,6 +1075,7 @@ mod tests {
         let mut app = AigApp {
             state: AigState::new(),
             theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
             new_chat_dir: String::new(),
             show_new_chat: false,
             watcher: None,
@@ -1156,6 +1172,7 @@ mod tests {
 
         let mut app = AigApp {
             theme: state.theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
             state,
             new_chat_dir: String::new(),
             show_new_chat: false,

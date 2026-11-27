@@ -1,0 +1,119 @@
+//! AIG's own tiny config file (not claude-cli's): persists GUI preferences
+//! like the selected theme across restarts.
+//!
+//! Stored at `<user config dir>/aig/config.json` (`~/.config/aig` on Linux,
+//! `%APPDATA%\aig` on Windows). Lenient: a missing or corrupt file yields
+//! defaults, and writes are atomic (temp file + rename).
+
+use std::path::{Path, PathBuf};
+
+use aig_render::ThemePreference;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AppConfig {
+    pub theme: ThemePreference,
+}
+
+impl AppConfig {
+    /// Where the config file lives. None if no user config dir can be
+    /// determined (unusual; settings just won't persist).
+    pub fn path() -> Option<PathBuf> {
+        directories::ProjectDirs::from("", "", "aig").map(|d| d.config_dir().join("config.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .map(|p| Self::load_from(&p))
+            .unwrap_or_default()
+    }
+
+    /// Best-effort save: create the directory, write via temp file + rename.
+    /// Errors are returned but the caller may ignore them (config is not
+    /// critical data).
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("no user config dir")?;
+        self.save_to(&path)
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Self::default();
+        };
+        Self {
+            theme: v
+                .get("theme")
+                .and_then(|t| t.as_str())
+                .map(ThemePreference::from_key)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| "config path has no parent".to_string())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        let json = serde_json::json!({ "theme": self.theme.key() }).to_string();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path)
+            .or_else(|_| {
+                // Windows: rename over an existing file fails; plain replace.
+                let _ = std::fs::remove_file(path);
+                std::fs::rename(&tmp, path)
+            })
+            .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "aig-appcfg-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn theme_keys_roundtrip() {
+        for pref in aig_render::BUILTIN_THEMES {
+            assert_eq!(ThemePreference::from_key(pref.key()), *pref);
+        }
+        assert_eq!(ThemePreference::from_key("nope"), ThemePreference::Dark);
+    }
+
+    #[test]
+    fn save_and_reload_roundtrip() {
+        let path = scratch("rt").join("aig/config.json");
+        let cfg = AppConfig {
+            theme: ThemePreference::SolarizedLight,
+        };
+        cfg.save_to(&path).unwrap();
+        assert_eq!(
+            AppConfig::load_from(&path),
+            cfg,
+            "theme must survive save+reload"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn corrupt_config_falls_back_to_default() {
+        let path = scratch("bad").join("aig/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{corrupt json").unwrap();
+        assert_eq!(AppConfig::load_from(&path), AppConfig::default());
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+}
