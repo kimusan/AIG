@@ -597,6 +597,38 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             ui.add_space(4.0);
 
             // Multi-line composer: Enter sends, Shift+Enter adds a line.
+            // The input gets its own full-width row: the Send/Interrupt
+            // controls live BELOW it, so appearing and disappearing
+            // (running state changes) never resizes the input field.
+            let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+            let output = egui::TextEdit::multiline(&mut chat.input)
+                .id(input_id)
+                .hint_text("Message claude…")
+                .desired_rows(4)
+                .desired_width(ui.available_width());
+            let resp = ui.add(output);
+            let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+            if resp.has_focus() && enter_to_send {
+                chat.send();
+                resp.request_focus();
+            }
+            // Prompt recall: Up steps through history when the buffer
+            // is empty or already browsing; Down steps back toward the
+            // live draft; editing a recalled prompt leaves browse mode.
+            if resp.has_focus() {
+                if resp.changed() {
+                    chat.history.stop_browsing();
+                }
+                let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                if up && (chat.input.trim().is_empty() || chat.history.browsing()) {
+                    chat.history.up(&mut chat.input);
+                }
+                if down && chat.history.browsing() {
+                    chat.history.down(&mut chat.input);
+                }
+            }
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let send = egui::Button::new(
                     egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
@@ -611,42 +643,17 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 if chat.busy && ui.button("Interrupt").clicked() {
                     chat.stop();
                 }
-                let input_id = egui::Id::new("chat_input").with(chat.panel_key());
-                let output = egui::TextEdit::multiline(&mut chat.input)
-                    .id(input_id)
-                    .hint_text("Message claude…")
-                    .desired_rows(4)
-                    .desired_width(ui.available_width());
-                let resp = ui.add(output);
-                let enter_to_send =
-                    ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                if resp.has_focus() && enter_to_send {
-                    chat.send();
-                    resp.request_focus();
-                }
-                // Prompt recall: Up steps through history when the buffer
-                // is empty or already browsing; Down steps back toward the
-                // live draft; editing a recalled prompt leaves browse mode.
-                if resp.has_focus() {
-                    if resp.changed() {
-                        chat.history.stop_browsing();
-                    }
-                    let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
-                    let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
-                    if up && (chat.input.trim().is_empty() || chat.history.browsing()) {
-                        chat.history.up(&mut chat.input);
-                    }
-                    if down && chat.history.browsing() {
-                        chat.history.down(&mut chat.input);
-                    }
-                }
+                // Hint truncates in narrow windows rather than widening
+                // the controls row (labels don't wrap inside a horizontal).
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                            .small()
+                            .color(theme.text_faint),
+                    )
+                    .truncate(),
+                );
             });
-            ui.add_space(2.0);
-            ui.weak(
-                egui::RichText::new("Enter to send · Shift+Enter for a new line")
-                    .small()
-                    .color(theme.text_faint),
-            );
 
             if let Some(err) = &chat.error {
                 ui.add_space(4.0);
@@ -1589,6 +1596,68 @@ mod tests {
                 show_chat(ui, &theme, &mut chat, &MessageFilter::default());
             });
         });
+
+        chat.stop();
+    }
+
+    /// The Send/Running…/Interrupt controls must not affect the composer
+    /// input's geometry: they live BELOW the input, so a busy-state change
+    /// (Send→Running…, Interrupt appearing) never resizes or moves the
+    /// field the user is typing in.
+    #[test]
+    fn chat_input_width_stable_across_running_state() {
+        let opts = DriverOptions {
+            claude_path: Some(PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "composer-stability".into()).unwrap();
+        chat.input = "some draft text mid-typing".into();
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+        let render = |chat: &mut ChatTab| {
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_chat(ui, &theme, chat, &MessageFilter::default());
+                    });
+                });
+            }
+            ctx.read_response(input_id)
+                .expect("composer input was never rendered")
+                .rect
+        };
+
+        let idle = render(&mut chat);
+        chat.busy = true;
+        let busy = render(&mut chat);
+
+        assert_eq!(
+            idle.width(),
+            busy.width(),
+            "the input field must not resize when the running state changes"
+        );
+        assert_eq!(
+            idle.min, busy.min,
+            "the input field must not move when the running state changes"
+        );
+        assert!(
+            idle.width() > 700.0,
+            "the input spans (nearly) the full window: {idle:?}"
+        );
+        // The controls sit below the input, not beside it.
+        assert!(
+            busy.bottom() < idle.bottom() + 80.0,
+            "controls row drifted far below the input: {busy:?} vs {idle:?}"
+        );
 
         chat.stop();
     }
