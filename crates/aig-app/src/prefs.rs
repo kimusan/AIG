@@ -219,6 +219,18 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::C
                 .on_hover_text(t.portable_hover(&shown));
             });
         }
+        // Opt-in update checker (roadmap 31).
+        ui.separator();
+        ui.checkbox(&mut state.check_updates, t.check_updates)
+            .on_hover_text(t.check_updates_hint);
+        ui.horizontal(|ui| {
+            ui.label(t.update_url);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.update_url)
+                    .hint_text(t.update_url_hint)
+                    .desired_width(ui.available_width()),
+            );
+        });
     });
     ui.add_space(6.0);
     ui.label(
@@ -1184,6 +1196,40 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         );
         if let Some(v) = &state.claude_version {
             ui.label(RichText::new(v).small().color(theme.text_dim));
+        }
+        // Update check (roadmap 31): headline result per source, plus a
+        // manual trigger — the startup check is the opt-in pref in
+        // General.
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(t.updates_section)
+                .small()
+                .strong()
+                .color(theme.text_dim),
+        );
+        if state.update_check_running {
+            ui.label(RichText::new(t.checking).small().color(theme.text_faint));
+        } else if let Some(report) = &state.update_report {
+            for (what, source) in [("claude CLI", &report.claude), ("AIG", &report.aig)] {
+                let Some(r) = source else {
+                    continue;
+                };
+                let line = match &r.status {
+                    crate::update::SourceStatus::Available { latest } => {
+                        t.update_available(what, latest, &r.current)
+                    }
+                    crate::update::SourceStatus::UpToDate => t.up_to_date(what, &r.current),
+                    crate::update::SourceStatus::Failed(e) => t.update_failed(what, e),
+                };
+                ui.label(RichText::new(line).small().color(theme.text_dim));
+            }
+        }
+        if ui
+            .button(t.check_now)
+            .on_hover_text(t.check_updates_hint)
+            .clicked()
+        {
+            state.update_check_pending = true;
         }
         ui.add_space(6.0);
         ui.label(

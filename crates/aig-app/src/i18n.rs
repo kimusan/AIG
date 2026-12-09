@@ -288,6 +288,14 @@ pub struct Strings {
     pub claude_cli_found: &'static str,
     pub claude_cli_not_found: &'static str,
     pub data_locations: &'static str,
+    // --- update checker (roadmap 31) ---
+    pub check_updates: &'static str,
+    pub check_updates_hint: &'static str,
+    pub update_url: &'static str,
+    pub update_url_hint: &'static str,
+    pub check_now: &'static str,
+    pub checking: &'static str,
+    pub updates_section: &'static str,
 }
 
 impl Strings {
@@ -660,6 +668,29 @@ impl Strings {
             _ => format!("invalid JSON: {err}"),
         }
     }
+
+    // --- update checker (roadmap 31) ---
+
+    pub fn update_available(&self, what: &str, latest: &str, current: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{what} {latest} 사용 가능 (설치됨: {current})"),
+            _ => format!("{what} {latest} is available (installed: {current})"),
+        }
+    }
+
+    pub fn up_to_date(&self, what: &str, current: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{what} 최신 버전입니다 ({current})"),
+            _ => format!("{what} is up to date ({current})"),
+        }
+    }
+
+    pub fn update_failed(&self, what: &str, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{what} 확인 실패: {err}"),
+            _ => format!("{what} check failed: {err}"),
+        }
+    }
 }
 
 /// English strings.
@@ -878,6 +909,16 @@ pub static EN: Strings = Strings {
     claude_cli_found: "claude CLI: found",
     claude_cli_not_found: "claude CLI: NOT found on PATH",
     data_locations: "Data locations",
+    check_updates: "Check for updates on startup",
+    check_updates_hint: "One plain HTTPS request per source when AIG starts — the npm \
+         registry for the claude CLI and the URL below for AIG itself. No version or \
+         usage data is sent to anyone; off by default.",
+    update_url: "AIG release URL:",
+    update_url_hint: "optional — JSON with a \"version\" or GitHub-style \"tag_name\" \
+         field, e.g. https://api.github.com/repos/OWNER/REPO/releases/latest",
+    check_now: "Check now",
+    checking: "Checking…",
+    updates_section: "Updates",
 };
 
 /// Korean strings.
@@ -1094,6 +1135,16 @@ pub static KO: Strings = Strings {
     claude_cli_found: "claude CLI: 있음",
     claude_cli_not_found: "claude CLI: PATH에서 찾을 수 없음",
     data_locations: "데이터 위치",
+    check_updates: "시작 시 업데이트 확인",
+    check_updates_hint: "AIG 시작 시 출처당 일반 HTTPS 요청 한 번 — claude CLI는 npm \
+         레지스트리, AIG 자체는 아래 URL. 버전이나 사용 데이터는 어디에도 전송하지 \
+         않습니다; 기본값은 꺼짐.",
+    update_url: "AIG 릴리스 URL:",
+    update_url_hint: "선택 사항 — \"version\" 또는 GitHub 스타일 \"tag_name\" 필드가 있는 \
+         JSON, 예: https://api.github.com/repos/OWNER/REPO/releases/latest",
+    check_now: "지금 확인",
+    checking: "확인 중…",
+    updates_section: "업데이트",
 };
 
 /// The tables must differ in language (sanity for the test below).

@@ -198,6 +198,19 @@ pub struct AigState {
     pub status: String,
     pub claude_version: Option<String>,
     pub claude_found: bool,
+    /// Opt-in update check on startup (roadmap 31); persisted in
+    /// AppConfig as `checkUpdates`.
+    pub check_updates: bool,
+    /// Optional endpoint advertising AIG's own latest release; empty =
+    /// the AIG half of the check stays off.
+    pub update_url: String,
+    /// Latest finished update check; shown in the About tab.
+    pub update_report: Option<crate::update::UpdateReport>,
+    /// A check was requested (startup pref or "Check now") and needs
+    /// spawning by the UI loop.
+    pub update_check_pending: bool,
+    /// A check is in flight on the background thread.
+    pub update_check_running: bool,
     /// Sidebar mode: project-grouped session list vs. search results.
     pub search_mode: bool,
     pub search_query: String,

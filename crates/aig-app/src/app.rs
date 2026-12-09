@@ -56,6 +56,10 @@ impl AigApp {
         state.close_to_tray = app_config.close_to_tray;
         state.zoom = app_config.zoom;
         state.lang = app_config.lang;
+        state.check_updates = app_config.check_updates;
+        state.update_url = app_config.update_url.clone();
+        // Opt-in startup update check (roadmap 31); run() spawns it.
+        state.update_check_pending = app_config.check_updates;
         cc.egui_ctx.set_zoom_factor(app_config.zoom);
         state.message_filter = crate::chat_ui::MessageFilter::from_keys(
             app_config.hidden_message_types.iter().map(String::as_str),
@@ -225,6 +229,47 @@ impl AigApp {
             self.state.claude_found = true;
         }
 
+        // Update checker (roadmap 31): spawn on request, apply on reply.
+        if self.state.update_check_pending && !self.state.update_check_running {
+            self.state.update_check_pending = false;
+            self.state.update_check_running = true;
+            let ctx2 = ctx.clone();
+            let url = self.state.update_url.clone();
+            std::thread::spawn(move || {
+                // The CLI version probe is blocking; this is already the
+                // background thread. A missing CLI just skips that half.
+                let claude = aig_ipc::driver::claude_version(None);
+                crate::update::set_report(crate::update::check(
+                    claude.as_deref(),
+                    Some(url.as_str()),
+                ));
+                ctx2.request_repaint();
+            });
+        }
+        if let Some(report) = crate::update::take_report() {
+            self.state.update_check_running = false;
+            if report.any_available() {
+                // One status-bar line for the headline; details live in
+                // the About tab.
+                let t = self.state.t();
+                let msg = [("claude CLI", &report.claude), ("AIG", &report.aig)]
+                    .into_iter()
+                    .find_map(|(what, source)| {
+                        let r = source.as_ref()?;
+                        match &r.status {
+                            crate::update::SourceStatus::Available { latest } => {
+                                Some(t.update_available(what, latest.as_str(), r.current.as_str()))
+                            }
+                            _ => None,
+                        }
+                    });
+                if let Some(msg) = msg {
+                    self.state.status = msg;
+                }
+            }
+            self.state.update_report = Some(report);
+        }
+
         // Poll ALL chats every frame — background chats must keep draining
         // driver events (and record attention) even while another view is
         // active.
@@ -351,6 +396,15 @@ impl AigApp {
         // And for the language.
         if self.app_config.lang != self.state.lang {
             self.app_config.lang = self.state.lang;
+            let _ = self.app_config.save();
+        }
+
+        // And for the update checker (roadmap 31).
+        if self.app_config.check_updates != self.state.check_updates
+            || self.app_config.update_url != self.state.update_url
+        {
+            self.app_config.check_updates = self.state.check_updates;
+            self.app_config.update_url = self.state.update_url.clone();
             let _ = self.app_config.save();
         }
 

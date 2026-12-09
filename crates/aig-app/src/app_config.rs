@@ -27,6 +27,14 @@ pub struct AppConfig {
     pub zoom: f32,
     /// UI language ("en" / "ko"); default is the system locale.
     pub lang: crate::i18n::Lang,
+    /// Opt-in update check on startup (roadmap 31): one plain HTTPS GET
+    /// per source (npm registry for the claude CLI, `update_url` for AIG
+    /// itself); off by default, and nothing is ever sent anywhere.
+    pub check_updates: bool,
+    /// Endpoint advertising AIG's own latest release (JSON with a
+    /// `version` or GitHub-style `tag_name` field). Empty = AIG check
+    /// stays off even when `check_updates` is on.
+    pub update_url: String,
 }
 
 impl Default for AppConfig {
@@ -40,6 +48,8 @@ impl Default for AppConfig {
             close_to_tray: true,
             zoom: 1.0,
             lang: crate::i18n::Lang::detect(),
+            check_updates: false,
+            update_url: String::new(),
         }
     }
 }
@@ -131,6 +141,15 @@ impl AppConfig {
                 .and_then(|l| l.as_str())
                 .map(crate::i18n::Lang::from_key)
                 .unwrap_or_else(crate::i18n::Lang::detect),
+            check_updates: v
+                .get("checkUpdates")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            update_url: v
+                .get("updateUrl")
+                .and_then(|s| s.as_str())
+                .unwrap_or_default()
+                .to_string(),
         }
     }
 
@@ -147,6 +166,8 @@ impl AppConfig {
             "closeToTray": self.close_to_tray,
             "zoom": self.zoom,
             "lang": self.lang.key(),
+            "checkUpdates": self.check_updates,
+            "updateUrl": self.update_url,
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -218,12 +239,14 @@ mod tests {
             close_to_tray: false,
             zoom: 1.25,
             lang: crate::i18n::Lang::Ko,
+            check_updates: true,
+            update_url: "https://example.invalid/releases/latest".into(),
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
             AppConfig::load_from(&path),
             cfg,
-            "theme, notification and language prefs must survive save+reload"
+            "theme, notification, language and update prefs must survive save+reload"
         );
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }

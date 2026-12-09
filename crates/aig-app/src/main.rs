@@ -20,6 +20,7 @@ mod search_worker;
 mod sidebar;
 mod state;
 mod tray;
+mod update;
 mod watcher;
 
 fn main() -> anyhow::Result<()> {
