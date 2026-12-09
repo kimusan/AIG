@@ -1502,6 +1502,39 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         {
             state.update_check_pending = true;
         }
+        // Cache management (§8): search-index stats + full rebuild.
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(t.search_index_section)
+                .small()
+                .strong()
+                .color(theme.text_dim),
+        );
+        if state.search_rebuilding {
+            ui.label(RichText::new(t.rebuilding).small().color(theme.text_faint));
+        } else {
+            ui.horizontal(|ui| {
+                if let Some((sessions, docs)) = state.search_stats {
+                    ui.label(
+                        RichText::new(t.n_indexed(sessions, docs))
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                }
+                let btn = ui
+                    .small_button(t.rebuild_index)
+                    .on_hover_text(t.rebuild_index_hint);
+                crate::app::a11y_name(&btn, t.rebuild_index_hint);
+                if btn.clicked() {
+                    state.rebuild_search_index();
+                }
+            });
+            // Stats are only asked for once (guard on None); the worker's
+            // reply lands via poll_search.
+            if state.search_stats.is_none() {
+                state.request_search_stats();
+            }
+        }
         ui.add_space(6.0);
         ui.label(
             RichText::new(t.data_locations)

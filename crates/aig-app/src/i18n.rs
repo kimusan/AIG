@@ -299,6 +299,10 @@ pub struct Strings {
     pub must_be_json_object: &'static str,
     pub claude_cli_found: &'static str,
     pub claude_cli_not_found: &'static str,
+    pub search_index_section: &'static str,
+    pub rebuild_index: &'static str,
+    pub rebuild_index_hint: &'static str,
+    pub rebuilding: &'static str,
     pub data_locations: &'static str,
     // --- update checker (roadmap 31) ---
     pub check_updates: &'static str,
@@ -607,6 +611,13 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("확인 실패: {err}"),
             _ => format!("check failed: {err}"),
+        }
+    }
+
+    pub fn n_indexed(&self, sessions: usize, docs: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("세션 {sessions}개 · 문서 {docs}개 색인됨"),
+            _ => format!("{sessions} sessions · {docs} documents indexed"),
         }
     }
 
@@ -963,6 +974,10 @@ pub static EN: Strings = Strings {
     edit_user_settings: "Edit user settings…",
     must_be_json_object: "settings must be a JSON object",
     claude_cli_found: "claude CLI: found",
+    search_index_section: "Search index",
+    rebuild_index: "Rebuild index",
+    rebuild_index_hint: "Discard the search index and re-read every transcript from scratch (fixes a stale or inconsistent index)",
+    rebuilding: "Rebuilding…",
     claude_cli_not_found: "claude CLI: NOT found on PATH",
     data_locations: "Data locations",
     check_updates: "Check for updates on startup",
@@ -1201,6 +1216,10 @@ pub static KO: Strings = Strings {
     edit_user_settings: "사용자 설정 편집…",
     must_be_json_object: "설정은 JSON 객체여야 합니다",
     claude_cli_found: "claude CLI: 있음",
+    search_index_section: "검색 인덱스",
+    rebuild_index: "인덱스 재구축",
+    rebuild_index_hint: "검색 인덱스를 버리고 모든 세션 기록을 처음부터 다시 읽습니다(오래되었거나 일치하지 않는 인덱스를 수정)",
+    rebuilding: "재구축 중…",
     claude_cli_not_found: "claude CLI: PATH에서 찾을 수 없음",
     data_locations: "데이터 위치",
     check_updates: "시작 시 업데이트 확인",

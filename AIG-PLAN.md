@@ -182,7 +182,7 @@ Tabs, all **read-only unless explicitly an editor**:
 6. **Subagents** — from `~/.claude/agents/` + project + plugins.
 7. **Hooks** — event, matcher, command, fire log.
 8. **Settings** — structured tree of merged effective settings with provenance ("this value comes from project local settings"), plus the validated editor.
-9. **About** — CLI version detected (`claude --version`), GUI version, data dir locations, cache management (index rebuild).
+9. **About** — CLI version detected (`claude --version`), GUI version, data dir locations, cache management (index rebuild) — **done**: search-index stats (sessions · documents indexed) plus a "Rebuild index" button that discards the index and re-reads every transcript from scratch on the worker thread (the trailing Stats reply clears the in-flight state); stats are asked for lazily on first view.
 
 ## 9. Rendering & Theming Details
 

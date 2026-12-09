@@ -19,6 +19,12 @@ pub enum SearchCommand {
     /// Re-index everything whose transcript changed since it was last
     /// indexed (or was never indexed), retire sessions that vanished.
     Sync(Vec<SessionSummary>),
+    /// Drop the index entirely and re-read every transcript from
+    /// scratch (About-tab cache management: fixes a stale or wedged
+    /// index). Slower than Sync but starts from a clean slate.
+    Rebuild(Vec<SessionSummary>),
+    /// Report index statistics (sessions indexed, documents).
+    Stats,
     /// Run a query; `literal` is the fallback for stray query syntax.
     /// Boxed: the two SearchQueries are far bigger than a Vec header, and
     /// clippy rightly complains about the variant size spread.
@@ -39,6 +45,9 @@ pub enum SearchReply {
         tag: String,
         results: Result<Vec<SearchDoc>, String>,
     },
+    /// Answer to a Stats command (or sent right after a Rebuild, so the
+    /// UI can clear its "rebuilding" state once the work is done).
+    Stats { sessions: usize, docs: usize },
 }
 
 /// Handle to the worker thread. Dropping it closes the command channel;
@@ -58,6 +67,23 @@ impl SearchWorker {
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     SearchCommand::Sync(sessions) => sync_index(&mut index, &sessions),
+                    SearchCommand::Rebuild(sessions) => {
+                        // Fresh index: the size-changed optimization would
+                        // keep stale state, and a wedged index should not
+                        // survive a rebuild.
+                        index = SearchIndex::in_memory();
+                        sync_index(&mut index, &sessions);
+                        let _ = reply_tx.send(SearchReply::Stats {
+                            sessions: index.indexed_sessions(),
+                            docs: index.num_docs(),
+                        });
+                    }
+                    SearchCommand::Stats => {
+                        let _ = reply_tx.send(SearchReply::Stats {
+                            sessions: index.indexed_sessions(),
+                            docs: index.num_docs(),
+                        });
+                    }
                     SearchCommand::Search { tag, base, literal } => {
                         // Sync was requested before every search by the UI
                         // side (Sync then Search in one batch), so the
@@ -160,11 +186,27 @@ mod tests {
             .reply_rx
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("worker never answered");
-        let SearchReply::Searched { tag, results } = reply;
+        let (tag, results) = match reply {
+            SearchReply::Searched { tag, results } => (tag, results),
+            SearchReply::Stats { .. } => panic!("expected a search reply, got stats"),
+        };
         assert_eq!(tag, "q1");
         let docs = results.expect("search failed");
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].session_id, "s1");
+
+        // Stats after a sync: the session and its documents are counted.
+        worker.send(SearchCommand::Stats);
+        let reply = worker
+            .reply_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("worker never answered stats");
+        let (sessions, docs) = match reply {
+            SearchReply::Stats { sessions, docs } => (sessions, docs),
+            SearchReply::Searched { .. } => panic!("expected stats, got a search reply"),
+        };
+        assert_eq!(sessions, 1);
+        assert!(docs >= 1);
 
         // Grow the transcript; a re-sync finds the new text.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -178,7 +220,7 @@ mod tests {
             size_bytes: std::fs::metadata(&file).unwrap().len(),
             ..summary
         };
-        worker.send(SearchCommand::Sync(vec![grown]));
+        worker.send(SearchCommand::Sync(vec![grown.clone()]));
         let base = SearchQuery {
             text: "growth".into(),
             limit: 100,
@@ -194,8 +236,45 @@ mod tests {
             .reply_rx
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("worker never answered the second search");
-        let SearchReply::Searched { results, .. } = reply;
+        let results = match reply {
+            SearchReply::Searched { results, .. } => results,
+            SearchReply::Stats { .. } => panic!("expected a search reply, got stats"),
+        };
         assert_eq!(results.expect("second search failed").len(), 1);
+
+        // A full rebuild starts from a fresh index, answers with stats,
+        // and the rebuilt index still finds everything.
+        worker.send(SearchCommand::Rebuild(vec![grown]));
+        let reply = worker
+            .reply_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("rebuild never answered");
+        let (sessions, docs) = match reply {
+            SearchReply::Stats { sessions, docs } => (sessions, docs),
+            SearchReply::Searched { .. } => panic!("rebuild should answer with stats"),
+        };
+        assert_eq!(sessions, 1);
+        assert!(docs >= 2, "both entries indexed after rebuild");
+        let base = SearchQuery {
+            text: "growth".into(),
+            limit: 100,
+            max_per_session: 5,
+            ..Default::default()
+        };
+        worker.send(SearchCommand::Search {
+            tag: "q3".into(),
+            literal: Box::new(base.clone()),
+            base: Box::new(base),
+        });
+        let reply = worker
+            .reply_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("worker never answered the post-rebuild search");
+        let results = match reply {
+            SearchReply::Searched { results, .. } => results,
+            SearchReply::Stats { .. } => panic!("expected a search reply, got stats"),
+        };
+        assert_eq!(results.expect("post-rebuild search failed").len(), 1);
 
         std::fs::remove_dir_all(&dir).ok();
     }

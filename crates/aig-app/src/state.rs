@@ -274,6 +274,11 @@ pub struct AigState {
     pub search_worker: Option<crate::search_worker::SearchWorker>,
     /// A search is in flight (requested, reply not applied yet).
     pub search_pending: bool,
+    /// (sessions, documents) of the search index, known once asked.
+    pub search_stats: Option<(usize, usize)>,
+    /// A full index rebuild is in flight (About tab); cleared by the
+    /// worker's Stats reply that follows the Rebuild.
+    pub search_rebuilding: bool,
     /// Search filters (None = no filter).
     pub search_filter_project: Option<String>,
     pub search_filter_role: Option<String>,
@@ -730,42 +735,101 @@ impl AigState {
     /// Apply finished search replies. Keeps the reply matching the current
     /// query (the user may have kept typing); stale replies are dropped.
     /// Call every frame from the app loop.
+    /// Ask for index statistics without rebuilding (About tab, first
+    /// view). Fire-and-forget: the reply lands in `poll_search`.
+    pub fn request_search_stats(&mut self) {
+        let sessions: Vec<_> = self
+            .index
+            .projects
+            .iter()
+            .flat_map(|p| p.sessions.iter().cloned())
+            .collect();
+        if sessions.is_empty() {
+            return; // nothing to index; stats stay hidden
+        }
+        let worker = match self.search_worker.as_ref() {
+            Some(w) => w,
+            None => self
+                .search_worker
+                .get_or_insert(crate::search_worker::SearchWorker::spawn()),
+        };
+        worker.send(crate::search_worker::SearchCommand::Stats);
+    }
+
+    /// Drop the search index and re-read every transcript from scratch
+    /// (About-tab cache management). The worker owns the heavy work, so
+    /// this returns immediately; the Stats reply that follows the
+    /// Rebuild clears `search_rebuilding`.
+    pub fn rebuild_search_index(&mut self) {
+        let sessions: Vec<_> = self
+            .index
+            .projects
+            .iter()
+            .flat_map(|p| p.sessions.iter().cloned())
+            .collect();
+        let worker = match self.search_worker.as_ref() {
+            Some(w) => w,
+            None => self
+                .search_worker
+                .get_or_insert(crate::search_worker::SearchWorker::spawn()),
+        };
+        worker.send(crate::search_worker::SearchCommand::Rebuild(sessions));
+        self.search_rebuilding = true;
+    }
+
     pub fn poll_search(&mut self) {
         let Some(worker) = self.search_worker.as_ref() else {
             return;
         };
         for reply in worker.poll() {
-            let crate::search_worker::SearchReply::Searched { tag, results } = reply;
-            if tag != self.search_query.trim() {
-                continue; // superseded by a newer query
-            }
-            self.search_pending = false;
-            match results {
-                Ok(docs) => {
-                    // Map index documents back to session summaries;
-                    // documents of sessions missing from the current index
-                    // are dropped.
-                    let summaries: std::collections::HashMap<_, _> = self
-                        .index
-                        .projects
-                        .iter()
-                        .flat_map(|p| p.sessions.iter())
-                        .map(|s| (s.session_id.clone(), s.clone()))
-                        .collect();
-                    self.search_results = docs
-                        .iter()
-                        .filter_map(|d| {
-                            summaries.get(&d.session_id).map(|s| SearchHit {
-                                session: s.clone(),
-                                role: d.role.clone(),
-                                snippet: d.snippet.clone(),
-                                entry_uuid: d.entry_uuid.clone(),
-                            })
-                        })
-                        .collect();
+            match reply {
+                crate::search_worker::SearchReply::Stats { sessions, docs } => {
+                    // Also the "rebuild finished" signal (sent by the
+                    // worker right after a Rebuild completes).
+                    self.search_rebuilding = false;
+                    self.search_stats = Some((sessions, docs));
                 }
-                Err(e) => self.status = format!("search failed: {e}"),
+                crate::search_worker::SearchReply::Searched { tag, results } => {
+                    self.apply_search_reply(tag, results);
+                }
             }
+        }
+    }
+
+    fn apply_search_reply(
+        &mut self,
+        tag: String,
+        results: Result<Vec<aig_search::SearchDoc>, String>,
+    ) {
+        if tag != self.search_query.trim() {
+            return; // superseded by a newer query
+        }
+        self.search_pending = false;
+        match results {
+            Ok(docs) => {
+                // Map index documents back to session summaries;
+                // documents of sessions missing from the current index
+                // are dropped.
+                let summaries: std::collections::HashMap<_, _> = self
+                    .index
+                    .projects
+                    .iter()
+                    .flat_map(|p| p.sessions.iter())
+                    .map(|s| (s.session_id.clone(), s.clone()))
+                    .collect();
+                self.search_results = docs
+                    .iter()
+                    .filter_map(|d| {
+                        summaries.get(&d.session_id).map(|s| SearchHit {
+                            session: s.clone(),
+                            role: d.role.clone(),
+                            snippet: d.snippet.clone(),
+                            entry_uuid: d.entry_uuid.clone(),
+                        })
+                    })
+                    .collect();
+            }
+            Err(e) => self.status = format!("search failed: {e}"),
         }
     }
 
@@ -1551,5 +1615,38 @@ mod tests {
         };
         plain.jump_to_tool(true);
         assert_eq!(plain.highlight, None);
+    }
+
+    /// About-tab cache management: a rebuild request flags the UI
+    /// state, and the worker's trailing Stats reply clears the flag and
+    /// fills the (sessions, docs) counters.
+    #[test]
+    fn rebuild_search_index_reports_stats() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        assert!(!state.index.projects.is_empty(), "fixture session indexed");
+
+        assert!(state.search_stats.is_none());
+        state.rebuild_search_index();
+        assert!(state.search_rebuilding, "flag set while in flight");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.search_rebuilding {
+            state.poll_search();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "rebuild never answered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (sessions, docs) = state.search_stats.expect("stats applied");
+        assert_eq!(sessions, 1, "one session in the fixture");
+        assert!(docs >= 1, "its entry is indexed");
+
+        fs::remove_dir_all(&home).ok();
     }
 }
