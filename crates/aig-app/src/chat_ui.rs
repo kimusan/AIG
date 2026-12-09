@@ -14,7 +14,12 @@ use crate::state::OpenSession;
 // Replayed session view
 // ---------------------------------------------------------------------------
 
-pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
+pub fn show_session(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    session: &mut OpenSession,
+    filter: &MessageFilter,
+) {
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
     // the toolbar/transcript above can never push it off-screen.
@@ -206,25 +211,34 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
         .stick_to_bottom(session.auto_scroll)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for e in &session.entries {
-                if session.highlight.as_deref() == Some(e.uuid.as_str()) {
-                    // Search-hit marker: outlined frame; the first frame
-                    // after the jump also scrolls it into view.
-                    let inner = egui::Frame::new()
-                        .fill(theme.accent_dim)
-                        .stroke(egui::Stroke::new(1.5_f32, theme.accent))
-                        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-                        .inner_margin(egui::Margin::same(4))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            entry(ui, theme, e, &mut session.folded);
-                        });
-                    if session.jump_pending {
-                        inner.response.scroll_to_me(Some(egui::Align::Center));
-                        jumped = true;
+            // Consecutive bookkeeping notes merge into one folded group
+            // (a burst of system lines must not fill the screen).
+            for run in group_note_runs(&session.entries, session.highlight.as_deref()) {
+                match run {
+                    EntryRun::Single(e) => {
+                        if session.highlight.as_deref() == Some(e.uuid.as_str()) {
+                            // Search-hit marker: outlined frame; the first frame
+                            // after the jump also scrolls it into view.
+                            let inner = egui::Frame::new()
+                                .fill(theme.accent_dim)
+                                .stroke(egui::Stroke::new(1.5_f32, theme.accent))
+                                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                                .inner_margin(egui::Margin::same(4))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    entry(ui, theme, e, &mut session.folded, filter);
+                                });
+                            if session.jump_pending {
+                                inner.response.scroll_to_me(Some(egui::Align::Center));
+                                jumped = true;
+                            }
+                        } else {
+                            entry(ui, theme, e, &mut session.folded, filter);
+                        }
                     }
-                } else {
-                    entry(ui, theme, e, &mut session.folded);
+                    EntryRun::Notes(notes) => {
+                        note_group(ui, theme, &notes, &mut session.folded, filter);
+                    }
                 }
             }
         });
@@ -277,6 +291,163 @@ pub(crate) fn entry_foldable_ids(e: &TranscriptEntry) -> impl Iterator<Item = St
     blocks
         .filter(move |(_, _, b)| foldable(b))
         .map(|(uuid, bi, _)| format!("{uuid}:{bi}"))
+}
+
+// ---------------------------------------------------------------------------
+// Message visibility & note grouping
+
+/// Which optional message categories are hidden from transcripts.
+/// Persisted in the app config (`hideMessageTypes`) and editable in
+/// Preferences → General.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MessageFilter {
+    /// CLI bookkeeping notes: system notices, hook summaries, turn
+    /// durations, unknown line types. Queued prompts stay visible (they
+    /// are user-driven).
+    pub hide_system: bool,
+    /// Assistant thinking blocks.
+    pub hide_thinking: bool,
+    /// Tool result cards.
+    pub hide_results: bool,
+    /// Tool call cards (commands: Read/Bash/… runs).
+    pub hide_commands: bool,
+}
+
+impl MessageFilter {
+    const SYSTEM_KEY: &'static str = "system";
+    const THINKING_KEY: &'static str = "thinking";
+    const RESULTS_KEY: &'static str = "results";
+    const COMMANDS_KEY: &'static str = "commands";
+
+    /// Keys of every category this filter hides (persistence order).
+    pub fn hidden_keys(&self) -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        if self.hide_system {
+            keys.push(Self::SYSTEM_KEY);
+        }
+        if self.hide_thinking {
+            keys.push(Self::THINKING_KEY);
+        }
+        if self.hide_results {
+            keys.push(Self::RESULTS_KEY);
+        }
+        if self.hide_commands {
+            keys.push(Self::COMMANDS_KEY);
+        }
+        keys
+    }
+
+    /// Build from persisted keys; unknown keys are ignored.
+    pub fn from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut filter = Self::default();
+        for key in keys {
+            match key {
+                Self::SYSTEM_KEY => filter.hide_system = true,
+                Self::THINKING_KEY => filter.hide_thinking = true,
+                Self::RESULTS_KEY => filter.hide_results = true,
+                Self::COMMANDS_KEY => filter.hide_commands = true,
+                _ => {}
+            }
+        }
+        filter
+    }
+
+    /// Does this filter hide the given meta line? Only Notes can be
+    /// hidden — queued prompts and mid-turn messages are user-driven.
+    fn hides_meta(&self, meta: &aig_core::MetaLine) -> bool {
+        matches!(meta, aig_core::MetaLine::Note { .. }) && self.hide_system
+    }
+
+    /// Does this filter hide the given content block?
+    fn hides_block(&self, block: &ContentBlock) -> bool {
+        match block {
+            ContentBlock::Thinking(_) => self.hide_thinking,
+            ContentBlock::ToolUse { .. } => self.hide_commands,
+            ContentBlock::ToolResult { .. } => self.hide_results,
+            _ => false,
+        }
+    }
+}
+
+/// One element of the transcript render plan: a single entry, or a run
+/// of consecutive bookkeeping notes merged under one fold.
+enum EntryRun<'a> {
+    Single(&'a TranscriptEntry),
+    Notes(Vec<&'a TranscriptEntry>),
+}
+
+/// Plan entry rendering: consecutive bookkeeping notes (system notices,
+/// hook summaries, turn durations, …) merge into one folded group — a
+/// burst of 20 system lines becomes a single "System · 20" row instead
+/// of filling the screen. The highlighted entry (search hit, tool jump)
+/// always stays on its own so the highlight frame can wrap it.
+fn group_note_runs<'a>(
+    entries: &'a [TranscriptEntry],
+    highlight: Option<&str>,
+) -> Vec<EntryRun<'a>> {
+    fn flush<'a>(notes: &mut Vec<&'a TranscriptEntry>, runs: &mut Vec<EntryRun<'a>>) {
+        match notes.as_slice() {
+            [] => {}
+            [only] => runs.push(EntryRun::Single(only)),
+            many => runs.push(EntryRun::Notes(many.to_vec())),
+        }
+        notes.clear();
+    }
+
+    let mut runs = Vec::new();
+    let mut notes: Vec<&TranscriptEntry> = Vec::new();
+    for e in entries {
+        let is_note = matches!(
+            aig_core::sessions::meta_line(e),
+            Some(aig_core::MetaLine::Note { .. })
+        );
+        if is_note && highlight != Some(e.uuid.as_str()) {
+            notes.push(e);
+        } else {
+            flush(&mut notes, &mut runs);
+            runs.push(EntryRun::Single(e));
+        }
+    }
+    flush(&mut notes, &mut runs);
+    runs
+}
+
+/// Render a merged run of bookkeeping notes as one folded group.
+fn note_group(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    entries: &[&TranscriptEntry],
+    folded: &mut std::collections::HashSet<String>,
+    filter: &MessageFilter,
+) {
+    if filter.hide_system {
+        return; // the whole group is hidden
+    }
+    // Stable id: derived from the first and last member, like the meta
+    // ids themselves. A group that grows (new lines appended) gets a new
+    // id and folds again — exactly the wanted default for new noise.
+    let id = format!(
+        "meta-group-{}..{}",
+        meta_id(entries[0]),
+        meta_id(entries[entries.len() - 1])
+    );
+    collapsible(
+        ui,
+        theme,
+        &id,
+        format!("System · {} messages", entries.len()),
+        folded,
+        |ui, folded| {
+            for e in entries {
+                entry(ui, theme, e, folded, filter);
+            }
+        },
+        theme.tool_card,
+    )
+    .on_hover_text(
+        "Consecutive bookkeeping lines (system notices, hook summaries, \
+         turn timings) merged into one fold",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -382,7 +553,7 @@ fn minimap_color(theme: &Theme, e: &TranscriptEntry) -> Option<egui::Color32> {
 // Live chat view
 // ---------------------------------------------------------------------------
 
-pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
+pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &MessageFilter) {
     // The composer lives in a nested bottom panel: unlike a ctx-level
     // panel (whose height can lag one frame behind), show_inside reserves
     // its space synchronously, so the composer is always visible and the
@@ -585,8 +756,15 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
         .stick_to_bottom(true)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for e in &chat.entries {
-                entry(ui, theme, e, &mut chat.folded);
+            // Consecutive bookkeeping notes merge into one folded group
+            // (a burst of system lines must not fill the screen).
+            for run in group_note_runs(&chat.entries, None) {
+                match run {
+                    EntryRun::Single(e) => entry(ui, theme, e, &mut chat.folded, filter),
+                    EntryRun::Notes(notes) => {
+                        note_group(ui, theme, &notes, &mut chat.folded, filter);
+                    }
+                }
             }
             if !chat.streaming_text.is_empty() {
                 assistant_frame(theme, ui, |ui| {
@@ -621,6 +799,7 @@ pub fn entry(
     theme: &Theme,
     e: &TranscriptEntry,
     folded: &mut std::collections::HashSet<String>,
+    filter: &MessageFilter,
 ) {
     if e.is_sidechain {
         // Subagent trace: indented, dimmed, collapsed by default.
@@ -643,18 +822,28 @@ pub fn entry(
     // Non-message lines (CLI bookkeeping, queued prompts, attachments,
     // hooks): classified summaries instead of raw JSON dumps.
     if let Some(meta) = aig_core::sessions::meta_line(e) {
+        if filter.hides_meta(&meta) {
+            return; // hidden by the message-visibility preference
+        }
         meta_ui(ui, theme, e, meta, folded);
         return;
     }
 
     match (&e.kind, &e.content) {
         (MessageKind::User, Some(TranscriptContent::User(content))) => {
-            user_content(ui, theme, content, &e.uuid, folded);
+            user_content(ui, theme, content, &e.uuid, folded, filter);
         }
         (MessageKind::Assistant, Some(TranscriptContent::Assistant(blocks))) => {
             assistant_frame(theme, ui, |ui| {
                 for (bi, block) in blocks.iter().enumerate() {
-                    block_ui(ui, theme, block, &format!("{}:{bi}", e.uuid), folded);
+                    block_ui(
+                        ui,
+                        theme,
+                        block,
+                        &format!("{}:{bi}", e.uuid),
+                        folded,
+                        filter,
+                    );
                 }
             });
         }
@@ -674,7 +863,7 @@ pub fn entry(
                 &e.uuid,
                 "system".into(),
                 folded,
-                |ui| raw_json(ui, theme, &e.raw),
+                |ui, _folded| raw_json(ui, theme, &e.raw),
                 theme.tool_card,
             );
         }
@@ -732,7 +921,7 @@ fn meta_ui(
                     &meta_id(e),
                     title,
                     folded,
-                    |ui| raw_json(ui, theme, &body),
+                    |ui, _folded| raw_json(ui, theme, &body),
                     theme.tool_card,
                 );
             } else {
@@ -770,6 +959,7 @@ fn user_content(
     content: &UserContent,
     uuid: &str,
     folded: &mut std::collections::HashSet<String>,
+    filter: &MessageFilter,
 ) {
     match content {
         UserContent::Text(t) => {
@@ -791,6 +981,9 @@ fn user_content(
                     content, is_error, ..
                 } = b
                 {
+                    if filter.hide_results {
+                        continue; // hidden by the message-visibility preference
+                    }
                     tool_result_card(
                         ui,
                         theme,
@@ -824,7 +1017,11 @@ fn block_ui(
     block: &ContentBlock,
     id: &str,
     folded: &mut std::collections::HashSet<String>,
+    filter: &MessageFilter,
 ) {
+    if filter.hides_block(block) {
+        return; // hidden by the message-visibility preference
+    }
     match block {
         ContentBlock::Text(t) => markdown(ui, theme, t),
         ContentBlock::Thinking(t) => {
@@ -834,7 +1031,7 @@ fn block_ui(
                 id,
                 format!("Thinking · {} chars", t.chars().count()),
                 folded,
-                |ui| {
+                |ui, _folded| {
                     ui.label(
                         egui::RichText::new(t)
                             .monospace()
@@ -856,7 +1053,7 @@ fn block_ui(
                         id,
                         format!("Tool: {name}  {summary}  (+{add} −{rem})"),
                         folded,
-                        |ui| aig_render::diff::diff_view(ui, theme, &old, &new),
+                        |ui, _folded| aig_render::diff::diff_view(ui, theme, &old, &new),
                         theme.tool_card,
                     );
                     let _ = lang;
@@ -868,7 +1065,9 @@ fn block_ui(
                         id,
                         format!("Tool: {name}  {summary}"),
                         folded,
-                        |ui| aig_render::code::code_block(ui, theme, &content, &lang, true),
+                        |ui, _folded| {
+                            aig_render::code::code_block(ui, theme, &content, &lang, true)
+                        },
                         theme.tool_card,
                     );
                 }
@@ -879,7 +1078,7 @@ fn block_ui(
                         id,
                         format!("Tool: {name}  {summary}"),
                         folded,
-                        |ui| {
+                        |ui, _folded| {
                             // Show key input fields nicely; fall back to raw JSON.
                             if let Some(obj) = input.as_object() {
                                 for (k, v) in obj {
@@ -925,7 +1124,7 @@ fn block_ui(
                 id,
                 "Unknown block".into(),
                 folded,
-                |ui| raw_json(ui, theme, v),
+                |ui, _folded| raw_json(ui, theme, v),
                 theme.tool_card,
             );
         }
@@ -956,7 +1155,7 @@ fn tool_result_card(
         id,
         title,
         folded,
-        |ui| {
+        |ui, _folded| {
             // If the result looks like fenced code, render it highlighted.
             if let Some(lang) = fenced_lang(content) {
                 aig_render::code::code_block(ui, theme, &strip_fence(content), lang, false);
@@ -1002,9 +1201,9 @@ fn collapsible(
     id: &str,
     title: String,
     folded: &mut std::collections::HashSet<String>,
-    body: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui, &mut std::collections::HashSet<String>),
     bg: egui::Color32,
-) {
+) -> egui::Response {
     collapsible_inner(ui, theme, id, title, folded, body, bg)
 }
 
@@ -1015,9 +1214,9 @@ fn collapsible_inner(
     id: &str,
     title: String,
     folded: &mut std::collections::HashSet<String>,
-    body: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui, &mut std::collections::HashSet<String>),
     bg: egui::Color32,
-) {
+) -> egui::Response {
     // claude-cli convention: collapsibles (tool runs, thinking, results,
     // raw-JSON fallbacks) start folded; set membership means the user
     // opened one.
@@ -1049,9 +1248,10 @@ fn collapsible_inner(
                 }
             });
             if !is_folded {
-                body(ui);
+                body(ui, folded);
             }
-        });
+        })
+        .response
 }
 
 /// Truncate `s` (measured in the small text style) to fit `max_width`,
@@ -1277,7 +1477,7 @@ mod tests {
                 });
                 egui::CentralPanel::default().show(ctx, |ui| {
                     central_rect = ui.max_rect();
-                    show_chat(ui, &theme, &mut chat);
+                    show_chat(ui, &theme, &mut chat, &MessageFilter::default());
                 });
             });
         }
@@ -1367,7 +1567,7 @@ mod tests {
         for _ in 0..3 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_chat(ui, &theme, &mut chat);
+                    show_chat(ui, &theme, &mut chat, &MessageFilter::default());
                 });
             });
         }
@@ -1386,7 +1586,7 @@ mod tests {
         assert!(chat.pending_permission.is_none());
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show_chat(ui, &theme, &mut chat);
+                show_chat(ui, &theme, &mut chat, &MessageFilter::default());
             });
         });
 
@@ -1508,7 +1708,7 @@ mod meta_render_tests {
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let avail = ui.max_rect();
-                        show_session(ui, &theme, &mut session);
+                        show_session(ui, &theme, &mut session, &MessageFilter::default());
                         overflow = ui.min_rect().right() - avail.right();
                     });
                 });
@@ -1556,7 +1756,7 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, &mut session);
+                    show_session(ui, &theme, &mut session, &MessageFilter::default());
                 });
             });
         }
@@ -1608,7 +1808,7 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, &mut session);
+                    show_session(ui, &theme, &mut session, &MessageFilter::default());
                 });
             });
         }
@@ -1821,7 +2021,7 @@ mod meta_render_tests {
             };
             ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, session);
+                    show_session(ui, &theme, session, &MessageFilter::default());
                 });
             })
         };
@@ -1876,7 +2076,7 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, session);
+                    show_session(ui, &theme, session, &MessageFilter::default());
                 });
             });
         };
@@ -1934,7 +2134,7 @@ mod meta_render_tests {
         theme.apply(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show_session(ui, &theme, &mut session);
+                show_session(ui, &theme, &mut session, &MessageFilter::default());
             });
         });
         // After one frame without clicks the note stays folded: the fold id
@@ -1943,5 +2143,194 @@ mod meta_render_tests {
             session.folded.is_empty(),
             "meta note body must not start expanded"
         );
+    }
+
+    fn note_runs(lines: &[&str], highlight: Option<&str>) -> Vec<String> {
+        // Describe the grouping plan in a comparable form.
+        let bytes: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| l.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+            .collect();
+        let entries = aig_core::sessions::parse_transcript_bytes(&bytes);
+        group_note_runs(&entries, highlight)
+            .into_iter()
+            .map(|run| match run {
+                EntryRun::Single(e) => format!("single:{}", e.uuid),
+                EntryRun::Notes(notes) => format!(
+                    "notes:{}:{}",
+                    notes.len(),
+                    notes.first().map(|e| e.uuid.as_str()).unwrap_or("?")
+                ),
+            })
+            .collect()
+    }
+
+    /// Consecutive bookkeeping notes merge into one run; real messages and
+    /// queued prompts stay on their own and break the runs.
+    #[test]
+    fn consecutive_notes_merge_into_one_group() {
+        let plan = note_runs(
+            &[
+                r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#,
+                r#"{"type":"system","subtype":"turn_duration","durationMs":1000,"uuid":"s1"}"#,
+                r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"uuid":"s2"}"#,
+                r#"{"type":"system","content":"notice","uuid":"s3"}"#,
+                r#"{"type":"queue-operation","operation":"enqueue","content":"and?","sessionId":"s","uuid":"q1"}"#,
+                r#"{"type":"system","subtype":"turn_duration","durationMs":2000,"uuid":"s4"}"#,
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]},"uuid":"a1"}"#,
+            ],
+            None,
+        );
+        assert_eq!(
+            plan,
+            vec![
+                "single:u1".to_string(),
+                "notes:3:s1".to_string(), // the burst merges under one fold
+                "single:q1".to_string(),  // queued prompt breaks the run
+                "single:s4".to_string(),  // lone note stays as-is
+                "single:a1".to_string(),
+            ]
+        );
+    }
+
+    /// The highlighted entry (search hit, tool jump) never merges into a
+    /// group, so the highlight frame can wrap it.
+    #[test]
+    fn highlighted_note_stays_single() {
+        let lines = [
+            r#"{"type":"system","subtype":"turn_duration","durationMs":1000,"uuid":"s1"}"#,
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"uuid":"s2"}"#,
+            r#"{"type":"system","content":"notice","uuid":"s3"}"#,
+        ];
+        assert_eq!(note_runs(&lines, None), vec!["notes:3:s1".to_string()]);
+        assert_eq!(
+            note_runs(&lines, Some("s2")),
+            vec![
+                "single:s1".to_string(),
+                "single:s2".to_string(), // highlighted: frameable
+                "single:s3".to_string(),
+            ]
+        );
+    }
+
+    /// A burst of system lines renders as ONE folded group (one header
+    /// row), and hiding system messages skips the group entirely —
+    /// neither may panic, and the composer must stay visible.
+    #[test]
+    fn note_burst_renders_compact_and_hide_system_smoke() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut lines: Vec<String> =
+            vec![r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#.into()];
+        for i in 0..20 {
+            lines.push(format!(
+                r#"{{"type":"system","subtype":"turn_duration","durationMs":{i}000,"uuid":"s{i}"}}"#
+            ));
+        }
+        lines.push(
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]},"uuid":"a1"}"#
+                .into(),
+        );
+        let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let mut session = session_with(&refs);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        for filter in [
+            MessageFilter::default(),
+            MessageFilter {
+                hide_system: true,
+                ..Default::default()
+            },
+        ] {
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(ui, &theme, &mut session, &filter);
+                    });
+                });
+            }
+            let composer_id = egui::Id::new("session_composer").with("sess-1");
+            let resp = ctx
+                .read_response(composer_id)
+                .expect("session composer never rendered");
+            assert!(
+                resp.rect.bottom() <= screen.bottom(),
+                "composer pushed off-screen with filter {filter:?}"
+            );
+            // The group starts folded: the fold id is only registered on
+            // an explicit open.
+            assert!(
+                session.folded.is_empty(),
+                "the merged group must start folded"
+            );
+        }
+    }
+
+    /// The filter's hidden categories round-trip through their persistence
+    /// keys, and unknown keys are ignored.
+    #[test]
+    fn message_filter_keys_roundtrip() {
+        let full = MessageFilter {
+            hide_system: true,
+            hide_thinking: true,
+            hide_results: true,
+            hide_commands: true,
+        };
+        assert_eq!(
+            MessageFilter::from_keys(full.hidden_keys()),
+            full,
+            "all categories must round-trip"
+        );
+        assert_eq!(MessageFilter::from_keys([]), MessageFilter::default());
+        assert_eq!(
+            MessageFilter::from_keys(["system", "bogus", "commands"]),
+            MessageFilter {
+                hide_system: true,
+                hide_commands: true,
+                ..Default::default()
+            },
+            "unknown keys are dropped"
+        );
+        assert_eq!(MessageFilter::default().hidden_keys(), Vec::<&str>::new());
+    }
+
+    /// The visibility filter applies to the right categories only:
+    /// system hides notes (not queued prompts), thinking/results/commands
+    /// hide their blocks, text is never hidden.
+    #[test]
+    fn message_filter_hides_the_right_things() {
+        use aig_core::{ContentBlock, MetaLine};
+        let hide_all = MessageFilter {
+            hide_system: true,
+            hide_thinking: true,
+            hide_results: true,
+            hide_commands: true,
+        };
+        assert!(hide_all.hides_meta(&MetaLine::Note {
+            title: "turn · 1s".into(),
+            body: None
+        }));
+        assert!(!hide_all.hides_meta(&MetaLine::QueuedPrompt {
+            content: "queued".into()
+        }));
+        assert!(hide_all.hides_block(&ContentBlock::Thinking("hm".into())));
+        assert!(hide_all.hides_block(&ContentBlock::ToolResult {
+            tool_use_id: "t".into(),
+            content: "out".into(),
+            is_error: false
+        }));
+        assert!(hide_all.hides_block(&ContentBlock::ToolUse {
+            id: "t".into(),
+            name: "Read".into(),
+            input: serde_json::json!({})
+        }));
+        assert!(!hide_all.hides_block(&ContentBlock::Text("hi".into())));
     }
 }

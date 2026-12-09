@@ -218,6 +218,10 @@ pub struct AigState {
     /// OS desktop notifications on attention while unfocused (opt-in,
     /// persisted in AppConfig).
     pub notify_on_attention: bool,
+    /// Which optional message categories (system notes, thinking, tool
+    /// results, tool commands) are hidden from transcripts. Persisted in
+    /// AppConfig; edited in Preferences → General.
+    pub message_filter: crate::chat_ui::MessageFilter,
     /// Attention events raised this frame ((title, reason) pairs): watched
     /// sessions that grew while out of view. The app layer drains this to
     /// fire desktop notifications; in-app badges are handled separately.

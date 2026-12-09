@@ -41,6 +41,9 @@ impl AigApp {
         let app_config = crate::app_config::AppConfig::load();
         state.theme_pref = app_config.theme;
         state.notify_on_attention = app_config.notify_on_attention;
+        state.message_filter = crate::chat_ui::MessageFilter::from_keys(
+            app_config.hidden_message_types.iter().map(String::as_str),
+        );
         let theme = state.theme_pref.theme();
         theme.apply(&cc.egui_ctx);
 
@@ -206,6 +209,19 @@ impl AigApp {
             let _ = self.app_config.save();
         }
 
+        // And for the message-visibility preference.
+        let hidden: Vec<String> = self
+            .state
+            .message_filter
+            .hidden_keys()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if self.app_config.hidden_message_types != hidden {
+            self.app_config.hidden_message_types = hidden;
+            let _ = self.app_config.save();
+        }
+
         // egui panels must be shown before the CentralPanel: the central
         // panel does NOT shrink available_rect (windows may cover it), so a
         // bottom panel shown after it lays out over the central panel's
@@ -333,7 +349,7 @@ impl AigApp {
                     chat.attention_reason = None;
                     chat.unseen_turns = 0;
                 }
-                chat_ui::show_chat(ui, &self.theme, chat);
+                chat_ui::show_chat(ui, &self.theme, chat, &self.state.message_filter);
                 return;
             }
         }
@@ -373,7 +389,7 @@ impl AigApp {
             if ui.input(|i| i.focused) {
                 session.needs_attention = false;
             }
-            chat_ui::show_session(ui, &self.theme, session);
+            chat_ui::show_session(ui, &self.theme, session, &self.state.message_filter);
             if session.fork_requested {
                 session.fork_requested = false;
                 fork = Some(session.summary.clone());

@@ -169,6 +169,32 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             );
     });
     ui.add_space(6.0);
+    ui.label(RichText::new("Transcript").strong().color(theme.text));
+    ui.add_space(4.0);
+    card(theme, ui, |ui| {
+        ui.checkbox(
+            &mut state.message_filter.hide_system,
+            "Hide system messages",
+        )
+        .on_hover_text(
+            "CLI bookkeeping: system notices, hook summaries, turn \
+                 timings. Consecutive system messages are always merged \
+                 under one fold; this hides them entirely.",
+        );
+        ui.checkbox(
+            &mut state.message_filter.hide_thinking,
+            "Hide thinking blocks",
+        )
+        .on_hover_text("The model's extended-thinking blocks.");
+        ui.checkbox(&mut state.message_filter.hide_results, "Hide tool results")
+            .on_hover_text("Tool output cards (file contents, command output).");
+        ui.checkbox(
+            &mut state.message_filter.hide_commands,
+            "Hide tool commands",
+        )
+        .on_hover_text("Tool call cards (Read, Bash, Edit, … runs).");
+    });
+    ui.add_space(6.0);
     ui.label(
         RichText::new("claude-cli models, skills and settings live in their own tabs.")
             .small()

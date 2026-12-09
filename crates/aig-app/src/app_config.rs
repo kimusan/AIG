@@ -15,6 +15,9 @@ pub struct AppConfig {
     /// OS desktop notifications on attention (turn finished, watched
     /// session grew) while the window is unfocused. Opt-in.
     pub notify_on_attention: bool,
+    /// Message categories hidden from transcripts ("system", "thinking",
+    /// "results", "commands"); empty = show everything.
+    pub hidden_message_types: Vec<String>,
 }
 
 impl AppConfig {
@@ -61,6 +64,15 @@ impl AppConfig {
                 .get("notifyOnAttention")
                 .and_then(|b| b.as_bool())
                 .unwrap_or(false),
+            hidden_message_types: v
+                .get("hideMessageTypes")
+                .and_then(|t| t.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -73,6 +85,7 @@ impl AppConfig {
         let json = serde_json::json!({
             "theme": self.theme.key(),
             "notifyOnAttention": self.notify_on_attention,
+            "hideMessageTypes": self.hidden_message_types,
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -116,6 +129,7 @@ mod tests {
         let cfg = AppConfig {
             theme: ThemePreference::SolarizedLight,
             notify_on_attention: true,
+            hidden_message_types: vec!["system".into(), "results".into()],
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
@@ -127,17 +141,22 @@ mod tests {
     }
 
     #[test]
-    fn older_config_without_notify_key_defaults_off() {
+    fn older_config_without_new_keys_defaults_empty() {
         let path = scratch("old").join("aig/config.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            serde_json::json!({ "theme": "solarized-light" }).to_string(),
+            serde_json::json!({ "theme": "solarized-light", "notifyOnAttention": true })
+                .to_string(),
         )
         .unwrap();
         let cfg = AppConfig::load_from(&path);
         assert_eq!(cfg.theme, ThemePreference::SolarizedLight);
-        assert!(!cfg.notify_on_attention, "opt-in: missing key = off");
+        assert!(cfg.notify_on_attention);
+        assert!(
+            cfg.hidden_message_types.is_empty(),
+            "missing key = everything visible"
+        );
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
