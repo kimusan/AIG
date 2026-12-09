@@ -210,7 +210,7 @@ Tabs, all **read-only unless explicitly an editor**:
 | **4. Rendering polish** (2 wks) | Folding system, diff viewer, themes + hot reload, command palette, search-across-sessions v1 | Visibly better than terminal |
 | **5. Power tier** (2–3 wks) | Fork/export, settings editor, permission cards, subagent trees, split view | Tier 1 complete |
 | **6. Hardening & packaging** (1–2 wks) | Analytics, i18n, a11y, installers both OSes, crash telemetry (opt-in/off) | 1.0 |
-| **7. Multi-backend: opencode** (later stage) | **Investigate** supporting opencode as a second backend, the same way AIG reuses claude-cli today: where opencode stores sessions/config/skills/MCPs on each OS (it keeps its own storage under the user config dir, distinct from `~/.claude`), which of our parsers/feature layers generalize, and whether session browsing, fold persistence, search and the ecosystem inspector can run against both backends behind one abstraction | Findings doc + go/no-go: a proof-of-concept sidebar listing real opencode sessions read-only |
+| **7. Multi-backend: opencode** (later stage) | Support opencode V2 as a second backend, the same way AIG reuses claude-cli today — behind one abstraction so session browsing, folding, search and the ecosystem inspector work against both. Investigation is already **done**: the integration surface is mapped in detail in §15 (opencode V2 is a client-server system with a documented HTTP API that covers every AIG feature 1:1 — sessions, paging, prompts, event-stream token deltas, permission requests, fork/compact, context meter, diffs, and the whole ecosystem). | PoC gate: proof-of-concept sidebar listing real opencode sessions read-only, rendered in the existing viewer (§15.4 step 1) |
 
 ## 12. Risks & Mitigations
 
@@ -234,3 +234,47 @@ Tabs, all **read-only unless explicitly an editor**:
 2. **Model provenance** — showing *how* the effective model was resolved (setting vs env vs custom `ANTHROPIC_BASE_URL` endpoint vs Bedrock/Vertex), not just which model it is. Critical for the custom-models requirement.
 3. **Folding/UX as a first-class Phase 4 deliverable** — that's where the GUI beats the terminal: fold-by-type, diff viewer for `Edit`/`Write` calls, subagent trees, minimap navigation.
 4. **Ecosystem Inspector in Phase 3** — skills, MCPs (with live connection status), plugins, hooks, slash commands, subagents, and the merged-settings provenance tree.
+
+## 15. Multi-backend: opencode (V2)
+
+AIG's long-term goal is to work with **opencode** the same way it reuses claude-cli today: one UI, two backends. The integration surface has been investigated (against the V2 docs and a live `opencode 2.3.0` background service — endpoint list below is verified, not speculative).
+
+### 15.1 Why opencode is a *cleaner* backend than claude-cli
+
+opencode V2 is a client-server system: a shared background service owns sessions, configuration, plugins, permissions, and tool execution, and exposes a documented HTTP API (OpenAPI at `/openapi.json`; 139 endpoints in 2.3.0). Where AIG-claude is a process supervisor + reverse-engineered file format + stream-json protocol, AIG-opencode is **just an API client**:
+
+| AIG feature (claude today) | opencode API (verified) |
+|---|---|
+| Session index (~/.claude/projects JSONL scan + watcher) | `GET /api/session` (list), `GET /api/session/{id}`; project grouping via session project info |
+| Replay/transcript parsing | `GET /api/session/{id}/message` (paged) + `/message/{id}` — no file format to parse |
+| Live driver (spawn CLI, stream-json stdin/stdout) | `POST /api/session/{id}/prompt`; no process to manage, sessions persist server-side |
+| `--include-partial-messages` token deltas | `GET /api/event` — the service event bus (deltas, turn lifecycle, everything) |
+| Resume via `--resume`, fork via new-session-dir handling | `POST /api/session/{id}/fork` (native), `POST /api/session/{id}/compact`, `/command`, `/move`, `/interrupt`, `/background` |
+| Permission cards (can_use_tool control protocol) | `GET /api/permission/request` + `POST /api/session/{id}/permission/{requestID}/reply` |
+| Context-window meter (usage from result events) | `GET /api/session/{id}/context` |
+| Diff viewer (Edit/Write payload diffs) | `GET /api/session/{id}/diff` |
+| Ecosystem scan (~/.claude parsing) | `GET /api/agent`, `/api/command`, `/api/mcp` (with tool lists), `/api/plugin`, `/api/config` (effective merged config → provenance), `/api/model` + `/api/model/default` + `/api/provider` (model picker + provenance), `/api/project` |
+| Export (we generate MD/HTML ourselves) | `GET /api/experimental/session/{id}/export`, session stats, usage limits (experimental — may move) |
+
+### 15.2 Architecture: one abstraction, two implementations
+
+Introduce a backend boundary in aig-core/aig-ipc; everything above it stays shared:
+
+- **SessionSource** (list / read / watch): claude = filesystem scan + `notify` watcher (current code); opencode = HTTP list + message paging, with the event bus for change notifications. Note: opencode sessions live in its data dir behind an internal database the docs say **not** to read directly — browsing goes through the API, and there is no file-based attach mode for opencode (the event bus replaces it).
+- **ChatDriver** (send / stream / interrupt / permissions): claude = spawned CLI with stream-json (current `aig-ipc::Driver`); opencode = HTTP prompt posts + `GET /api/event` subscription.
+- **EcoSource** (skills/commands/agents/MCP/plugins/models/settings): claude = parsed `~/.claude` tree (current `Ecosystem::scan`); opencode = HTTP endpoints + config files (`~/.config/opencode/opencode.json(c)` global; `opencode.json(c)` / `.opencode/opencode.json(c)` per project, ancestor-merged, hot-reloaded on save — same two-layer merge story we already render provenance for).
+- **Shared, untouched:** the `TranscriptEntry`/`ContentBlock` model, all rendering, folding, diffs, bookmarks, search (tantivy index fed through the boundary), themes, i18n. A per-entry backend tag keeps search/export uniform. Fold/bookmark keys stay session-id-scoped, so they work for both.
+
+### 15.3 New dependencies & service discovery (decision points)
+
+- **HTTP client + SSE:** required for the opencode backend; AIG has none today. Preference: a small blocking client (ureq-class) used from the existing background-thread + handoff pattern, with a hand-rolled SSE line parser (same philosophy as the hand-rolled TOML). **Ask before adding.**
+- **Service discovery:** connect to the shared background service the TUI uses (`opencode service status`, `GET /api/info` → version + URL). Investigate how `opencode api` discovers/starts the service; worst case shell out to `opencode api` exactly like we shell out to `claude` today.
+- **MCP OAuth:** opencode MCP servers can use OAuth; AIG must never handle credentials itself — report "awaiting sign-in" from connection status and let the user authenticate through opencode's own UI.
+
+### 15.4 Phasing (PoC gate first)
+
+1. **PoC (the §11 Phase 7 exit criteria):** read-only sidebar listing real opencode sessions (`GET /api/session` + message paging), rendered in the existing viewer. Go/no-go.
+2. **Live chat:** prompt + event stream (token deltas → `AppEvent::Delta`, identical progressive rendering), interrupt, permission cards.
+3. **Ecosystem inspector** against the HTTP endpoints (agents/commands/MCP+tools/plugins/config-provenance/models); backend switcher in Preferences.
+4. **Fork/compact/commands/context meter/diff viewer** fed by the native endpoints.
+5. **Search:** index opencode messages through the boundary (no file access) — the tantivy layer stays as-is.
