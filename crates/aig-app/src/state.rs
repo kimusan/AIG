@@ -212,7 +212,8 @@ pub struct AigState {
     pub search_filter_project: Option<String>,
     pub search_filter_role: Option<String>,
     pub search_filter_model: Option<String>,
-    /// Index into [`DATE_PRESETS`].
+    /// Index into the sidebar's date-preset list (see
+    /// [`crate::i18n::Strings::date_presets`]).
     pub search_date_preset: usize,
     /// Active user-settings editor, if the Settings tab is editing.
     pub settings_editor: Option<SettingsEditor>,
@@ -259,9 +260,19 @@ pub struct AigState {
     /// adopted here each frame, and Preferences/shortcuts set this to
     /// apply. Persisted in AppConfig as `zoom`.
     pub zoom: f32,
+    /// UI language (roadmap 30): English or Korean; persisted in
+    /// AppConfig as `lang`, defaulting to the system locale.
+    pub lang: crate::i18n::Lang,
 }
 
 impl AigState {
+    /// The strings table for the current language — every UI surface
+    /// goes through this, so switching languages in Preferences
+    /// relabels the whole app the next frame.
+    pub fn t(&self) -> &'static crate::i18n::Strings {
+        self.lang.strings()
+    }
+
     pub fn new() -> Self {
         let paths = ClaudePaths::detect();
         let mut s = AigState {
@@ -704,10 +715,11 @@ impl AigState {
     }
 }
 
-/// Sidebar date-filter presets; index stored in
-/// [`AigState::search_date_preset`].
-pub const DATE_PRESETS: &[&str] = &["Any time", "Past day", "Past week", "Past month"];
-
+/// Sidebar date-filter presets live in the i18n tables
+/// ([`crate::i18n::Strings::date_presets`]); only the index is stored in
+/// [`AigState::search_date_preset`], so translations never invalidate a
+/// saved filter. Keep the tables' lengths in sync with the index
+/// mapping in [`AigState::search_cutoff_ms`].
 #[cfg(test)]
 mod tests {
     use super::*;

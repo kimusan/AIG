@@ -19,6 +19,7 @@ pub fn show_session(
     theme: &Theme,
     session: &mut OpenSession,
     filter: &MessageFilter,
+    t: &'static crate::i18n::Strings,
 ) {
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
@@ -39,7 +40,7 @@ pub fn show_session(
         let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
         let output = egui::TextEdit::multiline(&mut session.composer_input)
             .id(input_id)
-            .hint_text("Send a prompt — resumes this session…")
+            .hint_text(t.resume_hint)
             .desired_rows(4)
             .desired_width(ui.available_width());
         let resp = ui.add(output);
@@ -65,12 +66,8 @@ pub fn show_session(
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
-                .button("Resume ↵")
-                .on_hover_text(
-                    "Continue this conversation live: claude --resume appends to this\n\
-                     session, then your prompt is sent. Use ⑂ Fork instead to keep\n\
-                     the original session untouched.",
-                )
+                .button(t.resume_btn)
+                .on_hover_text(t.resume_hover)
                 .clicked()
             {
                 send_clicked = true;
@@ -79,7 +76,7 @@ pub fn show_session(
             // composer row (labels don't wrap inside a horizontal).
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                    egui::RichText::new(t.enter_to_send)
                         .small()
                         .color(theme.text_faint),
                 )
@@ -101,7 +98,7 @@ pub fn show_session(
         .frame(egui::Frame::NONE)
         .resizable(false)
         .exact_width(14.0)
-        .show_inside(ui, |ui| minimap(ui, theme, session));
+        .show_inside(ui, |ui| minimap(ui, theme, session, t));
 
     // Toolbar: laid out FIRST in the remaining space (top-down), so the
     // fold/export/fork/compare buttons always get their space. Wrapped, so
@@ -110,69 +107,55 @@ pub fn show_session(
     let mut export_clicked = false;
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Fold all")
-            .on_hover_text("Collapse every tool run and thinking block")
+            .button(t.fold_all)
+            .on_hover_text(t.fold_all_hint)
             .clicked()
         {
             // Everything defaults to folded, so folding all just drops the
             // user's opened exceptions.
             session.fold_all(true, std::iter::empty());
         }
-        if ui.button("Unfold all").clicked() {
+        if ui.button(t.unfold_all).clicked() {
             // Unfolding means opening every foldable block explicitly —
             // the set is "opened by the user".
             let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
             session.fold_all(false, all_ids.into_iter());
         }
         if ui
-            .button("Export ↓")
-            .on_hover_text("Save this session as a Markdown file")
+            .button(t.export_btn)
+            .on_hover_text(t.export_hint)
             .clicked()
         {
             export_clicked = true;
         }
-        if ui
-            .button("⑂ Fork")
-            .on_hover_text("Resume this conversation in a new live session (original untouched)")
-            .clicked()
-        {
+        if ui.button(t.fork_btn).on_hover_text(t.fork_hint).clicked() {
             session.fork_requested = true;
         }
         if ui
-            .button("◫ Compare")
-            .on_hover_text("Show this session side by side with another one")
+            .button(t.compare_btn)
+            .on_hover_text(t.compare_hint)
             .clicked()
         {
             session.compare_requested = true;
         }
         ui.separator();
-        let prev_tool = ui
-            .button("↑ tool")
-            .on_hover_text("Jump to the previous tool call");
-        crate::app::a11y_name(&prev_tool, "jump to the previous tool call");
+        let prev_tool = ui.button(t.prev_tool).on_hover_text(t.jump_prev_tool);
+        crate::app::a11y_name(&prev_tool, t.jump_prev_tool);
         if prev_tool.clicked() {
             session.jump_to_tool(false);
         }
-        let next_tool = ui
-            .button("↓ tool")
-            .on_hover_text("Jump to the next tool call");
-        crate::app::a11y_name(&next_tool, "jump to the next tool call");
+        let next_tool = ui.button(t.next_tool).on_hover_text(t.jump_next_tool);
+        crate::app::a11y_name(&next_tool, t.jump_next_tool);
         if next_tool.clicked() {
             session.jump_to_tool(true);
         }
         if session.summary.is_live() {
-            ui.label(egui::RichText::new("● live").small().color(theme.live));
+            ui.label(egui::RichText::new(t.live_badge).small().color(theme.live));
         }
         let panel = ui
             .button(format!("★ {}", session.bookmarks.len()))
-            .on_hover_text("Bookmarks and notes for this session");
-        crate::app::a11y_name(
-            &panel,
-            &format!(
-                "toggle bookmarks and notes panel ({} bookmarks)",
-                session.bookmarks.len()
-            ),
-        );
+            .on_hover_text(t.annotations_btn_hint);
+        crate::app::a11y_name(&panel, &t.a11y_toggle_annotations(session.bookmarks.len()));
         if panel.clicked() {
             session.annotations_open = !session.annotations_open;
         }
@@ -182,7 +165,7 @@ pub fn show_session(
             .iter()
             .filter(|e| matches!(e.kind, MessageKind::User | MessageKind::Assistant))
             .count();
-        ui.weak(format!("{messages} messages"));
+        ui.weak(t.n_messages(messages));
         // The transcript path can be far longer than a narrow window; it
         // must never widen the toolbar (and with it the whole session
         // view) — truncate to the remaining space, full path on hover.
@@ -197,7 +180,8 @@ pub fn show_session(
     if session.annotations_open {
         let entries = &session.entries;
         let bookmarks = &session.bookmarks;
-        if let Some(uuid) = annotations_panel(ui, theme, entries, bookmarks, &mut session.notes) {
+        if let Some(uuid) = annotations_panel(ui, theme, entries, bookmarks, &mut session.notes, t)
+        {
             // A bookmark was clicked: highlight it and scroll to it.
             session.highlight = Some(uuid);
             session.jump_pending = true;
@@ -207,7 +191,7 @@ pub fn show_session(
         let md = aig_core::export_markdown(&session.summary.title, &session.entries);
         let file_name = format!("{}.md", session.summary.session_id);
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Export session as Markdown")
+            .set_title(t.export_title)
             .set_file_name(file_name)
             .save_file()
         {
@@ -222,7 +206,7 @@ pub fn show_session(
             .corner_radius(egui::CornerRadius::same(theme.radius as u8))
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
-                ui.label(egui::RichText::new(format!("export failed: {err}")).color(theme.warning));
+                ui.label(egui::RichText::new(t.export_failed(&err)).color(theme.warning));
             });
     }
     ui.add_space(4.0);
@@ -256,6 +240,7 @@ pub fn show_session(
                                         &mut session.folded,
                                         filter,
                                         &mut session.bookmarks,
+                                        t,
                                     );
                                 });
                             if session.jump_pending {
@@ -270,6 +255,7 @@ pub fn show_session(
                                 &mut session.folded,
                                 filter,
                                 &mut session.bookmarks,
+                                t,
                             );
                         }
                     }
@@ -281,6 +267,7 @@ pub fn show_session(
                             &mut session.folded,
                             filter,
                             &mut session.bookmarks,
+                            t,
                         );
                     }
                 }
@@ -464,6 +451,7 @@ fn note_group(
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
     bookmarks: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     if filter.hide_system {
         return; // the whole group is hidden
@@ -480,19 +468,16 @@ fn note_group(
         ui,
         theme,
         &id,
-        format!("System · {} messages", entries.len()),
+        t.system_group(entries.len()),
         folded,
         |ui, folded| {
             for e in entries {
-                entry(ui, theme, e, folded, filter, bookmarks);
+                entry(ui, theme, e, folded, filter, bookmarks, t);
             }
         },
         theme.tool_card,
     )
-    .on_hover_text(
-        "Consecutive bookkeeping lines (system notices, hook summaries, \
-         turn timings) merged into one fold",
-    );
+    .on_hover_text(t.notes_group_hint);
 }
 
 // ---------------------------------------------------------------------------
@@ -502,7 +487,12 @@ fn note_group(
 /// it is (user turns, assistant text, tool calls, bookkeeping). Clicking a
 /// tick highlights and scrolls to that entry — a map of the conversation
 /// for long sessions.
-fn minimap(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
+fn minimap(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    session: &mut OpenSession,
+    t: &'static crate::i18n::Strings,
+) {
     let n = session.entries.len();
     if n == 0 {
         return;
@@ -540,7 +530,7 @@ fn minimap(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession) {
             session.jump_pending = true;
         }
     }
-    resp.on_hover_text("Session minimap — click to jump to an entry");
+    resp.on_hover_text(t.minimap_hint);
 }
 
 /// Vertical slice of entry `i` inside the minimap strip.
@@ -598,7 +588,13 @@ fn minimap_color(theme: &Theme, e: &TranscriptEntry) -> Option<egui::Color32> {
 // Live chat view
 // ---------------------------------------------------------------------------
 
-pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &MessageFilter) {
+pub fn show_chat(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    chat: &mut ChatTab,
+    filter: &MessageFilter,
+    t: &'static crate::i18n::Strings,
+) {
     // The composer lives in a nested bottom panel: unlike a ctx-level
     // panel (whose height can lag one frame behind), show_inside reserves
     // its space synchronously, so the composer is always visible and the
@@ -613,26 +609,18 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             if chat.annotations_open {
                 let entries = &chat.entries;
                 let bookmarks = &chat.bookmarks;
-                let _ = annotations_panel(ui, theme, entries, bookmarks, &mut chat.notes);
+                let _ = annotations_panel(ui, theme, entries, bookmarks, &mut chat.notes, t);
             }
             ui.horizontal(|ui| {
                 let panel = ui
                     .button(format!("★ {}", chat.bookmarks.len()))
-                    .on_hover_text("Bookmarks and notes for this session");
-                crate::app::a11y_name(
-                    &panel,
-                    &format!(
-                        "toggle bookmarks and notes panel ({} bookmarks)",
-                        chat.bookmarks.len()
-                    ),
-                );
+                    .on_hover_text(t.annotations_btn_hint);
+                crate::app::a11y_name(&panel, &t.a11y_toggle_annotations(chat.bookmarks.len()));
                 if panel.clicked() {
                     chat.annotations_open = !chat.annotations_open;
                 }
-                let detach = ui.small_button("⏏").on_hover_text(
-                    "detach — keep this session running in the background without a tab",
-                );
-                crate::app::a11y_name(&detach, "detach this chat to the background");
+                let detach = ui.small_button("⏏").on_hover_text(t.detach_hint);
+                crate::app::a11y_name(&detach, t.detach_a11y);
                 if detach.clicked() {
                     chat.detached = true;
                 }
@@ -643,7 +631,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                     .as_ref()
                     .map(|c| c.display().to_string())
                     .unwrap_or_else(|| "?".into());
-                ui.weak("in");
+                ui.weak(t.tokens_in_short);
                 ui.add(
                     egui::Label::new(egui::RichText::new(cwd.clone()).color(theme.text_faint))
                         .truncate(),
@@ -653,16 +641,13 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                     ui.weak(format!("· {m}"));
                 }
                 if chat.input_tokens > 0 || chat.output_tokens > 0 {
-                    ui.weak(format!(
-                        "· {} in / {} out",
-                        chat.input_tokens, chat.output_tokens
-                    ));
+                    ui.weak(t.token_io(chat.input_tokens, chat.output_tokens));
                 }
                 if chat.cost_usd > 0.0 {
                     ui.weak(format!("· ${:.4}", chat.cost_usd));
                 }
                 if let Some(id) = &chat.session_id {
-                    ui.weak(format!("· session {id}"));
+                    ui.weak(t.session_id_label(id));
                 }
             });
             ui.add_space(4.0);
@@ -674,7 +659,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             let input_id = egui::Id::new("chat_input").with(chat.panel_key());
             let output = egui::TextEdit::multiline(&mut chat.input)
                 .id(input_id)
-                .hint_text("Message claude…")
+                .hint_text(t.msg_hint)
                 .desired_rows(4)
                 .desired_width(ui.available_width());
             let resp = ui.add(output);
@@ -702,7 +687,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let send = egui::Button::new(
-                    egui::RichText::new(if chat.busy { "Running…" } else { "Send" }).strong(),
+                    egui::RichText::new(if chat.busy { t.running } else { t.send }).strong(),
                 );
                 if ui
                     .add_enabled(!chat.busy, send)
@@ -711,14 +696,14 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 {
                     chat.send();
                 }
-                if chat.busy && ui.button("Interrupt").clicked() {
+                if chat.busy && ui.button(t.interrupt).clicked() {
                     chat.stop();
                 }
                 // Hint truncates in narrow windows rather than widening
                 // the controls row (labels don't wrap inside a horizontal).
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                        egui::RichText::new(t.enter_to_send)
                             .small()
                             .color(theme.text_faint),
                     )
@@ -734,7 +719,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(format!("claude process: {err}"))
+                            egui::RichText::new(t.driver_error(err))
                                 .color(theme.warning)
                                 .small(),
                         );
@@ -759,7 +744,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             .resizable(false)
             .show_inside(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("⚠ Permission needed — claude is waiting")
+                    egui::RichText::new(t.permission_title)
                         .strong()
                         .color(theme.warning),
                 );
@@ -779,14 +764,15 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 });
                 if !p.suggestions.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "rule suggestions: {}",
-                            p.suggestions
-                                .iter()
-                                .map(compact_json)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
+                        egui::RichText::new(
+                            t.rule_suggestions(
+                                &p.suggestions
+                                    .iter()
+                                    .map(compact_json)
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
+                        )
                         .small()
                         .color(theme.text_faint),
                     );
@@ -794,7 +780,9 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 // Full input, folded by default (egui keeps the header's own
                 // state; the card is transient — one request at a time).
                 egui::CollapsingHeader::new(
-                    egui::RichText::new("input").small().color(theme.text_faint),
+                    egui::RichText::new(t.permission_input)
+                        .small()
+                        .color(theme.text_faint),
                 )
                 .id_salt(egui::Id::new("perm_input").with(chat.panel_key()))
                 .default_open(false)
@@ -808,15 +796,15 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 });
                 ui.horizontal(|ui| {
                     if ui
-                        .button(egui::RichText::new("Allow").strong())
-                        .on_hover_text("Run the tool with its original input")
+                        .button(egui::RichText::new(t.allow).strong())
+                        .on_hover_text(t.allow_hint)
                         .clicked()
                     {
                         decision = Some(true);
                     }
                     if ui
-                        .button(egui::RichText::new("Deny").color(theme.warning))
-                        .on_hover_text("Refuse the call; claude sees \"User declined\"")
+                        .button(egui::RichText::new(t.deny).color(theme.warning))
+                        .on_hover_text(t.deny_hint)
                         .clicked()
                     {
                         decision = Some(false);
@@ -838,9 +826,15 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             // (a burst of system lines must not fill the screen).
             for run in group_note_runs(&chat.entries, None) {
                 match run {
-                    EntryRun::Single(e) => {
-                        entry(ui, theme, e, &mut chat.folded, filter, &mut chat.bookmarks)
-                    }
+                    EntryRun::Single(e) => entry(
+                        ui,
+                        theme,
+                        e,
+                        &mut chat.folded,
+                        filter,
+                        &mut chat.bookmarks,
+                        t,
+                    ),
                     EntryRun::Notes(notes) => {
                         note_group(
                             ui,
@@ -849,6 +843,7 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                             &mut chat.folded,
                             filter,
                             &mut chat.bookmarks,
+                            t,
                         );
                     }
                 }
@@ -888,6 +883,7 @@ pub fn entry(
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
     bookmarks: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     if e.is_sidechain {
         // Subagent trace: indented, dimmed, collapsed by default.
@@ -898,7 +894,7 @@ pub fn entry(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    egui::RichText::new("subagent trace")
+                    egui::RichText::new(t.subagent_trace)
                         .small()
                         .color(theme.text_faint),
                 );
@@ -913,19 +909,19 @@ pub fn entry(
         if filter.hides_meta(&meta) {
             return; // hidden by the message-visibility preference
         }
-        meta_ui(ui, theme, e, meta, folded);
+        meta_ui(ui, theme, e, meta, folded, t);
         return;
     }
 
     match (&e.kind, &e.content) {
         (MessageKind::User, Some(TranscriptContent::User(content))) => {
-            user_content(ui, theme, content, &e.uuid, folded, filter, bookmarks);
+            user_content(ui, theme, content, &e.uuid, folded, filter, bookmarks, t);
         }
         (MessageKind::Assistant, Some(TranscriptContent::Assistant(blocks))) => {
             // ★ gutter left of the bubble: bookmarkable conversation turn.
             // Same top-down requirement as the user bubble — see there.
             ui.horizontal(|ui| {
-                bookmark_toggle(ui, theme, &e.uuid, bookmarks);
+                bookmark_toggle(ui, theme, &e.uuid, bookmarks, t);
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     assistant_frame(theme, ui, |ui| {
                         for (bi, block) in blocks.iter().enumerate() {
@@ -936,6 +932,7 @@ pub fn entry(
                                 &format!("{}:{bi}", e.uuid),
                                 folded,
                                 filter,
+                                t,
                             );
                         }
                     });
@@ -944,7 +941,7 @@ pub fn entry(
         }
         (MessageKind::Summary, Some(TranscriptContent::Summary(s))) => {
             ui.label(
-                egui::RichText::new(format!("Summary: {s}"))
+                egui::RichText::new(t.summary_line(s))
                     .small()
                     .color(theme.text_faint),
             );
@@ -964,7 +961,7 @@ pub fn entry(
         }
         _ => {
             ui.label(
-                egui::RichText::new(format!("{} entry", kind_label(e.kind)))
+                egui::RichText::new(t.kind_entry(kind_label(e.kind)))
                     .small()
                     .color(theme.text_faint),
             );
@@ -983,12 +980,13 @@ fn meta_ui(
     e: &TranscriptEntry,
     meta: MetaLine,
     folded: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     match meta {
         MetaLine::Hidden => {}
         MetaLine::QueuedPrompt { content } => {
             ui.label(
-                egui::RichText::new(format!("⏳ queued: {content}"))
+                egui::RichText::new(t.queued_prompt(&content))
                     .small()
                     .color(theme.text_faint),
             );
@@ -1002,7 +1000,7 @@ fn meta_ui(
                     ui.set_width(ui.available_width());
                     ui.label(egui::RichText::new(&prompt).color(theme.text).strong());
                     ui.label(
-                        egui::RichText::new("sent while a turn was running")
+                        egui::RichText::new(t.midturn_note)
                             .small()
                             .color(theme.text_faint),
                     );
@@ -1035,6 +1033,7 @@ fn bookmark_toggle(
     theme: &Theme,
     uuid: &str,
     bookmarks: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     let marked = bookmarks.contains(uuid);
     let color = if marked {
@@ -1046,16 +1045,16 @@ fn bookmark_toggle(
     let resp = ui
         .add(egui::Button::new(egui::RichText::new(star).small().color(color)).frame(false))
         .on_hover_text(if marked {
-            "remove bookmark"
+            t.remove_bookmark
         } else {
-            "bookmark this message"
+            t.add_bookmark
         });
     crate::app::a11y_name(
         &resp,
         if marked {
-            "remove bookmark from this message"
+            t.remove_bookmark_a11y
         } else {
-            "bookmark this message"
+            t.add_bookmark
         },
     );
     if resp.clicked() {
@@ -1092,6 +1091,7 @@ fn annotations_panel(
     entries: &[TranscriptEntry],
     bookmarks: &std::collections::HashSet<String>,
     notes: &mut String,
+    t: &'static crate::i18n::Strings,
 ) -> Option<String> {
     let mut jump_to = None;
     egui::Frame::new()
@@ -1101,7 +1101,7 @@ fn annotations_panel(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                egui::RichText::new("Notes")
+                egui::RichText::new(t.notes_title)
                     .small()
                     .strong()
                     .color(theme.text_dim),
@@ -1110,7 +1110,7 @@ fn annotations_panel(
                 egui::TextEdit::multiline(notes)
                     .desired_rows(3)
                     .desired_width(ui.available_width())
-                    .hint_text("Free-form notes for this session — saved automatically"),
+                    .hint_text(t.notes_hint),
             );
             let marked: Vec<&TranscriptEntry> = entries
                 .iter()
@@ -1119,7 +1119,7 @@ fn annotations_panel(
             if !marked.is_empty() {
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Bookmarks")
+                    egui::RichText::new(t.bookmarks_title)
                         .small()
                         .strong()
                         .color(theme.text_dim),
@@ -1134,7 +1134,7 @@ fn annotations_panel(
                                 .small()
                                 .color(theme.text),
                         )
-                        .on_hover_text("jump to this message")
+                        .on_hover_text(t.jump_to_message)
                         .clicked()
                     {
                         jump_to = Some(e.uuid.clone());
@@ -1166,6 +1166,7 @@ fn kind_label(k: MessageKind) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // internal helper; the wrapper keeps call sites short
 fn user_content(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -1174,16 +1175,17 @@ fn user_content(
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
     bookmarks: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     match content {
-        UserContent::Text(t) => {
+        UserContent::Text(text) => {
             // ★ gutter left of the bubble: bookmarkable conversation turn.
             // The bubble must lay out top-down inside the row: a ui
             // inherited from the horizontal doesn't wrap labels (egui
             // gives them infinite wrap width without main_wrap), which
             // would blow out narrow windows.
             ui.horizontal(|ui| {
-                bookmark_toggle(ui, theme, uuid, bookmarks);
+                bookmark_toggle(ui, theme, uuid, bookmarks, t);
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     egui::Frame::new()
                         .fill(theme.user_bubble)
@@ -1191,7 +1193,7 @@ fn user_content(
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(t).color(theme.text).strong());
+                            ui.label(egui::RichText::new(text).color(theme.text).strong());
                         });
                 });
             });
@@ -1215,9 +1217,10 @@ fn user_content(
                         *is_error,
                         &format!("{uuid}:{i}"),
                         folded,
+                        t,
                     );
-                } else if let ContentBlock::Text(t) = b {
-                    ui.label(egui::RichText::new(t).color(theme.text));
+                } else if let ContentBlock::Text(text) = b {
+                    ui.label(egui::RichText::new(text).color(theme.text));
                 }
             }
         }
@@ -1242,22 +1245,23 @@ fn block_ui(
     id: &str,
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
+    t: &'static crate::i18n::Strings,
 ) {
     if filter.hides_block(block) {
         return; // hidden by the message-visibility preference
     }
     match block {
-        ContentBlock::Text(t) => markdown(ui, theme, t),
-        ContentBlock::Thinking(t) => {
+        ContentBlock::Text(text) => markdown(ui, theme, text),
+        ContentBlock::Thinking(text) => {
             collapsible(
                 ui,
                 theme,
                 id,
-                format!("Thinking · {} chars", t.chars().count()),
+                t.thinking_title(text.chars().count()),
                 folded,
                 |ui, _folded| {
                     ui.label(
-                        egui::RichText::new(t)
+                        egui::RichText::new(text)
                             .monospace()
                             .small()
                             .color(theme.text_dim),
@@ -1275,7 +1279,7 @@ fn block_ui(
                         ui,
                         theme,
                         id,
-                        format!("Tool: {name}  {summary}  (+{add} −{rem})"),
+                        t.tool_title_diff(name, &summary, add, rem),
                         folded,
                         |ui, _folded| aig_render::diff::diff_view(ui, theme, &old, &new),
                         theme.tool_card,
@@ -1287,7 +1291,7 @@ fn block_ui(
                         ui,
                         theme,
                         id,
-                        format!("Tool: {name}  {summary}"),
+                        t.tool_title(name, &summary),
                         folded,
                         |ui, _folded| {
                             aig_render::code::code_block(ui, theme, &content, &lang, true)
@@ -1300,7 +1304,7 @@ fn block_ui(
                         ui,
                         theme,
                         id,
-                        format!("Tool: {name}  {summary}"),
+                        t.tool_title(name, &summary),
                         folded,
                         |ui, _folded| {
                             // Show key input fields nicely; fall back to raw JSON.
@@ -1333,20 +1337,20 @@ fn block_ui(
         ContentBlock::ToolResult {
             content, is_error, ..
         } => {
-            tool_result_card(ui, theme, content, *is_error, id, folded);
+            tool_result_card(ui, theme, content, *is_error, id, folded, t);
         }
         ContentBlock::Image {
             media_type,
             data_b64,
         } => {
-            image_block(ui, theme, id, media_type, data_b64);
+            image_block(ui, theme, id, media_type, data_b64, t);
         }
         ContentBlock::Unknown(v) => {
             collapsible(
                 ui,
                 theme,
                 id,
-                "Unknown block".into(),
+                t.unknown_block.into(),
                 folded,
                 |ui, _folded| raw_json(ui, theme, v),
                 theme.tool_card,
@@ -1362,6 +1366,7 @@ fn tool_result_card(
     is_error: bool,
     id: &str,
     folded: &mut std::collections::HashSet<String>,
+    t: &'static crate::i18n::Strings,
 ) {
     let bg = if is_error {
         theme.tool_error
@@ -1369,9 +1374,9 @@ fn tool_result_card(
         theme.tool_card
     };
     let title = if is_error {
-        format!("Result (error) · {} lines", content.lines().count())
+        t.result_error_title(content.lines().count())
     } else {
-        format!("Result · {} lines", content.lines().count())
+        t.result_title(content.lines().count())
     };
     collapsible(
         ui,
@@ -1398,12 +1403,19 @@ fn tool_result_card(
 /// The bytes go through egui's image loaders (`egui_extras::install_image_loaders`
 /// is called at startup), which cache decoded textures by URI — one decode per
 /// image block, not per frame.
-fn image_block(ui: &mut egui::Ui, theme: &Theme, id: &str, media_type: &str, data_b64: &str) {
+fn image_block(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    media_type: &str,
+    data_b64: &str,
+    t: &'static crate::i18n::Strings,
+) {
     use base64::Engine as _;
 
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
         ui.label(
-            egui::RichText::new(format!("[image {media_type}: invalid base64]"))
+            egui::RichText::new(t.invalid_base64(media_type))
                 .small()
                 .color(theme.warning),
         );
@@ -1701,7 +1713,13 @@ mod tests {
                 });
                 egui::CentralPanel::default().show(ctx, |ui| {
                     central_rect = ui.max_rect();
-                    show_chat(ui, &theme, &mut chat, &MessageFilter::default());
+                    show_chat(
+                        ui,
+                        &theme,
+                        &mut chat,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             });
         }
@@ -1791,7 +1809,13 @@ mod tests {
         for _ in 0..3 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_chat(ui, &theme, &mut chat, &MessageFilter::default());
+                    show_chat(
+                        ui,
+                        &theme,
+                        &mut chat,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             });
         }
@@ -1810,7 +1834,13 @@ mod tests {
         assert!(chat.pending_permission.is_none());
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show_chat(ui, &theme, &mut chat, &MessageFilter::default());
+                show_chat(
+                    ui,
+                    &theme,
+                    &mut chat,
+                    &MessageFilter::default(),
+                    &crate::i18n::EN,
+                );
             });
         });
 
@@ -1844,7 +1874,13 @@ mod tests {
                 };
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        show_chat(ui, &theme, chat, &MessageFilter::default());
+                        show_chat(
+                            ui,
+                            &theme,
+                            chat,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                        );
                     });
                 });
             }
@@ -1897,20 +1933,62 @@ mod tests {
 
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                image_block(ui, &theme, "img-ok", "image/png", TINY_PNG_B64);
-                image_block(ui, &theme, "img-bad", "image/png", "!!!not-base64!!!");
+                image_block(
+                    ui,
+                    &theme,
+                    "img-ok",
+                    "image/png",
+                    TINY_PNG_B64,
+                    &crate::i18n::EN,
+                );
+                image_block(
+                    ui,
+                    &theme,
+                    "img-bad",
+                    "image/png",
+                    "!!!not-base64!!!",
+                    &crate::i18n::EN,
+                );
                 // Valid base64 but garbage bytes: the loaders must error
                 // gracefully, not panic.
-                image_block(ui, &theme, "img-garbage", "image/png", "aGVsbG8=");
+                image_block(
+                    ui,
+                    &theme,
+                    "img-garbage",
+                    "image/png",
+                    "aGVsbG8=",
+                    &crate::i18n::EN,
+                );
             });
         });
         // Run enough frames for the async loader to settle and re-render.
         for _ in 0..5 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    image_block(ui, &theme, "img-ok", "image/png", TINY_PNG_B64);
-                    image_block(ui, &theme, "img-bad", "image/png", "!!!not-base64!!!");
-                    image_block(ui, &theme, "img-garbage", "image/png", "aGVsbG8=");
+                    image_block(
+                        ui,
+                        &theme,
+                        "img-ok",
+                        "image/png",
+                        TINY_PNG_B64,
+                        &crate::i18n::EN,
+                    );
+                    image_block(
+                        ui,
+                        &theme,
+                        "img-bad",
+                        "image/png",
+                        "!!!not-base64!!!",
+                        &crate::i18n::EN,
+                    );
+                    image_block(
+                        ui,
+                        &theme,
+                        "img-garbage",
+                        "image/png",
+                        "aGVsbG8=",
+                        &crate::i18n::EN,
+                    );
                 });
             });
         }
@@ -1998,7 +2076,13 @@ mod meta_render_tests {
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let avail = ui.max_rect();
-                        show_session(ui, &theme, &mut session, &MessageFilter::default());
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                        );
                         overflow = ui.min_rect().right() - avail.right();
                     });
                 });
@@ -2046,7 +2130,13 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, &mut session, &MessageFilter::default());
+                    show_session(
+                        ui,
+                        &theme,
+                        &mut session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             });
         }
@@ -2098,7 +2188,13 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, &mut session, &MessageFilter::default());
+                    show_session(
+                        ui,
+                        &theme,
+                        &mut session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             });
         }
@@ -2311,7 +2407,13 @@ mod meta_render_tests {
             };
             ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, session, &MessageFilter::default());
+                    show_session(
+                        ui,
+                        &theme,
+                        session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             })
         };
@@ -2366,7 +2468,13 @@ mod meta_render_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_session(ui, &theme, session, &MessageFilter::default());
+                    show_session(
+                        ui,
+                        &theme,
+                        session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                    );
                 });
             });
         };
@@ -2424,7 +2532,13 @@ mod meta_render_tests {
         theme.apply(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show_session(ui, &theme, &mut session, &MessageFilter::default());
+                show_session(
+                    ui,
+                    &theme,
+                    &mut session,
+                    &MessageFilter::default(),
+                    &crate::i18n::EN,
+                );
             });
         });
         // After one frame without clicks the note stays folded: the fold id
@@ -2542,7 +2656,7 @@ mod meta_render_tests {
                 };
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        show_session(ui, &theme, &mut session, &filter);
+                        show_session(ui, &theme, &mut session, &filter, &crate::i18n::EN);
                     });
                 });
             }

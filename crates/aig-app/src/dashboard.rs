@@ -99,39 +99,46 @@ pub fn aggregate(index: &SessionIndex) -> DashboardData {
 }
 
 /// Render the dashboard.
-pub fn show(ui: &mut egui::Ui, theme: &Theme, index: &SessionIndex) {
+pub fn show(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    index: &SessionIndex,
+    t: &'static crate::i18n::Strings,
+) {
     let data = aggregate(index);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.add_space(8.0);
-            ui.heading("Dashboard");
+            ui.heading(t.dashboard);
             ui.label(
-                egui::RichText::new(format!(
-                    "{} sessions across {} projects",
-                    data.sessions, data.projects
-                ))
-                .color(theme.text_faint),
+                egui::RichText::new(t.sessions_across(data.sessions, data.projects))
+                    .color(theme.text_faint),
             );
             ui.add_space(8.0);
 
-            totals_row(ui, theme, &data);
+            totals_row(ui, theme, &data, t);
             ui.add_space(12.0);
 
-            cost_per_day(ui, theme, &data);
+            cost_per_day(ui, theme, &data, t);
             ui.add_space(12.0);
 
-            tool_histogram(ui, theme, &data);
+            tool_histogram(ui, theme, &data, t);
             ui.add_space(12.0);
 
-            ui.heading("Projects");
-            project_cards(ui, theme, &data);
+            ui.heading(t.projects);
+            project_cards(ui, theme, &data, t);
             ui.add_space(12.0);
         });
 }
 
 /// Headline numbers.
-fn totals_row(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
+fn totals_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    data: &DashboardData,
+    t: &'static crate::i18n::Strings,
+) {
     egui::Frame::new()
         .fill(theme.panel)
         .corner_radius(egui::CornerRadius::same(theme.radius as u8))
@@ -139,18 +146,14 @@ fn totals_row(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                stat(ui, theme, "spend", &fmt_usd(data.cost_usd));
-                stat(ui, theme, "tokens in", &fmt_count(data.input_tokens));
-                stat(ui, theme, "tokens out", &fmt_count(data.output_tokens));
+                stat(ui, theme, t.stat_spend, &fmt_usd(data.cost_usd));
+                stat(ui, theme, t.stat_tokens_in, &fmt_count(data.input_tokens));
+                stat(ui, theme, t.stat_tokens_out, &fmt_count(data.output_tokens));
                 stat(
                     ui,
                     theme,
-                    "code lines",
-                    &format!(
-                        "+{} −{}",
-                        fmt_count(data.lines_added),
-                        fmt_count(data.lines_removed)
-                    ),
+                    t.stat_code_lines,
+                    &t.code_lines(&fmt_count(data.lines_added), &fmt_count(data.lines_removed)),
                 );
             });
         });
@@ -188,17 +191,19 @@ fn stat(ui: &mut egui::Ui, theme: &Theme, caption: &str, value: &str) {
 
 /// Cost per day as a painter-drawn vertical bar chart (most recent 30
 /// days that have any cost).
-fn cost_per_day(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
-    ui.heading("Cost per day");
+fn cost_per_day(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    data: &DashboardData,
+    t: &'static crate::i18n::Strings,
+) {
+    ui.heading(t.cost_per_day);
     let days: Vec<(&String, &f64)> = data.cost_by_day.iter().collect();
     if days.is_empty() {
         ui.label(
-            egui::RichText::new(
-                "No cost data yet — it comes from cost-state lines in transcripts\n\
-                 (recent claude-cli versions) or result lines of live sessions.",
-            )
-            .small()
-            .color(theme.text_faint),
+            egui::RichText::new(t.no_cost_data)
+                .small()
+                .color(theme.text_faint),
         );
         return;
     }
@@ -248,12 +253,17 @@ fn cost_per_day(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
 }
 
 /// Top tools by call count, as horizontal bars.
-fn tool_histogram(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
-    ui.heading("Tool usage");
+fn tool_histogram(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    data: &DashboardData,
+    t: &'static crate::i18n::Strings,
+) {
+    ui.heading(t.tool_usage);
     let top: Vec<&(String, u64)> = data.tool_uses.iter().take(12).collect();
     if top.is_empty() {
         ui.label(
-            egui::RichText::new("No tool calls in any indexed session.")
+            egui::RichText::new(t.no_tool_calls)
                 .small()
                 .color(theme.text_faint),
         );
@@ -266,10 +276,15 @@ fn tool_histogram(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
 }
 
 /// One project card: name, sessions, spend, tokens, last activity.
-fn project_cards(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
+fn project_cards(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    data: &DashboardData,
+    t: &'static crate::i18n::Strings,
+) {
     if data.project_rollups.is_empty() {
         ui.label(
-            egui::RichText::new("No projects found.")
+            egui::RichText::new(t.no_projects_found)
                 .small()
                 .color(theme.text_faint),
         );
@@ -295,15 +310,13 @@ fn project_cards(ui: &mut egui::Ui, theme: &Theme, data: &DashboardData) {
                     )
                     .on_hover_text(&p.path);
                     ui.separator();
-                    ui.weak(format!("{} sessions", p.sessions));
+                    ui.weak(t.n_sessions(p.sessions));
                     ui.weak(fmt_usd(p.cost_usd));
-                    ui.weak(format!(
-                        "{} in / {} out",
-                        fmt_count(p.input_tokens),
-                        fmt_count(p.output_tokens)
-                    ));
+                    ui.weak(
+                        t.tokens_in_out(&fmt_count(p.input_tokens), &fmt_count(p.output_tokens)),
+                    );
                     if let Some(last) = &p.last_activity {
-                        ui.weak(format!("last {last}"));
+                        ui.weak(t.last_active(last));
                     }
                 });
             });
@@ -489,7 +502,7 @@ mod tests {
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             let avail = ui.max_rect();
-                            show(ui, &theme, &index);
+                            show(ui, &theme, &index, &crate::i18n::EN);
                             overflow = ui.min_rect().right() - avail.right();
                         });
                     },

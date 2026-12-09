@@ -25,30 +25,31 @@ pub struct PaletteItem {
 
 /// Build every palette entry for the current state.
 pub fn build_items(state: &AigState) -> Vec<PaletteItem> {
+    let t = state.t();
     let mut items = vec![
         PaletteItem {
-            label: "New chat…".into(),
-            hint: "start a live claude session".into(),
+            label: t.pal_new_chat.into(),
+            hint: t.pal_new_chat_hint.into(),
             action: PaletteAction::NewChat,
         },
         PaletteItem {
-            label: "Preferences".into(),
-            hint: "ecosystem inspector".into(),
+            label: t.pal_preferences.into(),
+            hint: t.pal_preferences_hint.into(),
             action: PaletteAction::Preferences,
         },
         PaletteItem {
-            label: "Toggle dark/light theme".into(),
+            label: t.pal_toggle_theme.into(),
             hint: "".into(),
             action: PaletteAction::ToggleTheme,
         },
         PaletteItem {
-            label: "Refresh sessions".into(),
-            hint: "rescan ~/.claude".into(),
+            label: t.pal_refresh.into(),
+            hint: t.pal_refresh_hint.into(),
             action: PaletteAction::Refresh,
         },
         PaletteItem {
-            label: "Dashboard".into(),
-            hint: "usage analytics across projects".into(),
+            label: t.pal_dashboard.into(),
+            hint: t.pal_dashboard_hint.into(),
             action: PaletteAction::Dashboard,
         },
     ];
@@ -58,8 +59,8 @@ pub fn build_items(state: &AigState) -> Vec<PaletteItem> {
     for p in &state.index.projects {
         if seen.insert(p.dir_name.clone()) {
             items.push(PaletteItem {
-                label: format!("New chat in {}", p.path.display()),
-                hint: "live session".into(),
+                label: t.new_chat_in(&p.path.display().to_string()),
+                hint: t.pal_new_chat_in_hint.into(),
                 action: PaletteAction::NewChatIn(p.path.clone()),
             });
         }

@@ -1,0 +1,1188 @@
+//! UI strings (roadmap 30): English and Korean in one type-checked
+//! table — a missing or extra string is a compile error, not a runtime
+//! surprise. `Strings` holds plain `&'static str` fields plus small
+//! methods for the few parameterized (counts, plurals) strings; call
+//! sites go through [`crate::state::AigState::t`] (or the equivalent
+//! on `ChatTab`'s callers), so the language follows the persisted
+//! preference everywhere at once.
+
+/// UI language. Default: detected from the system locale (Korean
+/// locales start with "ko"), falling back to English.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lang {
+    #[default]
+    En,
+    Ko,
+}
+
+impl Lang {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Ko => "ko",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "ko" => Lang::Ko,
+            _ => Lang::En,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Ko => "한국어",
+        }
+    }
+
+    /// The strings table for this language.
+    pub fn strings(&self) -> &'static Strings {
+        match self {
+            Lang::En => &EN,
+            Lang::Ko => &KO,
+        }
+    }
+
+    /// System-locale detection: LANG/LC_ALL/LC_MESSAGES starting with
+    /// "ko" selects Korean; anything else (or none set) is English.
+    pub fn detect() -> Self {
+        let lang = std::env::var("LANG")
+            .or_else(|_| std::env::var("LC_ALL"))
+            .or_else(|_| std::env::var("LC_MESSAGES"))
+            .unwrap_or_default();
+        Self::detect_from(&lang)
+    }
+
+    /// Pure core of [`Self::detect`] (tests pass locale strings):
+    /// Korean locales start with "ko", everything else is English.
+    pub fn detect_from(locale: &str) -> Self {
+        if locale.to_ascii_lowercase().starts_with("ko") {
+            Lang::Ko
+        } else {
+            Lang::En
+        }
+    }
+}
+
+/// All static UI strings. Fields are grouped by surface (top bar,
+/// welcome, dialogs, …); methods cover parameterized strings.
+#[derive(Debug)]
+pub struct Strings {
+    pub lang: Lang,
+    // --- top bar / status bar ---
+    pub new_chat: &'static str,
+    pub preferences: &'static str,
+    pub refresh: &'static str,
+    pub sessions_header: &'static str,
+    pub cli_found: &'static str,
+    pub cli_not_found: &'static str,
+    // --- welcome ---
+    pub welcome_tagline: &'static str,
+    pub welcome_no_sessions: &'static str,
+    pub welcome_pick: &'static str,
+    pub open_dashboard: &'static str,
+    pub open_dashboard_hint: &'static str,
+    // --- split view ---
+    pub split_note: &'static str,
+    pub exit_split: &'static str,
+    // --- compare picker ---
+    pub compare_with: &'static str,
+    // --- command palette ---
+    pub command_palette: &'static str,
+    pub palette_hint: &'static str,
+    pub no_matches: &'static str,
+    // --- close-running-chat dialog ---
+    pub close_running_chat: &'static str,
+    pub close_confirm_explain: &'static str,
+    pub detach_keep_running: &'static str,
+    pub stop_and_close: &'static str,
+    pub cancel: &'static str,
+    // --- new-chat dialog ---
+    pub new_live_chat: &'static str,
+    pub project_folder: &'static str,
+    pub browse: &'static str,
+    pub browse_hint: &'static str,
+    pub choose_folder_title: &'static str,
+    pub known_projects: &'static str,
+    pub use_this_folder: &'static str,
+    pub cli_config_note: &'static str,
+    pub cli_not_on_path: &'static str,
+    pub start: &'static str,
+    // --- tab bar ---
+    pub background: &'static str,
+    pub hover_close: &'static str,
+    pub hover_stop_close: &'static str,
+    pub hover_session_attention: &'static str,
+    pub hover_chat_attention: &'static str,
+    pub hover_bg_open_running: &'static str,
+    pub hover_bg_open_finished: &'static str,
+    // --- sidebar: session browser ---
+    pub sidebar_sessions: &'static str,
+    pub sidebar_search: &'static str,
+    pub no_sessions_found: &'static str,
+    pub search_hint: &'static str,
+    pub find: &'static str,
+    pub filter_in: &'static str,
+    pub filter_from: &'static str,
+    pub filter_model: &'static str,
+    pub filter_when: &'static str,
+    pub all_projects: &'static str,
+    pub any_role: &'static str,
+    pub any_model: &'static str,
+    /// Date-range presets, by index (0 = any time). The search stores
+    /// only the index, so translations never invalidate saved filters.
+    pub date_presets: &'static [&'static str],
+    pub type_a_query: &'static str,
+    pub searching: &'static str,
+    pub live_badge: &'static str,
+    pub new_badge: &'static str,
+    // --- command palette items ---
+    pub pal_new_chat: &'static str,
+    pub pal_new_chat_hint: &'static str,
+    pub pal_preferences: &'static str,
+    pub pal_preferences_hint: &'static str,
+    pub pal_toggle_theme: &'static str,
+    pub pal_refresh: &'static str,
+    pub pal_refresh_hint: &'static str,
+    pub pal_dashboard: &'static str,
+    pub pal_dashboard_hint: &'static str,
+    pub pal_new_chat_in_hint: &'static str,
+    // --- dashboard ---
+    pub dashboard: &'static str,
+    pub projects: &'static str,
+    pub cost_per_day: &'static str,
+    pub tool_usage: &'static str,
+    pub stat_spend: &'static str,
+    pub stat_tokens_in: &'static str,
+    pub stat_tokens_out: &'static str,
+    pub stat_code_lines: &'static str,
+    pub no_tool_calls: &'static str,
+    pub no_projects_found: &'static str,
+    pub no_cost_data: &'static str,
+    // --- session view (replay) ---
+    pub resume_hint: &'static str,
+    pub resume_btn: &'static str,
+    pub resume_hover: &'static str,
+    pub enter_to_send: &'static str,
+    pub fold_all: &'static str,
+    pub fold_all_hint: &'static str,
+    pub unfold_all: &'static str,
+    pub export_btn: &'static str,
+    pub export_hint: &'static str,
+    pub export_title: &'static str,
+    pub fork_btn: &'static str,
+    pub fork_hint: &'static str,
+    pub compare_btn: &'static str,
+    pub compare_hint: &'static str,
+    pub prev_tool: &'static str,
+    pub next_tool: &'static str,
+    pub jump_prev_tool: &'static str,
+    pub jump_next_tool: &'static str,
+    pub annotations_btn_hint: &'static str,
+    pub minimap_hint: &'static str,
+    pub notes_group_hint: &'static str,
+    pub remove_bookmark: &'static str,
+    pub add_bookmark: &'static str,
+    pub remove_bookmark_a11y: &'static str,
+    pub notes_title: &'static str,
+    pub notes_hint: &'static str,
+    pub bookmarks_title: &'static str,
+    pub jump_to_message: &'static str,
+    pub subagent_trace: &'static str,
+    pub midturn_note: &'static str,
+    pub unknown_block: &'static str,
+    // --- live chat ---
+    pub detach_hint: &'static str,
+    pub detach_a11y: &'static str,
+    pub tokens_in_short: &'static str,
+    pub msg_hint: &'static str,
+    pub running: &'static str,
+    pub send: &'static str,
+    pub interrupt: &'static str,
+    pub permission_title: &'static str,
+    pub permission_input: &'static str,
+    pub allow: &'static str,
+    pub allow_hint: &'static str,
+    pub deny: &'static str,
+    pub deny_hint: &'static str,
+    // --- preferences (ecosystem inspector) ---
+    /// Tab names, by index; tests and `prefs_tab` rely on the order.
+    pub prefs_tabs: &'static [&'static str],
+    pub prefs_title: &'static str,
+    pub theme_hint: &'static str,
+    pub dark_label: &'static str,
+    pub light_label: &'static str,
+    pub app_section: &'static str,
+    pub desktop_notifications: &'static str,
+    pub desktop_notifications_hint: &'static str,
+    pub text_size: &'static str,
+    pub smaller_text: &'static str,
+    pub larger_text: &'static str,
+    pub back_to_100: &'static str,
+    pub reset: &'static str,
+    pub text_scale_hint: &'static str,
+    pub keep_in_tray: &'static str,
+    pub keep_in_tray_hint: &'static str,
+    pub system_tray: &'static str,
+    pub tray_active: &'static str,
+    pub tray_active_hint: &'static str,
+    pub tray_starting: &'static str,
+    pub tray_unavailable_hint: &'static str,
+    pub settings_stored_in: &'static str,
+    pub transcript_section: &'static str,
+    pub hide_system: &'static str,
+    pub hide_system_hint: &'static str,
+    pub hide_thinking: &'static str,
+    pub hide_thinking_hint: &'static str,
+    pub hide_results: &'static str,
+    pub hide_results_hint: &'static str,
+    pub hide_commands: &'static str,
+    pub hide_commands_hint: &'static str,
+    pub general_footnote: &'static str,
+    pub effective_model: &'static str,
+    pub model_note: &'static str,
+    pub no_model_override: &'static str,
+    pub model_sources_checked: &'static str,
+    pub models_seen_in_sessions: &'static str,
+    pub no_models_in_sessions_found: &'static str,
+    pub no_skills_found: &'static str,
+    pub no_mcp_found: &'static str,
+    pub no_plugins_found: &'static str,
+    pub no_commands_found: &'static str,
+    pub no_subagents_found: &'static str,
+    pub no_hooks_found: &'static str,
+    pub mcp_note: &'static str,
+    pub commands_note: &'static str,
+    pub hooks_configured: &'static str,
+    pub hooks_recent_activity: &'static str,
+    pub hooks_recent_hint: &'static str,
+    pub no_hook_runs: &'static str,
+    pub statusline: &'static str,
+    pub no_statusline: &'static str,
+    pub statusline_no_command: &'static str,
+    pub run_preview: &'static str,
+    pub preview_first_render: &'static str,
+    pub perm_scope_gone: &'static str,
+    pub user_settings_label: &'static str,
+    pub user_settings_combo: &'static str,
+    pub perm_gone: &'static str,
+    pub perm_allow_list: &'static str,
+    pub perm_ask_list: &'static str,
+    pub perm_deny_list: &'static str,
+    pub no_rules: &'static str,
+    pub remove_rule: &'static str,
+    pub add_rule: &'static str,
+    pub add_rule_hint: &'static str,
+    pub add_btn: &'static str,
+    pub saving_will_change: &'static str,
+    pub save: &'static str,
+    pub revert: &'static str,
+    pub unsaved_changes: &'static str,
+    pub reset_draft: &'static str,
+    pub unchanged: &'static str,
+    pub settings_merged_note: &'static str,
+    pub edit_user_settings: &'static str,
+    pub must_be_json_object: &'static str,
+    pub claude_cli_found: &'static str,
+    pub claude_cli_not_found: &'static str,
+    pub data_locations: &'static str,
+}
+
+impl Strings {
+    // --- parameterized strings ---
+
+    pub fn model_status(&self, id: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("모델: {id}"),
+            _ => format!("model: {id}"),
+        }
+    }
+
+    pub fn still_running(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("“{title}” 세션이 아직 실행 중입니다."),
+            _ => format!("“{title}” is still running."),
+        }
+    }
+
+    pub fn a11y_close_session_tab(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("세션 탭 닫기 {title}"),
+            _ => format!("close session tab {title}"),
+        }
+    }
+
+    pub fn a11y_stop_close_chat(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("채팅 중지 후 닫기 {title}"),
+            _ => format!("stop and close chat {title}"),
+        }
+    }
+
+    pub fn a11y_open_bg_chat(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("백그라운드 채팅 열기 {title}"),
+            _ => format!("open background chat {title}"),
+        }
+    }
+
+    pub fn a11y_stop_bg_chat(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("백그라운드 채팅 중지 {title}"),
+            _ => format!("stop background chat {title}"),
+        }
+    }
+
+    pub fn cannot_resume(&self, session_id: &str) -> String {
+        match self.lang {
+            Lang::Ko => {
+                format!("{session_id} 세션을 재개할 수 없음: 프로젝트 폴더를 찾을 수 없습니다")
+            }
+            _ => format!("cannot resume {session_id}: project folder not found"),
+        }
+    }
+
+    pub fn cannot_fork(&self, session_id: &str, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!(
+                "{session_id} 세션을 포크할 수 없음: 프로젝트 폴더 {path}를 찾을 수 없습니다"
+            ),
+            _ => format!("cannot fork {session_id}: project folder {path} not found"),
+        }
+    }
+
+    pub fn fork_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("세션 포크 실패: {err}"),
+            _ => format!("failed to fork session: {err}"),
+        }
+    }
+
+    pub fn start_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("claude 시작 실패: {err}"),
+            _ => format!("failed to start claude: {err}"),
+        }
+    }
+
+    pub fn looked_in(&self, dir: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("이 폴더에서 찾아봄:\n{dir}"),
+            _ => format!("Looked in:\n{dir}"),
+        }
+    }
+
+    /// Sidebar session hover: full title, file, model, line count, size.
+    pub fn session_hover(
+        &self,
+        title: &str,
+        path: &str,
+        model: &str,
+        lines: u64,
+        size: &str,
+    ) -> String {
+        match self.lang {
+            Lang::Ko => {
+                format!("{title}\n{path}\n{model} · {lines}줄 · {size}")
+            }
+            _ => format!("{title}\n{path}\n{model} · {lines} lines · {size}"),
+        }
+    }
+
+    pub fn unknown_model(&self) -> &'static str {
+        match self.lang {
+            Lang::Ko => "알 수 없는 모델",
+            _ => "unknown model",
+        }
+    }
+
+    pub fn new_chat_in(&self, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{path}에서 새 채팅"),
+            _ => format!("New chat in {path}"),
+        }
+    }
+
+    pub fn sessions_across(&self, sessions: usize, projects: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("프로젝트 {projects}개 · 세션 {sessions}개"),
+            _ => format!("{sessions} sessions across {projects} projects"),
+        }
+    }
+
+    pub fn n_sessions(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("세션 {n}개"),
+            _ => format!("{n} sessions"),
+        }
+    }
+
+    pub fn tokens_in_out(&self, input: &str, output: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("입력 {input} / 출력 {output}"),
+            _ => format!("{input} in / {output} out"),
+        }
+    }
+
+    pub fn code_lines(&self, added: &str, removed: &str) -> String {
+        format!("+{added} −{removed}")
+    }
+
+    pub fn last_active(&self, when: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("마지막 활동 {when}"),
+            _ => format!("last {when}"),
+        }
+    }
+
+    // --- chat / session view ---
+
+    pub fn n_messages(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("메시지 {n}개"),
+            _ => format!("{n} messages"),
+        }
+    }
+
+    pub fn a11y_toggle_annotations(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("북마크·메모 패널 열기/닫기 (북마크 {n}개)"),
+            _ => format!("toggle bookmarks and notes panel ({n} bookmarks)"),
+        }
+    }
+
+    pub fn system_group(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("시스템 · 메시지 {n}개"),
+            _ => format!("System · {n} messages"),
+        }
+    }
+
+    pub fn queued_prompt(&self, content: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("⏳ 대기 중: {content}"),
+            _ => format!("⏳ queued: {content}"),
+        }
+    }
+
+    pub fn summary_line(&self, s: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("요약: {s}"),
+            _ => format!("Summary: {s}"),
+        }
+    }
+
+    pub fn kind_entry(&self, kind: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{kind} 항목"),
+            _ => format!("{kind} entry"),
+        }
+    }
+
+    pub fn thinking_title(&self, chars: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("사고 · {chars}자"),
+            _ => format!("Thinking · {chars} chars"),
+        }
+    }
+
+    pub fn tool_title(&self, name: &str, summary: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("도구: {name}  {summary}"),
+            _ => format!("Tool: {name}  {summary}"),
+        }
+    }
+
+    pub fn tool_title_diff(&self, name: &str, summary: &str, add: usize, rem: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("도구: {name}  {summary}  (+{add} −{rem})"),
+            _ => format!("Tool: {name}  {summary}  (+{add} −{rem})"),
+        }
+    }
+
+    pub fn result_error_title(&self, lines: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("결과 (오류) · {lines}줄"),
+            _ => format!("Result (error) · {lines} lines"),
+        }
+    }
+
+    pub fn result_title(&self, lines: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("결과 · {lines}줄"),
+            _ => format!("Result · {lines} lines"),
+        }
+    }
+
+    pub fn invalid_base64(&self, media_type: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("[이미지 {media_type}: 잘못된 base64]"),
+            _ => format!("[image {media_type}: invalid base64]"),
+        }
+    }
+
+    pub fn driver_error(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("claude 프로세스: {err}"),
+            _ => format!("claude process: {err}"),
+        }
+    }
+
+    pub fn export_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("내보내기 실패: {err}"),
+            _ => format!("export failed: {err}"),
+        }
+    }
+
+    pub fn token_io(&self, input: u64, output: u64) -> String {
+        match self.lang {
+            Lang::Ko => format!("· 입력 {input} / 출력 {output}"),
+            _ => format!("· {input} in / {output} out"),
+        }
+    }
+
+    pub fn session_id_label(&self, id: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("· 세션 {id}"),
+            _ => format!("· session {id}"),
+        }
+    }
+
+    pub fn rule_suggestions(&self, joined: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("규칙 제안: {joined}"),
+            _ => format!("rule suggestions: {joined}"),
+        }
+    }
+
+    // --- preferences (ecosystem inspector) ---
+
+    pub fn resolved_from(&self, source: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("출처: {source}"),
+            _ => format!("resolved from: {source}"),
+        }
+    }
+
+    pub fn custom_endpoint(&self, url: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("사용자 지정 엔드포인트: {url}"),
+            _ => format!("custom endpoint: {url}"),
+        }
+    }
+
+    pub fn auth_token_present(&self) -> &'static str {
+        match self.lang {
+            Lang::Ko => "인증 토큰: 있음 (환경변수에서)",
+            _ => "auth token: present (from environment)",
+        }
+    }
+
+    pub fn small_fast_model(&self, sfm: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("small/fast 모델: {sfm}"),
+            _ => format!("small/fast model: {sfm}"),
+        }
+    }
+
+    pub fn tray_unavailable(&self, reason: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("사용 불가 — {reason}"),
+            _ => format!("unavailable — {reason}"),
+        }
+    }
+
+    pub fn portable_hover(&self, shown: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!(
+                "{shown}\n\nAIG 바이너리 옆에 `portable` 파일을 만들면\n모든 설정을 그 폴더에 저장합니다."
+            ),
+            _ => format!(
+                "{shown}\n\nCreate a file named `portable` next to the \
+                 AIG binary to store everything beside it instead."
+            ),
+        }
+    }
+
+    pub fn project_scope_label(&self, path: &str) -> String {
+        format!("{path}  (.claude/settings.local.json)")
+    }
+
+    pub fn perm_save_note(&self, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!(
+                "{path}  —  저장 시 다른 설정은 그대로 유지되며, 이전 파일은 .bak으로 보관됩니다"
+            ),
+            _ => format!(
+                "{path}  —  saving preserves all other settings; the previous file is kept as .bak"
+            ),
+        }
+    }
+
+    pub fn invalid_rule(&self, rule: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("잘못된 규칙: {rule:?}"),
+            _ => format!("invalid rule: {rule:?}"),
+        }
+    }
+
+    pub fn already_listed(&self, rule: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("이미 목록에 있음: {rule}"),
+            _ => format!("already listed: {rule}"),
+        }
+    }
+
+    pub fn saved_status(&self, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("저장됨: {path}"),
+            _ => format!("saved {path}"),
+        }
+    }
+
+    pub fn editing_note(&self, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => {
+                format!("{path} 편집 중  —  저장 시 이전 버전은 settings.json.bak으로 백업됩니다")
+            }
+            _ => format!(
+                "Editing {path}  —  the previous version is backed up to settings.json.bak on save"
+            ),
+        }
+    }
+
+    pub fn invalid_json(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("잘못된 JSON: {err}"),
+            _ => format!("invalid JSON: {err}"),
+        }
+    }
+}
+
+/// English strings.
+pub static EN: Strings = Strings {
+    lang: Lang::En,
+    new_chat: "+ New chat",
+    preferences: "⚙ Preferences",
+    refresh: "↻ Refresh",
+    sessions_header: "SESSIONS",
+    cli_found: "claude CLI found",
+    cli_not_found: "claude CLI not found — live chat unavailable",
+    welcome_tagline: "a native GUI for claude code",
+    welcome_no_sessions:
+        "No sessions found yet.\nSend a prompt in a claude session and it will appear here automatically.",
+    welcome_pick: "Pick a session on the left, or start a new chat.",
+    open_dashboard: "Open the dashboard",
+    open_dashboard_hint: "Usage analytics across all projects: cost per day, tokens, tools",
+    split_note: "◫ split view — folding and scrolling are per side",
+    exit_split: "✕ Exit split",
+    compare_with: "Compare with…",
+    command_palette: "Command palette",
+    palette_hint: "Search sessions, projects, actions…",
+    no_matches: "No matches",
+    close_running_chat: "Close running chat",
+    close_confirm_explain: "Detach it to keep the CLI process going in the background — the transcript keeps growing and you can re-open it from the background strip.",
+    detach_keep_running: "Detach (keep running)",
+    stop_and_close: "Stop & close",
+    cancel: "Cancel",
+    new_live_chat: "New live chat",
+    project_folder: "Project folder (claude runs here):",
+    browse: "Browse…",
+    browse_hint: "Open the system folder picker",
+    choose_folder_title: "Choose project folder",
+    known_projects: "Known projects",
+    use_this_folder: "Use this folder",
+    cli_config_note: "The CLI's own config decides auth, model and permissions.",
+    cli_not_on_path: "claude CLI was not found on PATH.",
+    start: "Start",
+    background: "background",
+    hover_close: "close",
+    hover_stop_close: "stop & close",
+    hover_session_attention: "this session advanced while you were elsewhere",
+    hover_chat_attention: "turns finished while you were elsewhere",
+    hover_bg_open_running: "running in the background — click to open",
+    hover_bg_open_finished: "finished in the background — click to open",
+    sidebar_sessions: "Sessions",
+    sidebar_search: "Search",
+    no_sessions_found: "No sessions found.",
+    search_hint: "Search all sessions…",
+    find: "Find",
+    filter_in: "In",
+    filter_from: "From",
+    filter_model: "Model",
+    filter_when: "When",
+    all_projects: "All projects",
+    any_role: "Any role",
+    any_model: "Any model",
+    date_presets: &["Any time", "Past day", "Past week", "Past month"],
+    type_a_query: "Type a query and press Enter.",
+    searching: "Searching…",
+    live_badge: "● live",
+    new_badge: "● new",
+    pal_new_chat: "New chat…",
+    pal_new_chat_hint: "start a live claude session",
+    pal_preferences: "Preferences",
+    pal_preferences_hint: "ecosystem inspector",
+    pal_toggle_theme: "Toggle dark/light theme",
+    pal_refresh: "Refresh sessions",
+    pal_refresh_hint: "rescan ~/.claude",
+    pal_dashboard: "Dashboard",
+    pal_dashboard_hint: "usage analytics across projects",
+    pal_new_chat_in_hint: "live session",
+    dashboard: "Dashboard",
+    projects: "Projects",
+    cost_per_day: "Cost per day",
+    tool_usage: "Tool usage",
+    stat_spend: "spend",
+    stat_tokens_in: "tokens in",
+    stat_tokens_out: "tokens out",
+    stat_code_lines: "code lines",
+    no_tool_calls: "No tool calls in any indexed session.",
+    no_projects_found: "No projects found.",
+    no_cost_data: "No cost data yet — it comes from cost-state lines in transcripts\n(recent claude-cli versions) or result lines of live sessions.",
+    resume_hint: "Send a prompt — resumes this session…",
+    resume_btn: "Resume ↵",
+    resume_hover: "Continue this conversation live: claude --resume appends to this\nsession, then your prompt is sent. Use ⑂ Fork instead to keep\nthe original session untouched.",
+    enter_to_send: "Enter to send · Shift+Enter for a new line",
+    fold_all: "Fold all",
+    fold_all_hint: "Collapse every tool run and thinking block",
+    unfold_all: "Unfold all",
+    export_btn: "Export ↓",
+    export_hint: "Save this session as a Markdown file",
+    export_title: "Export session as Markdown",
+    fork_btn: "⑂ Fork",
+    fork_hint: "Resume this conversation in a new live session (original untouched)",
+    compare_btn: "◫ Compare",
+    compare_hint: "Show this session side by side with another one",
+    prev_tool: "↑ tool",
+    next_tool: "↓ tool",
+    jump_prev_tool: "Jump to the previous tool call",
+    jump_next_tool: "Jump to the next tool call",
+    annotations_btn_hint: "Bookmarks and notes for this session",
+    minimap_hint: "Session minimap — click to jump to an entry",
+    notes_group_hint: "Consecutive bookkeeping lines (system notices, hook summaries, turn timings) merged into one fold",
+    remove_bookmark: "remove bookmark",
+    add_bookmark: "bookmark this message",
+    remove_bookmark_a11y: "remove bookmark from this message",
+    notes_title: "Notes",
+    notes_hint: "Free-form notes for this session — saved automatically",
+    bookmarks_title: "Bookmarks",
+    jump_to_message: "jump to this message",
+    subagent_trace: "subagent trace",
+    midturn_note: "sent while a turn was running",
+    unknown_block: "Unknown block",
+    detach_hint: "detach — keep this session running in the background without a tab",
+    detach_a11y: "detach this chat to the background",
+    tokens_in_short: "in",
+    msg_hint: "Message claude…",
+    running: "Running…",
+    send: "Send",
+    interrupt: "Interrupt",
+    permission_title: "⚠ Permission needed — claude is waiting",
+    permission_input: "input",
+    allow: "Allow",
+    allow_hint: "Run the tool with its original input",
+    deny: "Deny",
+    deny_hint: "Refuse the call; claude sees \"User declined\"",
+    prefs_tabs: &[
+        "General", "Models", "Skills", "MCP", "Plugins", "Commands", "Subagents", "Hooks",
+        "Permissions", "Settings", "Theme", "About",
+    ],
+    prefs_title: "Preferences — Ecosystem Inspector",
+    theme_hint: "Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.",
+    dark_label: "dark",
+    light_label: "light",
+    app_section: "Application",
+    desktop_notifications: "Desktop notifications",
+    desktop_notifications_hint: "Show an OS notification when a turn finishes or a watched \
+         session grows while the AIG window is unfocused. Off by default; the in-app \
+         attention badge and taskbar flash are always on.",
+    text_size: "Text size:",
+    smaller_text: "Smaller text",
+    larger_text: "Larger text",
+    back_to_100: "Back to 100%",
+    reset: "Reset",
+    text_scale_hint: "Scales the whole interface (Ctrl+scroll wheel or Ctrl+=/-/0 work too); \
+         saved between runs.",
+    keep_in_tray: "Keep running in the tray",
+    keep_in_tray_hint: "Closing the window hides it to the system tray instead of \
+         quitting while detached sessions run; Quit then lives in the tray menu. \
+         Needs a working tray (see below).",
+    system_tray: "System tray:",
+    tray_active: "active",
+    tray_active_hint: "Background sessions appear in the tray menu",
+    tray_starting: "starting…",
+    tray_unavailable_hint: "On Linux the tray needs a StatusNotifierItem host \
+         (KDE, XFCE and most desktops have one; GNOME needs the AppIndicator \
+         extension). Everything else works without it.",
+    settings_stored_in: "Settings stored in:",
+    transcript_section: "Transcript",
+    hide_system: "Hide system messages",
+    hide_system_hint: "CLI bookkeeping: system notices, hook summaries, turn timings. \
+         Consecutive system messages are always merged under one fold; this hides \
+         them entirely.",
+    hide_thinking: "Hide thinking blocks",
+    hide_thinking_hint: "The model's extended-thinking blocks.",
+    hide_results: "Hide tool results",
+    hide_results_hint: "Tool output cards (file contents, command output).",
+    hide_commands: "Hide tool commands",
+    hide_commands_hint: "Tool call cards (Read, Bash, Edit, … runs).",
+    general_footnote: "claude-cli models, skills and settings live in their own tabs.",
+    effective_model: "Effective model",
+    model_note: "Note: the model actually used by a live session is reported by the session's init message and shown in the session view.",
+    no_model_override: "No model override found — claude-cli will use its default.",
+    model_sources_checked: "Sources checked: ANTHROPIC_MODEL, CLAUDE_CODE_USE_BEDROCK/VERTEX, settings.json \"model\"",
+    models_seen_in_sessions: "Models seen in your sessions",
+    no_models_in_sessions_found: "No models found in sessions.",
+    no_skills_found: "No skills found.",
+    no_mcp_found: "No MCP servers found.",
+    no_plugins_found: "No plugins found.",
+    no_commands_found: "No custom commands found.",
+    no_subagents_found: "No subagents found.",
+    no_hooks_found: "No hooks found.",
+    mcp_note: "Live connection status is shown for sessions you start from the GUI (from the init message).",
+    commands_note: "Built-in slash commands are listed by the CLI in live sessions.",
+    hooks_configured: "Configured",
+    hooks_recent_activity: "Recent activity",
+    hooks_recent_hint: "Hook runs recorded in open sessions and live chats",
+    no_hook_runs: "No hook runs recorded yet — open a session with hook activity.",
+    statusline: "Statusline",
+    no_statusline: "No statusLine configured in settings.",
+    statusline_no_command: "statusLine has no command entry.",
+    run_preview: "Run preview",
+    preview_first_render: "Preview (first render):",
+    perm_scope_gone: "This project is no longer indexed — pick another scope.",
+    user_settings_label: "User settings",
+    user_settings_combo: "User settings (~/.claude/settings.json)",
+    perm_gone: "(gone)",
+    perm_allow_list: "Allow — run without asking",
+    perm_ask_list: "Ask — always confirm",
+    perm_deny_list: "Deny — never run",
+    no_rules: "(no rules)",
+    remove_rule: "remove rule",
+    add_rule: "Add rule:",
+    add_rule_hint: "Bash(npm run test:*)",
+    add_btn: "Add",
+    saving_will_change: "Saving will change:",
+    save: "Save",
+    revert: "Revert",
+    unsaved_changes: "unsaved changes",
+    reset_draft: "Reset draft",
+    unchanged: "unchanged",
+    settings_merged_note: "Merged effective settings (user + project + local).",
+    edit_user_settings: "Edit user settings…",
+    must_be_json_object: "settings must be a JSON object",
+    claude_cli_found: "claude CLI: found",
+    claude_cli_not_found: "claude CLI: NOT found on PATH",
+    data_locations: "Data locations",
+};
+
+/// Korean strings.
+pub static KO: Strings = Strings {
+    lang: Lang::Ko,
+    new_chat: "＋ 새 채팅",
+    preferences: "⚙ 환경설정",
+    refresh: "↻ 새로 고침",
+    sessions_header: "세션",
+    cli_found: "claude CLI 찾음",
+    cli_not_found: "claude CLI를 찾을 수 없음 — 실시간 채팅 불가",
+    welcome_tagline: "claude code를 위한 네이티브 GUI",
+    welcome_no_sessions:
+        "아직 세션이 없습니다.\nclaude 세션에서 프롬프트를 보내면 자동으로 여기에 나타납니다.",
+    welcome_pick: "왼쪽에서 세션을 선택하거나 새 채팅을 시작하세요.",
+    open_dashboard: "대시보드 열기",
+    open_dashboard_hint: "모든 프로젝트의 사용 통계: 일별 비용, 토큰, 도구",
+    split_note: "◫ 분할 보기 — 접기와 스크롤은 각 화면마다 독립적입니다",
+    exit_split: "✕ 분할 종료",
+    compare_with: "비교 대상…",
+    command_palette: "커맨드 팔레트",
+    palette_hint: "세션, 프로젝트, 동작 검색…",
+    no_matches: "일치 항목 없음",
+    close_running_chat: "실행 중인 채팅 닫기",
+    close_confirm_explain: "분리하면 CLI 프로세스가 백그라운드에서 계속 실행됩니다 — 대화 기록이 계속 쌓이고, 백그라운드 목록에서 다시 열 수 있습니다.",
+    detach_keep_running: "분리 (계속 실행)",
+    stop_and_close: "중지 후 닫기",
+    cancel: "취소",
+    new_live_chat: "새 실시간 채팅",
+    project_folder: "프로젝트 폴더 (claude가 여기서 실행됨):",
+    browse: "찾아보기…",
+    browse_hint: "시스템 폴더 선택기 열기",
+    choose_folder_title: "프로젝트 폴더 선택",
+    known_projects: "알려진 프로젝트",
+    use_this_folder: "이 폴더 사용",
+    cli_config_note: "인증, 모델, 권한은 CLI 자체 설정을 따릅니다.",
+    cli_not_on_path: "PATH에서 claude CLI를 찾지 못했습니다.",
+    start: "시작",
+    background: "백그라운드",
+    hover_close: "닫기",
+    hover_stop_close: "중지 후 닫기",
+    hover_session_attention: "다른 곳을 보는 동안 이 세션이 진행되었습니다",
+    hover_chat_attention: "다른 곳을 보는 동안 턴이 완료되었습니다",
+    hover_bg_open_running: "백그라운드에서 실행 중 — 클릭하여 열기",
+    hover_bg_open_finished: "백그라운드에서 종료됨 — 클릭하여 열기",
+    sidebar_sessions: "세션",
+    sidebar_search: "검색",
+    no_sessions_found: "세션을 찾을 수 없습니다.",
+    search_hint: "모든 세션 검색…",
+    find: "찾기",
+    filter_in: "범위",
+    filter_from: "역할",
+    filter_model: "모델",
+    filter_when: "기간",
+    all_projects: "모든 프로젝트",
+    any_role: "모든 역할",
+    any_model: "모든 모델",
+    date_presets: &["전체 기간", "최근 1일", "최근 1주", "최근 1개월"],
+    type_a_query: "검색어를 입력하고 Enter를 누르세요.",
+    searching: "검색 중…",
+    live_badge: "● 실시간",
+    new_badge: "● 새로움",
+    pal_new_chat: "새 채팅…",
+    pal_new_chat_hint: "실시간 claude 세션 시작",
+    pal_preferences: "환경설정",
+    pal_preferences_hint: "생태계 인스펙터",
+    pal_toggle_theme: "다크/라이트 테마 전환",
+    pal_refresh: "세션 새로 고침",
+    pal_refresh_hint: "~/.claude 다시 스캔",
+    pal_dashboard: "대시보드",
+    pal_dashboard_hint: "프로젝트별 사용 통계",
+    pal_new_chat_in_hint: "실시간 세션",
+    dashboard: "대시보드",
+    projects: "프로젝트",
+    cost_per_day: "일별 비용",
+    tool_usage: "도구 사용",
+    stat_spend: "비용",
+    stat_tokens_in: "입력 토큰",
+    stat_tokens_out: "출력 토큰",
+    stat_code_lines: "코드 줄",
+    no_tool_calls: "인덱싱된 세션에 도구 호출이 없습니다.",
+    no_projects_found: "프로젝트를 찾을 수 없습니다.",
+    no_cost_data: "아직 비용 데이터가 없습니다 — 대화 기록의 cost-state 라인\n(최신 claude-cli) 또는 실시간 세션의 result 라인에서 수집됩니다.",
+    resume_hint: "프롬프트를 보내면 이 세션이 이어집니다…",
+    resume_btn: "이어서 진행 ↵",
+    resume_hover: "이 대화를 실시간으로 계속합니다: claude --resume가 이 세션에\n이어 붙은 뒤 프롬프트가 전송됩니다. 원본을 그대로 두려면\n⑂ 포크를 사용하세요.",
+    enter_to_send: "Enter로 전송 · Shift+Enter로 줄바꿈",
+    fold_all: "모두 접기",
+    fold_all_hint: "모든 도구 실행과 사고 블록을 접습니다",
+    unfold_all: "모두 펼치기",
+    export_btn: "내보내기 ↓",
+    export_hint: "이 세션을 Markdown 파일로 저장",
+    export_title: "세션을 Markdown으로 내보내기",
+    fork_btn: "⑂ 포크",
+    fork_hint: "이 대화를 새 실시간 세션으로 이어서 진행 (원본은 그대로)",
+    compare_btn: "◫ 비교",
+    compare_hint: "이 세션을 다른 세션과 나란히 표시",
+    prev_tool: "↑ 도구",
+    next_tool: "↓ 도구",
+    jump_prev_tool: "이전 도구 호출로 이동",
+    jump_next_tool: "다음 도구 호출로 이동",
+    annotations_btn_hint: "이 세션의 북마크와 메모",
+    minimap_hint: "세션 미니맵 — 클릭하면 해당 항목으로 이동",
+    notes_group_hint: "연속된 기록 라인(시스템 알림, 훅 요약, 턴 타이밍)을 하나의 접기로 묶었습니다",
+    remove_bookmark: "북마크 제거",
+    add_bookmark: "이 메시지 북마크",
+    remove_bookmark_a11y: "이 메시지의 북마크 제거",
+    notes_title: "메모",
+    notes_hint: "이 세션에 대한 자유 메모 — 자동 저장됩니다",
+    bookmarks_title: "북마크",
+    jump_to_message: "이 메시지로 이동",
+    subagent_trace: "서브에이전트 추적",
+    midturn_note: "턴이 실행 중일 때 전송됨",
+    unknown_block: "알 수 없는 블록",
+    detach_hint: "분리 — 탭 없이 백그라운드에서 계속 실행",
+    detach_a11y: "이 채팅을 백그라운드로 분리",
+    tokens_in_short: "입력",
+    msg_hint: "claude에게 메시지 보내기…",
+    running: "실행 중…",
+    send: "전송",
+    interrupt: "중단",
+    permission_title: "⚠ 권한 필요 — claude가 대기 중입니다",
+    permission_input: "입력",
+    allow: "허용",
+    allow_hint: "원래 입력으로 도구를 실행",
+    deny: "거부",
+    deny_hint: "호출을 거부 — claude는 \"User declined\"를 받습니다",
+    prefs_tabs: &[
+        "일반", "모델", "스킬", "MCP", "플러그인", "명령", "서브에이전트", "훅",
+        "권한", "설정", "테마", "정보",
+    ],
+    prefs_title: "환경설정 — 생태계 인스펙터",
+    theme_hint: "테마는 즉시 적용됩니다. 팔레트(Ctrl+K)에도 다크/라이트 전환이 있습니다.",
+    dark_label: "다크",
+    light_label: "라이트",
+    app_section: "애플리케이션",
+    desktop_notifications: "데스크톱 알림",
+    desktop_notifications_hint: "AIG 창이 포커스되지 않은 동안 턴이 끝나거나 주시 중인 \
+         세션이 늘어나면 OS 알림을 표시합니다. 기본값은 꺼짐; 앱 내 주의 배지와 \
+         작업표시줄 깜빡임은 항상 켜져 있습니다.",
+    text_size: "글자 크기:",
+    smaller_text: "글자 작게",
+    larger_text: "글자 크게",
+    back_to_100: "100%로 되돌리기",
+    reset: "초기화",
+    text_scale_hint: "전체 인터페이스 크기를 조절합니다(Ctrl+휠, Ctrl+=/-/0도 동작); \
+         실행 사이에 저장됩니다.",
+    keep_in_tray: "트레이에서 계속 실행",
+    keep_in_tray_hint: "창을 닫으면 종료하지 않고 시스템 트레이로 숨깁니다(분리 세션 \
+         실행 중); 종료는 트레이 메뉴에 있습니다. 동작하는 트레이가 필요합니다(아래 참고).",
+    system_tray: "시스템 트레이:",
+    tray_active: "활성",
+    tray_active_hint: "백그라운드 세션이 트레이 메뉴에 나타납니다",
+    tray_starting: "시작 중…",
+    tray_unavailable_hint: "Linux에서 트레이는 StatusNotifierItem 호스트가 필요합니다 \
+         (KDE, XFCE 등 대부분의 데스크톱에 있음; GNOME은 AppIndicator 확장 필요). \
+         트레이 없이도 나머지 기능은 모두 동작합니다.",
+    settings_stored_in: "설정 저장 위치:",
+    transcript_section: "대화 기록",
+    hide_system: "시스템 메시지 숨기기",
+    hide_system_hint: "CLI 기록 라인: 시스템 알림, 훅 요약, 턴 타이밍. 연속된 시스템 \
+         메시지는 항상 하나의 접기로 묶입니다; 이 옵션은 완전히 숨깁니다.",
+    hide_thinking: "사고 블록 숨기기",
+    hide_thinking_hint: "모델의 확장 사고(extended-thinking) 블록입니다.",
+    hide_results: "도구 결과 숨기기",
+    hide_results_hint: "도구 출력 카드(파일 내용, 명령 출력).",
+    hide_commands: "도구 명령 숨기기",
+    hide_commands_hint: "도구 호출 카드(Read, Bash, Edit, … 실행).",
+    general_footnote: "claude-cli의 모델·스킬·설정은 각각 자체 탭에 있습니다.",
+    effective_model: "적용 중인 모델",
+    model_note: "참고: 실시간 세션이 실제로 사용하는 모델은 세션의 init 메시지가 알려주며 세션 보기에 표시됩니다.",
+    no_model_override: "모델 재정의가 없습니다 — claude-cli가 기본값을 사용합니다.",
+    model_sources_checked: "확인한 출처: ANTHROPIC_MODEL, CLAUDE_CODE_USE_BEDROCK/VERTEX, settings.json \"model\"",
+    models_seen_in_sessions: "세션에서 본 모델",
+    no_models_in_sessions_found: "세션에서 모델을 찾지 못했습니다.",
+    no_skills_found: "스킬을 찾을 수 없습니다.",
+    no_mcp_found: "MCP 서버를 찾을 수 없습니다.",
+    no_plugins_found: "플러그인을 찾을 수 없습니다.",
+    no_commands_found: "사용자 지정 명령을 찾을 수 없습니다.",
+    no_subagents_found: "서브에이전트를 찾을 수 없습니다.",
+    no_hooks_found: "훅을 찾을 수 없습니다.",
+    mcp_note: "실시간 연결 상태는 GUI에서 시작한 세션에 대해 표시됩니다(init 메시지에서).",
+    commands_note: "내장 슬래시 명령은 실시간 세션에서 CLI가 나열합니다.",
+    hooks_configured: "구성됨",
+    hooks_recent_activity: "최근 활동",
+    hooks_recent_hint: "열린 세션과 실시간 채팅에 기록된 훅 실행",
+    no_hook_runs: "아직 기록된 훅 실행이 없습니다 — 훅 활동이 있는 세션을 여세요.",
+    statusline: "상태 표시줄",
+    no_statusline: "settings에 statusLine이 구성되어 있지 않습니다.",
+    statusline_no_command: "statusLine에 command 항목이 없습니다.",
+    run_preview: "미리보기 실행",
+    preview_first_render: "미리보기 (첫 렌더링):",
+    perm_scope_gone: "이 프로젝트는 더 이상 인덱스에 없습니다 — 다른 범위를 선택하세요.",
+    user_settings_label: "사용자 설정",
+    user_settings_combo: "사용자 설정 (~/.claude/settings.json)",
+    perm_gone: "(없어짐)",
+    perm_allow_list: "허용 — 묻지 않고 실행",
+    perm_ask_list: "확인 — 항상 물어보기",
+    perm_deny_list: "거부 — 절대 실행하지 않음",
+    no_rules: "(규칙 없음)",
+    remove_rule: "규칙 제거",
+    add_rule: "규칙 추가:",
+    add_rule_hint: "Bash(npm run test:*)",
+    add_btn: "추가",
+    saving_will_change: "저장 시 변경되는 내용:",
+    save: "저장",
+    revert: "되돌리기",
+    unsaved_changes: "저장되지 않은 변경",
+    reset_draft: "초안 초기화",
+    unchanged: "변경 없음",
+    settings_merged_note: "병합된 실효 설정 (사용자 + 프로젝트 + 로컬).",
+    edit_user_settings: "사용자 설정 편집…",
+    must_be_json_object: "설정은 JSON 객체여야 합니다",
+    claude_cli_found: "claude CLI: 있음",
+    claude_cli_not_found: "claude CLI: PATH에서 찾을 수 없음",
+    data_locations: "데이터 위치",
+};
+
+/// The tables must differ in language (sanity for the test below).
+#[cfg(test)]
+pub fn tables() -> &'static [&'static Strings] {
+    static TABLES: std::sync::OnceLock<[&'static Strings; 2]> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| [&EN, &KO])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spot-checks representative fields for emptiness in both languages —
+    /// an empty entry is almost always a missed translation. (Missing
+    /// *fields* are already a compile error: both statics share one
+    /// struct.)
+    #[test]
+    fn no_empty_strings_in_either_language() {
+        for t in tables() {
+            assert!(!t.prefs_title.is_empty(), "{:?}: prefs_title", t.lang);
+            assert!(
+                !t.no_sessions_found.is_empty(),
+                "{:?}: no_sessions_found",
+                t.lang
+            );
+            assert!(
+                !t.permission_title.is_empty(),
+                "{:?}: permission_title",
+                t.lang
+            );
+            assert!(!t.no_matches.is_empty(), "{:?}: no_matches", t.lang);
+            assert!(!t.resume_hover.is_empty(), "{:?}: resume_hover", t.lang);
+            assert!(
+                !t.general_footnote.is_empty(),
+                "{:?}: general_footnote",
+                t.lang
+            );
+        }
+    }
+
+    /// The two languages are actually different where it matters, and the
+    /// struct is wired to the right table.
+    #[test]
+    fn tables_match_their_language() {
+        assert_eq!(EN.lang, Lang::En);
+        assert_eq!(KO.lang, Lang::Ko);
+        assert_ne!(EN.prefs_title, KO.prefs_title);
+        assert_ne!(EN.find, KO.find);
+        assert_eq!(Lang::En.strings().prefs_title, EN.prefs_title);
+        assert_eq!(Lang::Ko.strings().prefs_title, KO.prefs_title);
+    }
+
+    /// Indexed lists (prefs tabs, date presets) must have the same length
+    /// in both languages: state stores only the index, so a mismatch
+    /// would break saved filters / tab selection.
+    #[test]
+    fn indexed_lists_have_identical_lengths() {
+        assert_eq!(EN.prefs_tabs.len(), KO.prefs_tabs.len());
+        assert_eq!(EN.date_presets.len(), KO.date_presets.len());
+        assert_eq!(
+            EN.date_presets.len(),
+            4,
+            "state::search_cutoff_ms maps indices 1..3"
+        );
+        // The prefs tests locate tabs by EN name.
+        assert!(EN.prefs_tabs.contains(&"Settings"));
+        assert!(EN.prefs_tabs.contains(&"Theme"));
+    }
+
+    /// Locale detection: Korean locales (any ko_* variant, any case)
+    /// select Korean; everything else falls back to English.
+    #[test]
+    fn detect_from_locale_strings() {
+        assert_eq!(Lang::detect_from("ko_KR.UTF-8"), Lang::Ko);
+        assert_eq!(Lang::detect_from("KO_kr"), Lang::Ko);
+        assert_eq!(Lang::detect_from("korean"), Lang::Ko);
+        assert_eq!(Lang::detect_from("en_US.UTF-8"), Lang::En);
+        assert_eq!(Lang::detect_from("de_DE"), Lang::En);
+        assert_eq!(Lang::detect_from(""), Lang::En);
+    }
+
+    /// Language keys roundtrip through the config file format.
+    #[test]
+    fn lang_keys_roundtrip() {
+        for lang in [Lang::En, Lang::Ko] {
+            assert_eq!(Lang::from_key(lang.key()), lang);
+        }
+        assert_eq!(Lang::from_key("ko"), Lang::Ko);
+        assert_eq!(Lang::from_key("anything-else"), Lang::En);
+    }
+}

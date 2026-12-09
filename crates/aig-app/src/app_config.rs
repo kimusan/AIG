@@ -25,6 +25,8 @@ pub struct AppConfig {
     /// UI text scale (roadmap 30): 1.0 = 100%. Ctrl+scroll zoom (native)
     /// and the Preferences row / Ctrl+=/-/0 shortcuts all converge here.
     pub zoom: f32,
+    /// UI language ("en" / "ko"); default is the system locale.
+    pub lang: crate::i18n::Lang,
 }
 
 impl Default for AppConfig {
@@ -37,6 +39,7 @@ impl Default for AppConfig {
             // "keep my sessions running" behavior.
             close_to_tray: true,
             zoom: 1.0,
+            lang: crate::i18n::Lang::detect(),
         }
     }
 }
@@ -123,6 +126,11 @@ impl AppConfig {
                 .map(|z| z as f32)
                 .map(|z| z.clamp(0.75, 2.5))
                 .unwrap_or(1.0),
+            lang: v
+                .get("lang")
+                .and_then(|l| l.as_str())
+                .map(crate::i18n::Lang::from_key)
+                .unwrap_or_else(crate::i18n::Lang::detect),
         }
     }
 
@@ -138,6 +146,7 @@ impl AppConfig {
             "hideMessageTypes": self.hidden_message_types,
             "closeToTray": self.close_to_tray,
             "zoom": self.zoom,
+            "lang": self.lang.key(),
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -175,6 +184,30 @@ mod tests {
         assert_eq!(ThemePreference::from_key("nope"), ThemePreference::Dark);
     }
 
+    /// The UI language roundtrips through the config file; an unknown key
+    /// or a missing one falls back to English / locale detection instead
+    /// of panicking.
+    #[test]
+    fn lang_roundtrips_and_falls_back() {
+        let path = scratch("lang").join("aig/config.json");
+        AppConfig {
+            lang: crate::i18n::Lang::Ko,
+            ..Default::default()
+        }
+        .save_to(&path)
+        .unwrap();
+        assert_eq!(AppConfig::load_from(&path).lang, crate::i18n::Lang::Ko);
+
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"lang":"esperanto"}"#).unwrap();
+        assert_eq!(
+            AppConfig::load_from(&path).lang,
+            crate::i18n::Lang::En,
+            "unknown lang key = English"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn save_and_reload_roundtrip() {
         let path = scratch("rt").join("aig/config.json");
@@ -184,12 +217,13 @@ mod tests {
             hidden_message_types: vec!["system".into(), "results".into()],
             close_to_tray: false,
             zoom: 1.25,
+            lang: crate::i18n::Lang::Ko,
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
             AppConfig::load_from(&path),
             cfg,
-            "theme and notification pref must survive save+reload"
+            "theme, notification and language prefs must survive save+reload"
         );
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }

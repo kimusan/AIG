@@ -8,18 +8,22 @@ use aig_render::Theme;
 use crate::state::AigState;
 
 pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     ui.horizontal(|ui| {
         if ui
             .selectable_label(
                 !state.search_mode,
-                RichText::new("Sessions").small().strong(),
+                RichText::new(t.sidebar_sessions).small().strong(),
             )
             .clicked()
         {
             state.search_mode = false;
         }
         if ui
-            .selectable_label(state.search_mode, RichText::new("Search").small().strong())
+            .selectable_label(
+                state.search_mode,
+                RichText::new(t.sidebar_search).small().strong(),
+            )
             .clicked()
         {
             state.search_mode = true;
@@ -56,19 +60,17 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         if state.index.projects.is_empty() {
+            let t = state.t();
             ui.add_space(12.0);
             ui.label(
-                RichText::new("No sessions found.")
+                RichText::new(t.no_sessions_found)
                     .color(theme.text_dim)
                     .weak(),
             );
             ui.label(
-                RichText::new(format!(
-                    "Looked in:\n{}",
-                    state.paths.projects_dir.display()
-                ))
-                .small()
-                .color(theme.text_faint),
+                RichText::new(t.looked_in(&state.paths.projects_dir.display().to_string()))
+                    .small()
+                    .color(theme.text_faint),
             );
             return;
         }
@@ -76,6 +78,7 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             project_group(
                 ui,
                 theme,
+                state.t(),
                 project,
                 default_open,
                 &active_session_id,
@@ -91,17 +94,18 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let mut run = false;
     ui.horizontal(|ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut state.search_query)
-                .hint_text("Search all sessions…")
+                .hint_text(t.search_hint)
                 .desired_width(ui.available_width() - 80.0),
         );
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             run = true;
         }
-        if ui.button("Find").clicked() {
+        if ui.button(t.find).clicked() {
             run = true;
         }
     });
@@ -113,18 +117,18 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         .num_columns(2)
         .spacing([6.0, 3.0])
         .show(ui, |ui| {
-            ui.label(RichText::new("In").small().color(theme.text_faint));
+            ui.label(RichText::new(t.filter_in).small().color(theme.text_faint));
             let project_label = state
                 .search_filter_project
                 .as_deref()
                 .map(shorten_path)
-                .unwrap_or_else(|| "All projects".into());
+                .unwrap_or_else(|| t.all_projects.into());
             egui::ComboBox::from_id_salt("search_filter_project")
                 .selected_text(RichText::new(project_label).small())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(state.search_filter_project.is_none(), "All projects")
+                        .selectable_label(state.search_filter_project.is_none(), t.all_projects)
                         .clicked()
                     {
                         picked = Some(("project", None));
@@ -140,17 +144,17 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 });
             ui.end_row();
 
-            ui.label(RichText::new("From").small().color(theme.text_faint));
+            ui.label(RichText::new(t.filter_from).small().color(theme.text_faint));
             let role_label = state
                 .search_filter_role
                 .clone()
-                .unwrap_or_else(|| "Any role".into());
+                .unwrap_or_else(|| t.any_role.into());
             egui::ComboBox::from_id_salt("search_filter_role")
                 .selected_text(RichText::new(role_label).small())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        (None, "Any role"),
+                        (None, t.any_role),
                         (Some("user"), "user"),
                         (Some("assistant"), "assistant"),
                         (Some("tool"), "tool"),
@@ -171,17 +175,21 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 .flat_map(|s| s.models.iter().cloned())
                 .collect();
             if !models.is_empty() {
-                ui.label(RichText::new("Model").small().color(theme.text_faint));
+                ui.label(
+                    RichText::new(t.filter_model)
+                        .small()
+                        .color(theme.text_faint),
+                );
                 let model_label = state
                     .search_filter_model
                     .clone()
-                    .unwrap_or_else(|| "Any model".into());
+                    .unwrap_or_else(|| t.any_model.into());
                 egui::ComboBox::from_id_salt("search_filter_model")
                     .selected_text(RichText::new(model_label).small())
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(state.search_filter_model.is_none(), "Any model")
+                            .selectable_label(state.search_filter_model.is_none(), t.any_model)
                             .clicked()
                         {
                             picked = Some(("model", None));
@@ -196,19 +204,15 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 ui.end_row();
             }
 
-            ui.label(RichText::new("When").small().color(theme.text_faint));
+            ui.label(RichText::new(t.filter_when).small().color(theme.text_faint));
+            let presets = t.date_presets;
             egui::ComboBox::from_id_salt("search_filter_date")
                 .selected_text(
-                    RichText::new(
-                        crate::state::DATE_PRESETS[state
-                            .search_date_preset
-                            .min(crate::state::DATE_PRESETS.len() - 1)],
-                    )
-                    .small(),
+                    RichText::new(presets[state.search_date_preset.min(presets.len() - 1)]).small(),
                 )
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (i, label) in crate::state::DATE_PRESETS.iter().enumerate() {
+                    for (i, label) in presets.iter().enumerate() {
                         if ui
                             .selectable_label(state.search_date_preset == i, *label)
                             .clicked()
@@ -237,16 +241,15 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.set_width(ui.available_width());
         if state.search_results.is_empty() {
+            let t = state.t();
             ui.add_space(8.0);
             ui.label(
                 RichText::new(if state.search_query.trim().is_empty() {
-                    "Type a query and press Enter."
+                    t.type_a_query
                 } else if state.search_pending {
-                    "Searching…"
-                } else if state.search_results.is_empty() {
-                    "No matches."
+                    t.searching
                 } else {
-                    ""
+                    t.no_matches
                 })
                 .small()
                 .color(theme.text_faint),
@@ -287,9 +290,11 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // internal helper; grouped per project
 fn project_group(
     ui: &mut egui::Ui,
     theme: &Theme,
+    t: &'static crate::i18n::Strings,
     project: &ProjectInfo,
     default_open: bool,
     active_session_id: &Option<String>,
@@ -310,6 +315,7 @@ fn project_group(
                 session_row(
                     ui,
                     theme,
+                    t,
                     session,
                     active_session_id,
                     attention_ids,
@@ -322,6 +328,7 @@ fn project_group(
 fn session_row(
     ui: &mut egui::Ui,
     theme: &Theme,
+    t: &'static crate::i18n::Strings,
     session: &SessionSummary,
     active_session_id: &Option<String>,
     attention_ids: &std::collections::HashSet<String>,
@@ -347,18 +354,19 @@ fn session_row(
     if resp.clicked() {
         *clicked = Some(session.clone());
     }
-    resp.on_hover_text(format!(
-        "{}\n{}\n{} · {} lines · {}",
-        session.title,
-        session.file_path.display(),
-        session
-            .models
-            .first()
-            .map(String::as_str)
-            .unwrap_or("unknown model"),
-        session.line_count,
-        humansize(session.size_bytes),
-    ));
+    resp.on_hover_text(
+        t.session_hover(
+            &session.title,
+            &session.file_path.display().to_string(),
+            session
+                .models
+                .first()
+                .map(String::as_str)
+                .unwrap_or_else(|| t.unknown_model()),
+            session.line_count,
+            &humansize(session.size_bytes),
+        ),
+    );
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
         ui.label(RichText::new(when).small().color(if selected {
             theme.text_dim
@@ -366,10 +374,10 @@ fn session_row(
             theme.text_faint
         }));
         if session.is_live() {
-            ui.label(RichText::new("● live").small().color(theme.live));
+            ui.label(RichText::new(t.live_badge).small().color(theme.live));
         } else if attention_ids.contains(&session.session_id) {
-            ui.label(RichText::new("● new").small().color(theme.warning))
-                .on_hover_text("this session advanced while you were elsewhere");
+            ui.label(RichText::new(t.new_badge).small().color(theme.warning))
+                .on_hover_text(t.hover_session_attention);
         }
     });
 }

@@ -55,6 +55,7 @@ impl AigApp {
         state.notify_on_attention = app_config.notify_on_attention;
         state.close_to_tray = app_config.close_to_tray;
         state.zoom = app_config.zoom;
+        state.lang = app_config.lang;
         cc.egui_ctx.set_zoom_factor(app_config.zoom);
         state.message_filter = crate::chat_ui::MessageFilter::from_keys(
             app_config.hidden_message_types.iter().map(String::as_str),
@@ -347,6 +348,12 @@ impl AigApp {
             let _ = self.app_config.save();
         }
 
+        // And for the language.
+        if self.app_config.lang != self.state.lang {
+            self.app_config.lang = self.state.lang;
+            let _ = self.app_config.save();
+        }
+
         // Text scaling (roadmap 30): the live zoom factor is the single
         // source of truth (native Ctrl+scroll zoom, the Ctrl+=/-/0
         // shortcuts here, and the Preferences row all set it directly);
@@ -418,10 +425,11 @@ impl AigApp {
 
 impl AigApp {
     fn top_bar(&mut self, ctx: &egui::Context) {
+        let t = self.state.t();
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                if ui.button("+ New chat").clicked() {
+                if ui.button(t.new_chat).clicked() {
                     self.new_chat_dir = self
                         .state
                         .active_project_path()
@@ -430,12 +438,12 @@ impl AigApp {
                     self.show_new_chat = true;
                 }
                 ui.separator();
-                if ui.button("⚙ Preferences").clicked() {
+                if ui.button(t.preferences).clicked() {
                     self.state.show_prefs = true;
                 }
                 ui.separator();
                 ui.weak(&self.state.status);
-                if ui.button("↻ Refresh").clicked() {
+                if ui.button(t.refresh).clicked() {
                     self.state.refresh();
                 }
             });
@@ -454,7 +462,7 @@ impl AigApp {
             )
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("SESSIONS")
+                    RichText::new(self.state.t().sessions_header)
                         .small()
                         .strong()
                         .color(self.theme.text_faint),
@@ -478,11 +486,12 @@ impl AigApp {
     }
 
     fn status_bar(&self, ctx: &egui::Context) {
+        let t = self.state.t();
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(m) = &self.state.config.model {
                     ui.label(
-                        RichText::new(format!("model: {}", m.id))
+                        RichText::new(t.model_status(&m.id))
                             .small()
                             .color(self.theme.text_dim),
                     );
@@ -492,9 +501,9 @@ impl AigApp {
                     Some(v) => ui.label(RichText::new(v).small().color(self.theme.text_faint)),
                     None => ui.label(
                         RichText::new(if self.state.claude_found {
-                            "claude CLI found"
+                            t.cli_found
                         } else {
-                            "claude CLI not found — live chat unavailable"
+                            t.cli_not_found
                         })
                         .small()
                         .color(if self.state.claude_found {
@@ -511,6 +520,7 @@ impl AigApp {
     fn central_content(&mut self, ui: &mut egui::Ui) {
         // Live chat takes precedence over replayed sessions.
         if let Some(ci) = self.state.active_chat {
+            let t = self.state.t();
             if let Some(chat) = self.state.chats.get_mut(ci) {
                 // The user is looking at this chat (window focused) — any
                 // attention it gathered is seen.
@@ -519,7 +529,7 @@ impl AigApp {
                     chat.attention_reason = None;
                     chat.unseen_turns = 0;
                 }
-                chat_ui::show_chat(ui, &self.theme, chat, &self.state.message_filter);
+                chat_ui::show_chat(ui, &self.theme, chat, &self.state.message_filter, t);
                 // The in-view ⏏ button detached this chat — leave the
                 // central area this frame.
                 if chat.detached {
@@ -531,7 +541,7 @@ impl AigApp {
         // The dashboard is just another central view; live chats keep
         // precedence (a running turn is never hidden by a view switch).
         if self.state.dashboard_open {
-            dashboard::show(ui, &self.theme, &self.state.index);
+            dashboard::show(ui, &self.theme, &self.state.index, self.state.t());
             return;
         }
         // Split-compare view: two open sessions side by side.
@@ -558,13 +568,14 @@ impl AigApp {
         let mut fork = None;
         let mut compare = false;
         let mut resume = None;
+        let t = self.state.t();
         if let Some(session) = self.state.open_sessions.get_mut(idx) {
             // This pane is on screen (single or split view) with the window
             // focused — attention it gathered is seen.
             if ui.input(|i| i.focused) {
                 session.needs_attention = false;
             }
-            chat_ui::show_session(ui, &self.theme, session, &self.state.message_filter);
+            chat_ui::show_session(ui, &self.theme, session, &self.state.message_filter, t);
             if session.fork_requested {
                 session.fork_requested = false;
                 fork = Some(session.summary.clone());
@@ -616,10 +627,7 @@ impl AigApp {
     ) -> Result<(), String> {
         let cwd = summary.project_path.clone().filter(|p| p.is_dir());
         let Some(cwd) = cwd else {
-            let msg = format!(
-                "cannot resume {}: project folder not found",
-                summary.session_id
-            );
+            let msg = self.state.t().cannot_resume(&summary.session_id);
             self.state.status = msg.clone();
             return Err(msg);
         };
@@ -643,13 +651,14 @@ impl AigApp {
 
     /// Two session panes side by side, with an exit bar on top.
     fn show_split(&mut self, ui: &mut egui::Ui, li: usize, ri: usize) {
+        let t = self.state.t();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("◫ split view — folding and scrolling are per side")
+                RichText::new(t.split_note)
                     .small()
                     .color(self.theme.text_faint),
             );
-            if ui.button("✕ Exit split").clicked() {
+            if ui.button(t.exit_split).clicked() {
                 self.state.split = None;
                 self.state.active_session = Some(li);
             }
@@ -672,7 +681,7 @@ impl AigApp {
         }
         let mut open = self.show_compare_dialog;
         let mut picked: Option<aig_core::SessionSummary> = None;
-        egui::Window::new("Compare with…")
+        egui::Window::new(self.state.t().compare_with)
             .open(&mut open)
             .default_size([480.0, 420.0])
             .show(ctx, |ui| {
@@ -720,15 +729,12 @@ impl AigApp {
     fn start_fork(&mut self, summary: &aig_core::SessionSummary) {
         let cwd = summary.project_path.clone().filter(|p| p.is_dir());
         if cwd.is_none() {
-            self.state.status = format!(
-                "cannot fork {}: project folder {} not found",
-                summary.session_id,
-                summary
-                    .project_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "?".into())
-            );
+            let path = summary
+                .project_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "?".into());
+            self.state.status = self.state.t().cannot_fork(&summary.session_id, &path);
             return;
         }
         let opts = aig_ipc::DriverOptions {
@@ -743,7 +749,7 @@ impl AigApp {
         };
         let title = format!("⑂ {}", truncate(&summary.title, 24));
         if let Err(e) = self.spawn_chat(opts, title, None) {
-            self.state.status = format!("failed to fork session: {e}");
+            self.state.status = self.state.t().fork_failed(&e);
         }
     }
 
@@ -753,7 +759,8 @@ impl AigApp {
         }
         let mut open = self.palette_open;
         let mut activated: Option<palette::PaletteAction> = None;
-        egui::Window::new("Command palette")
+        let t = self.state.t();
+        egui::Window::new(t.command_palette)
             .open(&mut open)
             .default_size([520.0, 360.0])
             .default_pos([
@@ -764,7 +771,7 @@ impl AigApp {
             .show(ctx, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.palette_query)
-                        .hint_text("Search sessions, projects, actions…")
+                        .hint_text(t.palette_hint)
                         .desired_width(ui.available_width()),
                 );
                 ui.separator();
@@ -799,7 +806,7 @@ impl AigApp {
                         }
                     }
                     if matches.is_empty() {
-                        ui.label(RichText::new("No matches").color(self.theme.text_faint));
+                        ui.label(RichText::new(t.no_matches).color(self.theme.text_faint));
                     }
                 });
                 // Enter activates the top match.
@@ -874,24 +881,25 @@ impl AigApp {
         };
         let title = chat.title.clone();
         let mut open = true;
-        egui::Window::new("Close running chat")
+        let t = self.state.t();
+        egui::Window::new(t.close_running_chat)
             .open(&mut open)
             .min_width(420.0)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label(format!("“{title}” is still running."));
-                ui.label("Detach it to keep the CLI process going in the background — the transcript keeps growing and you can re-open it from the background strip.");
+                ui.label(t.still_running(&title));
+                ui.label(t.close_confirm_explain);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Detach (keep running)").clicked() {
+                    if ui.button(t.detach_keep_running).clicked() {
                         self.state.close_confirm = None;
                         self.state.detach_chat(idx);
                     }
-                    if ui.button("Stop & close").clicked() {
+                    if ui.button(t.stop_and_close).clicked() {
                         self.state.close_confirm = None;
                         self.state.close_chat(idx);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t.cancel).clicked() {
                         self.state.close_confirm = None;
                     }
                 });
@@ -915,22 +923,19 @@ impl AigApp {
                 .filter(|p| seen.insert(p.clone()))
                 .collect()
         };
-        egui::Window::new("New live chat")
+        egui::Window::new(self.state.t().new_live_chat)
             .open(&mut open)
             .min_width(480.0)
             .show(ctx, |ui| {
-                ui.label("Project folder (claude runs here):");
+                let t = self.state.t();
+                ui.label(t.project_folder);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_chat_dir)
                             .desired_width(ui.available_width() - 110.0),
                     );
-                    if ui
-                        .button("Browse…")
-                        .on_hover_text("Open the system folder picker")
-                        .clicked()
-                    {
-                        let mut dialog = rfd::FileDialog::new().set_title("Choose project folder");
+                    if ui.button(t.browse).on_hover_text(t.browse_hint).clicked() {
+                        let mut dialog = rfd::FileDialog::new().set_title(t.choose_folder_title);
                         // Start the picker where the current value points, if valid.
                         if let Ok(dir) = std::path::Path::new(&self.new_chat_dir).canonicalize() {
                             dialog = dialog.set_directory(dir);
@@ -945,7 +950,7 @@ impl AigApp {
                 if !known_projects.is_empty() {
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Known projects")
+                        RichText::new(t.known_projects)
                             .small()
                             .color(self.theme.text_dim),
                     );
@@ -960,7 +965,7 @@ impl AigApp {
                                         false,
                                         RichText::new(&label).small().color(self.theme.text),
                                     )
-                                    .on_hover_text("Use this folder")
+                                    .on_hover_text(t.use_this_folder)
                                     .clicked()
                                 {
                                     self.new_chat_dir = label.clone();
@@ -970,24 +975,24 @@ impl AigApp {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("The CLI's own config decides auth, model and permissions.")
+                    RichText::new(t.cli_config_note)
                         .small()
                         .color(self.theme.text_faint),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Start").clicked() {
+                    if ui.button(t.start).clicked() {
                         close_requested = true;
                         self.start_chat();
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t.cancel).clicked() {
                         close_requested = true;
                     }
                 });
                 if !self.state.claude_found {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("claude CLI was not found on PATH.")
+                        RichText::new(t.cli_not_on_path)
                             .small()
                             .color(self.theme.warning),
                     );
@@ -1014,7 +1019,7 @@ impl AigApp {
             ..Default::default()
         };
         if let Err(e) = self.spawn_chat(opts, "live · new".to_string(), None) {
-            self.state.status = format!("failed to start claude: {e}");
+            self.state.status = self.state.t().start_failed(&e.to_string());
         }
     }
 
@@ -1041,26 +1046,29 @@ impl AigApp {
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
+        let t = self.state.t();
         ui.add_space(40.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("AIG").size(34.0).strong().color(self.theme.text));
             ui.label(
-                RichText::new("a native GUI for claude code")
-                    .color(self.theme.text_dim),
+                RichText::new("AIG")
+                    .size(34.0)
+                    .strong()
+                    .color(self.theme.text),
             );
+            ui.label(RichText::new(t.welcome_tagline).color(self.theme.text_dim));
             ui.add_space(12.0);
             ui.label(
                 RichText::new(if self.state.index.total_sessions() == 0 {
-                    "No sessions found yet.\nSend a prompt in a claude session and it will appear here automatically."
+                    t.welcome_no_sessions
                 } else {
-                    "Pick a session on the left, or start a new chat."
+                    t.welcome_pick
                 })
                 .color(self.theme.text_faint),
             );
             ui.add_space(12.0);
             if ui
-                .button("Open the dashboard")
-                .on_hover_text("Usage analytics across all projects: cost per day, tokens, tools")
+                .button(t.open_dashboard)
+                .on_hover_text(t.open_dashboard_hint)
                 .clicked()
             {
                 self.state.active_chat = None;
@@ -1073,6 +1081,7 @@ impl AigApp {
 }
 
 fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
+    let t = state.t();
     let mut close_session: Option<usize> = None;
     let mut close_chat: Option<usize> = None;
     let mut reattach: Option<usize> = None;
@@ -1095,12 +1104,12 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             }
             if s.needs_attention && !selected {
                 ui.label(RichText::new("●").small().color(theme.warning))
-                    .on_hover_text("this session advanced while you were elsewhere");
+                    .on_hover_text(t.hover_session_attention);
             }
             let close = ui
                 .small_button(RichText::new("×").color(theme.text_faint))
-                .on_hover_text("close");
-            a11y_name(&close, &format!("close session tab {}", s.summary.title));
+                .on_hover_text(t.hover_close);
+            a11y_name(&close, &t.a11y_close_session_tab(&s.summary.title));
             if close.clicked() {
                 close_session = Some(i);
             }
@@ -1133,12 +1142,12 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                     "●".to_string()
                 };
                 ui.label(RichText::new(badge).small().color(theme.warning))
-                    .on_hover_text("turns finished while you were elsewhere");
+                    .on_hover_text(t.hover_chat_attention);
             }
             let close = ui
                 .small_button(RichText::new("×").color(theme.text_faint))
-                .on_hover_text("stop & close");
-            a11y_name(&close, &format!("stop and close chat {}", c.title));
+                .on_hover_text(t.hover_stop_close);
+            a11y_name(&close, &t.a11y_stop_close_chat(&c.title));
             if close.clicked() {
                 close_chat = Some(i);
             }
@@ -1155,7 +1164,7 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             .collect();
         if !detached.is_empty() {
             ui.separator();
-            ui.label(RichText::new("background").small().color(theme.text_faint));
+            ui.label(RichText::new(t.background).small().color(theme.text_faint));
             for i in detached {
                 let c = &state.chats[i];
                 let mut label = format!(
@@ -1169,27 +1178,18 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                 let open = ui
                     .selectable_label(false, RichText::new(label).small())
                     .on_hover_text(if c.busy {
-                        "running in the background — click to open"
+                        t.hover_bg_open_running
                     } else {
-                        "finished in the background — click to open"
+                        t.hover_bg_open_finished
                     });
-                a11y_name(
-                    &open,
-                    &format!(
-                        "open background chat {} (detach view)",
-                        state.chats[i].title
-                    ),
-                );
+                a11y_name(&open, &t.a11y_open_bg_chat(&state.chats[i].title));
                 if open.clicked() {
                     reattach = Some(i);
                 }
                 let stop = ui
                     .small_button(RichText::new("×").color(theme.text_faint))
-                    .on_hover_text("stop & close");
-                a11y_name(
-                    &stop,
-                    &format!("stop background chat {}", state.chats[i].title),
-                );
+                    .on_hover_text(t.hover_stop_close);
+                a11y_name(&stop, &t.a11y_stop_bg_chat(&state.chats[i].title));
                 if stop.clicked() {
                     stop_detached = Some(i);
                 }

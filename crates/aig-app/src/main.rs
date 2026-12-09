@@ -12,6 +12,7 @@ mod chat;
 mod chat_ui;
 mod dashboard;
 mod fold_store;
+mod i18n;
 mod input_history;
 mod palette;
 mod prefs;

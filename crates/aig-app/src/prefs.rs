@@ -8,24 +8,10 @@ use aig_render::Theme;
 
 use crate::state::{AigState, PermScope, SettingsEditor};
 
-const TABS: &[&str] = &[
-    "General",
-    "Models",
-    "Skills",
-    "MCP",
-    "Plugins",
-    "Commands",
-    "Subagents",
-    "Hooks",
-    "Permissions",
-    "Settings",
-    "Theme",
-    "About",
-];
-
 pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
     let mut open = state.show_prefs;
-    egui::Window::new("Preferences — Ecosystem Inspector")
+    let t = state.t();
+    egui::Window::new(t.prefs_title)
         .open(&mut open)
         // Static size: identical for every tab; per-tab content scrolls.
         .fixed_size([780.0, 560.0])
@@ -39,7 +25,7 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
                 .id_salt("prefs_tab_strip")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (i, tab) in TABS.iter().enumerate() {
+                        for (i, tab) in t.prefs_tabs.iter().enumerate() {
                             if ui
                                 .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
                                 .clicked()
@@ -77,14 +63,11 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
 
 /// Theme picker: every builtin theme as a selectable row with color swatches.
 fn theme_tab(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
-    ui.label(
-        RichText::new("Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.")
-            .small()
-            .color(theme.text_faint),
-    );
+    let t = state.t();
+    ui.label(RichText::new(t.theme_hint).small().color(theme.text_faint));
     ui.add_space(6.0);
     for pref in aig_render::BUILTIN_THEMES {
-        let t = pref.theme();
+        let th = pref.theme();
         let selected = state.theme_pref == *pref;
         let clicked = egui::Frame::new()
             .fill(if selected {
@@ -104,25 +87,25 @@ fn theme_tab(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 ui.horizontal(|ui| {
                     // The whole row is clickable; the radio is just visual.
                     let _ = ui.radio(selected, "");
-                    ui.strong(t.name);
+                    ui.strong(th.name);
                     // Mini preview: panel, text, accent, bubble colors.
                     for (color, h) in [
-                        (t.bg, 22.0),
-                        (t.sidebar, 22.0),
-                        (t.user_bubble, 22.0),
-                        (t.assistant_bubble, 22.0),
-                        (t.accent, 22.0),
-                        (t.success, 22.0),
+                        (th.bg, 22.0),
+                        (th.sidebar, 22.0),
+                        (th.user_bubble, 22.0),
+                        (th.assistant_bubble, 22.0),
+                        (th.accent, 22.0),
+                        (th.success, 22.0),
                     ] {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::Vec2::new(h, 14.0), egui::Sense::hover());
                         ui.painter()
                             .rect_filled(rect, egui::CornerRadius::same(3), color);
                     }
-                    if t.dark {
-                        ui.label(RichText::new("dark").small().color(theme.text_faint));
+                    if th.dark {
+                        ui.label(RichText::new(t.dark_label).small().color(theme.text_faint));
                     } else {
-                        ui.label(RichText::new("light").small().color(theme.text_faint));
+                        ui.label(RichText::new(t.light_label).small().color(theme.text_faint));
                     }
                 });
             })
@@ -148,8 +131,8 @@ fn card(theme: &Theme, ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn empty(theme: &Theme, ui: &mut egui::Ui, what: &str) {
-    ui.label(RichText::new(format!("No {what} found.")).color(theme.text_faint));
+fn empty(theme: &Theme, ui: &mut egui::Ui, msg: &str) {
+    ui.label(RichText::new(msg).color(theme.text_faint));
 }
 
 // --- tabs -------------------------------------------------------------------
@@ -157,22 +140,31 @@ fn empty(theme: &Theme, ui: &mut egui::Ui, what: &str) {
 /// AIG's own application preferences (as opposed to the Settings tab, which
 /// edits claude-cli's settings.json).
 fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::Context) {
-    ui.label(RichText::new("Application").strong().color(theme.text));
+    let t = state.t();
+    ui.label(RichText::new(t.app_section).strong().color(theme.text));
     ui.add_space(4.0);
     card(theme, ui, |ui| {
-        ui.checkbox(&mut state.notify_on_attention, "Desktop notifications")
-            .on_hover_text(
-                "Show an OS notification when a turn finishes or a watched \
-                 session grows while the AIG window is unfocused. Off by \
-                 default; the in-app attention badge and taskbar flash are \
-                 always on.",
-            );
+        ui.checkbox(&mut state.notify_on_attention, t.desktop_notifications)
+            .on_hover_text(t.desktop_notifications_hint);
+        // Language (roadmap 30): takes effect the next frame — every
+        // surface reads the table through `state.t()`.
+        ui.horizontal(|ui| {
+            ui.label("Language / 언어:");
+            for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Ko] {
+                if ui
+                    .selectable_label(state.lang == lang, lang.label())
+                    .clicked()
+                {
+                    state.lang = lang;
+                }
+            }
+        });
         // Text scale (roadmap 30): the live zoom factor is the source of
         // truth — also changeable with Ctrl+scroll and Ctrl+=/-/0.
         ui.horizontal(|ui| {
-            ui.label("Text size:");
-            let smaller = ui.button("A−").on_hover_text("Smaller text");
-            crate::app::a11y_name(&smaller, "smaller text");
+            ui.label(t.text_size);
+            let smaller = ui.button("A−").on_hover_text(t.smaller_text);
+            crate::app::a11y_name(&smaller, t.smaller_text);
             if smaller.clicked() {
                 ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.75));
             }
@@ -181,48 +173,36 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::C
                     .color(theme.text_dim)
                     .strong(),
             );
-            let bigger = ui.button("A+").on_hover_text("Larger text");
-            crate::app::a11y_name(&bigger, "larger text");
+            let bigger = ui.button("A+").on_hover_text(t.larger_text);
+            crate::app::a11y_name(&bigger, t.larger_text);
             if bigger.clicked() {
                 ctx.set_zoom_factor((ctx.zoom_factor() + 0.1).min(2.5));
             }
-            let reset = ui.button("Reset").on_hover_text("Back to 100%");
-            crate::app::a11y_name(&reset, "reset text size");
+            let reset = ui.button(t.reset).on_hover_text(t.back_to_100);
+            crate::app::a11y_name(&reset, t.back_to_100);
             if reset.clicked() {
                 ctx.set_zoom_factor(1.0);
             }
         });
         ui.label(
-            RichText::new(
-                "Scales the whole interface (Ctrl+scroll wheel or Ctrl+=/-/0 work too); \
-                 saved between runs.",
-            )
-            .small()
-            .color(theme.text_faint),
+            RichText::new(t.text_scale_hint)
+                .small()
+                .color(theme.text_faint),
         );
-        ui.checkbox(&mut state.close_to_tray, "Keep running in the tray")
-            .on_hover_text(
-                "Closing the window hides it to the system tray instead of \
-                 quitting while detached sessions run; Quit then lives in \
-                 the tray menu. Needs a working tray (see below).",
-            );
+        ui.checkbox(&mut state.close_to_tray, t.keep_in_tray)
+            .on_hover_text(t.keep_in_tray_hint);
         ui.horizontal(|ui| {
-            ui.label("System tray:");
+            ui.label(t.system_tray);
             match &state.tray_status {
                 crate::tray::TrayStatus::Active => ui
-                    .label(RichText::new("active").color(theme.live))
-                    .on_hover_text("Background sessions appear in the tray menu"),
+                    .label(RichText::new(t.tray_active).color(theme.live))
+                    .on_hover_text(t.tray_active_hint),
                 crate::tray::TrayStatus::Starting => {
-                    ui.label(RichText::new("starting…").color(theme.text_faint))
+                    ui.label(RichText::new(t.tray_starting).color(theme.text_faint))
                 }
                 crate::tray::TrayStatus::Unavailable(reason) => ui
-                    .label(RichText::new(format!("unavailable — {reason}")).color(theme.warning))
-                    .on_hover_text(
-                        "On Linux the tray needs a StatusNotifierItem host \
-                     (KDE, XFCE and most desktops have one; GNOME needs \
-                     the AppIndicator extension). Everything else works \
-                     without it.",
-                    ),
+                    .label(RichText::new(t.tray_unavailable(reason)).color(theme.warning))
+                    .on_hover_text(t.tray_unavailable_hint),
             };
         });
         // Where AIG's own settings live — matters for portable installs
@@ -231,103 +211,85 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::C
         if let Some(dir) = crate::app_config::AppConfig::config_dir() {
             let shown = dir.display().to_string();
             ui.horizontal(|ui| {
-                ui.label("Settings stored in:");
+                ui.label(t.settings_stored_in);
                 ui.add(
                     egui::Label::new(RichText::new(shown.clone()).color(theme.text_faint))
                         .truncate(),
                 )
-                .on_hover_text(format!(
-                    "{shown}\n\nCreate a file named `portable` next to the \
-                     AIG binary to store everything beside it instead."
-                ));
+                .on_hover_text(t.portable_hover(&shown));
             });
         }
     });
     ui.add_space(6.0);
-    ui.label(RichText::new("Transcript").strong().color(theme.text));
+    ui.label(
+        RichText::new(t.transcript_section)
+            .strong()
+            .color(theme.text),
+    );
     ui.add_space(4.0);
     card(theme, ui, |ui| {
-        ui.checkbox(
-            &mut state.message_filter.hide_system,
-            "Hide system messages",
-        )
-        .on_hover_text(
-            "CLI bookkeeping: system notices, hook summaries, turn \
-                 timings. Consecutive system messages are always merged \
-                 under one fold; this hides them entirely.",
-        );
-        ui.checkbox(
-            &mut state.message_filter.hide_thinking,
-            "Hide thinking blocks",
-        )
-        .on_hover_text("The model's extended-thinking blocks.");
-        ui.checkbox(&mut state.message_filter.hide_results, "Hide tool results")
-            .on_hover_text("Tool output cards (file contents, command output).");
-        ui.checkbox(
-            &mut state.message_filter.hide_commands,
-            "Hide tool commands",
-        )
-        .on_hover_text("Tool call cards (Read, Bash, Edit, … runs).");
+        ui.checkbox(&mut state.message_filter.hide_system, t.hide_system)
+            .on_hover_text(t.hide_system_hint);
+        ui.checkbox(&mut state.message_filter.hide_thinking, t.hide_thinking)
+            .on_hover_text(t.hide_thinking_hint);
+        ui.checkbox(&mut state.message_filter.hide_results, t.hide_results)
+            .on_hover_text(t.hide_results_hint);
+        ui.checkbox(&mut state.message_filter.hide_commands, t.hide_commands)
+            .on_hover_text(t.hide_commands_hint);
     });
     ui.add_space(6.0);
     ui.label(
-        RichText::new("claude-cli models, skills and settings live in their own tabs.")
+        RichText::new(t.general_footnote)
             .small()
             .color(theme.text_faint),
     );
 }
 
 fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     match &state.config.model {
         Some(m) => {
             card(theme, ui, |ui| {
                 ui.label(
-                    RichText::new("Effective model")
+                    RichText::new(t.effective_model)
                         .color(theme.text_dim)
                         .small(),
                 );
                 ui.label(RichText::new(&m.id).strong().color(theme.text).size(18.0));
                 ui.label(
-                    RichText::new(format!("resolved from: {}", m.source.label()))
+                    RichText::new(t.resolved_from(m.source.label()))
                         .small()
                         .color(theme.text_faint),
                 );
                 if let Some(url) = &m.base_url {
                     ui.label(
-                        RichText::new(format!("custom endpoint: {url}"))
+                        RichText::new(t.custom_endpoint(url))
                             .small()
                             .color(theme.accent),
                     );
                 }
                 if m.has_auth_token {
                     ui.label(
-                        RichText::new("auth token: present (from environment)")
+                        RichText::new(t.auth_token_present())
                             .small()
                             .color(theme.text_faint),
                     );
                 }
                 if let Some(sfm) = &m.small_fast_model {
                     ui.label(
-                        RichText::new(format!("small/fast model: {sfm}"))
+                        RichText::new(t.small_fast_model(sfm))
                             .small()
                             .color(theme.text_faint),
                     );
                 }
             });
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("Note: the model actually used by a live session is reported by the session's init message and shown in the session view.")
-                    .small()
-                    .color(theme.text_faint),
-            );
+            ui.label(RichText::new(t.model_note).small().color(theme.text_faint));
         }
         None => {
+            ui.label(RichText::new(t.no_model_override).color(theme.text_dim));
             ui.label(
-                RichText::new("No model override found — claude-cli will use its default.")
-                    .color(theme.text_dim),
-            );
-            ui.label(
-                RichText::new("Sources checked: ANTHROPIC_MODEL, CLAUDE_CODE_USE_BEDROCK/VERTEX, settings.json \"model\"")
+                RichText::new(t.model_sources_checked)
                     .small()
                     .color(theme.text_faint),
             );
@@ -335,7 +297,7 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     ui.add_space(8.0);
     ui.label(
-        RichText::new("Models seen in your sessions")
+        RichText::new(t.models_seen_in_sessions)
             .color(theme.text_dim)
             .small(),
     );
@@ -348,7 +310,7 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     seen.sort();
     seen.dedup();
     if seen.is_empty() {
-        empty(theme, ui, "models in sessions");
+        empty(theme, ui, t.no_models_in_sessions_found);
     } else {
         for m in seen {
             ui.label(RichText::new(format!("· {m}")).color(theme.text));
@@ -357,9 +319,10 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn skills(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let skills = state.ecosystem.skills.clone();
     if skills.is_empty() {
-        return empty(theme, ui, "skills");
+        return empty(theme, ui, t.no_skills_found);
     }
     for s in &skills {
         card(theme, ui, |ui| {
@@ -383,9 +346,10 @@ fn skills(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let servers = state.ecosystem.mcp.clone();
     if servers.is_empty() {
-        return empty(theme, ui, "MCP servers");
+        return empty(theme, ui, t.no_mcp_found);
     }
     for s in &servers {
         card(theme, ui, |ui| {
@@ -406,17 +370,14 @@ fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         });
         ui.add_space(4.0);
     }
-    ui.label(
-        RichText::new("Live connection status is shown for sessions you start from the GUI (from the init message).")
-            .small()
-            .color(theme.text_faint),
-    );
+    ui.label(RichText::new(t.mcp_note).small().color(theme.text_faint));
 }
 
 fn plugins(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let plugins = state.ecosystem.plugins.clone();
     if plugins.is_empty() {
-        return empty(theme, ui, "plugins");
+        return empty(theme, ui, t.no_plugins_found);
     }
     for p in &plugins {
         card(theme, ui, |ui| {
@@ -437,9 +398,10 @@ fn plugins(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 fn commands(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let cmds = state.ecosystem.commands.clone();
     if cmds.is_empty() {
-        return empty(theme, ui, "custom commands");
+        return empty(theme, ui, t.no_commands_found);
     }
     for c in &cmds {
         ui.horizontal(|ui| {
@@ -454,16 +416,17 @@ fn commands(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         ui.add_space(3.0);
     }
     ui.label(
-        RichText::new("Built-in slash commands are listed by the CLI in live sessions.")
+        RichText::new(t.commands_note)
             .small()
             .color(theme.text_faint),
     );
 }
 
 fn subagents(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     let agents = state.ecosystem.subagents.clone();
     if agents.is_empty() {
-        return empty(theme, ui, "subagents");
+        return empty(theme, ui, t.no_subagents_found);
     }
     for a in &agents {
         ui.horizontal(|ui| {
@@ -483,11 +446,12 @@ fn hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
 /// The hooks configured in merged settings (what *can* fire).
 fn configured_hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
-    ui.label(RichText::new("Configured").strong().color(theme.text));
+    let t = state.t();
+    ui.label(RichText::new(t.hooks_configured).strong().color(theme.text));
     ui.add_space(2.0);
     let hooks = state.ecosystem.hooks.clone();
     if hooks.is_empty() {
-        empty(theme, ui, "hooks");
+        empty(theme, ui, t.no_hooks_found);
         return;
     }
     for h in &hooks {
@@ -515,10 +479,15 @@ fn configured_hooks(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 /// the debug pane: the CLI records hook executions as transcript lines
 /// (`system/subtype:*hook*`, `attachment/type:hook_success`).
 fn recent_hook_activity(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     ui.add_space(10.0);
-    ui.label(RichText::new("Recent activity").strong().color(theme.text));
     ui.label(
-        RichText::new("Hook runs recorded in open sessions and live chats")
+        RichText::new(t.hooks_recent_activity)
+            .strong()
+            .color(theme.text),
+    );
+    ui.label(
+        RichText::new(t.hooks_recent_hint)
             .small()
             .color(theme.text_faint),
     );
@@ -527,7 +496,7 @@ fn recent_hook_activity(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) 
     let rows = hook_activity_rows(state);
     if rows.is_empty() {
         ui.label(
-            RichText::new("No hook runs recorded yet — open a session with hook activity.")
+            RichText::new(t.no_hook_runs)
                 .small()
                 .color(theme.text_faint),
         );
@@ -616,13 +585,14 @@ fn short_time(ts: &str) -> String {
 /// once on demand with a synthetic input payload (the same shape the CLI
 /// pipes in), so hook authors can iterate without a live session.
 fn statusline_preview(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     ui.add_space(10.0);
-    ui.label(RichText::new("Statusline").strong().color(theme.text));
+    ui.label(RichText::new(t.statusline).strong().color(theme.text));
     ui.add_space(2.0);
     let statusline = state.config.settings.get("statusLine").cloned();
     let Some(statusline) = statusline else {
         ui.label(
-            RichText::new("No statusLine configured in settings.")
+            RichText::new(t.no_statusline)
                 .small()
                 .color(theme.text_faint),
         );
@@ -631,7 +601,7 @@ fn statusline_preview(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let command = statusline.get("command").and_then(|v| v.as_str());
     let Some(command) = command else {
         ui.label(
-            RichText::new("statusLine has no command entry.")
+            RichText::new(t.statusline_no_command)
                 .small()
                 .color(theme.text_faint),
         );
@@ -643,7 +613,7 @@ fn statusline_preview(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             .small()
             .color(theme.text_dim),
     );
-    if ui.button("Run preview").clicked() {
+    if ui.button(t.run_preview).clicked() {
         let input = statusline_input(state);
         match run_statusline(command, &input) {
             Ok(out) => {
@@ -661,7 +631,7 @@ fn statusline_preview(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     if let Some(out) = &state.hooks_ui.preview {
         ui.label(
-            RichText::new("Preview (first render):")
+            RichText::new(t.preview_first_render)
                 .small()
                 .color(theme.text_faint),
         );
@@ -814,6 +784,7 @@ fn perm_scope_target(
 }
 
 fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     // Default scope on first open: the active session's project if it is
     // in the index, else the first indexed project, else user settings.
     if state.permissions_ui.scope.is_none() {
@@ -837,7 +808,7 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     let scope = state.permissions_ui.scope.unwrap_or(PermScope::User);
     let Some((_, target)) = perm_scope_target(state, scope) else {
-        empty(theme, ui, "project no longer indexed — pick another scope");
+        empty(theme, ui, t.perm_scope_gone);
         return;
     };
 
@@ -857,23 +828,20 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     // Scope picker.
     let mut picked: Option<PermScope> = None;
     let selected = match scope {
-        PermScope::User => "User settings".to_string(),
+        PermScope::User => t.user_settings_label.to_string(),
         PermScope::Project(i) => state
             .index
             .projects
             .get(i)
             .map(|p| p.path.display().to_string())
-            .unwrap_or_else(|| "(gone)".into()),
+            .unwrap_or_else(|| t.perm_gone.into()),
     };
     egui::ComboBox::from_id_salt("perm_scope")
         .selected_text(selected)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             if ui
-                .selectable_label(
-                    matches!(scope, PermScope::User),
-                    "User settings (~/.claude/settings.json)",
-                )
+                .selectable_label(matches!(scope, PermScope::User), t.user_settings_combo)
                 .clicked()
             {
                 picked = Some(PermScope::User);
@@ -882,7 +850,7 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 if ui
                     .selectable_label(
                         matches!(scope, PermScope::Project(j) if j == i),
-                        format!("{}  (.claude/settings.local.json)", p.path.display()),
+                        t.project_scope_label(&p.path.display().to_string()),
                     )
                     .clicked()
                 {
@@ -895,12 +863,9 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 
     ui.label(
-        RichText::new(format!(
-            "{}  —  saving preserves all other settings; the previous file is kept as .bak",
-            target.display()
-        ))
-        .small()
-        .color(theme.text_faint),
+        RichText::new(t.perm_save_note(&target.display().to_string()))
+            .small()
+            .color(theme.text_faint),
     );
     ui.add_space(6.0);
 
@@ -909,19 +874,15 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
     // The three rule lists.
     let lists: [(&str, egui::Color32, &mut Vec<String>); 3] = [
-        (
-            "Allow — run without asking",
-            theme.success,
-            &mut perms.draft.allow,
-        ),
-        ("Ask — always confirm", theme.warning, &mut perms.draft.ask),
-        ("Deny — never run", theme.tool_error, &mut perms.draft.deny),
+        (t.perm_allow_list, theme.success, &mut perms.draft.allow),
+        (t.perm_ask_list, theme.warning, &mut perms.draft.ask),
+        (t.perm_deny_list, theme.tool_error, &mut perms.draft.deny),
     ];
     for (title, color, rules) in lists {
         card(theme, ui, |ui| {
             ui.label(RichText::new(title).small().strong().color(color));
             if rules.is_empty() {
-                ui.label(RichText::new("(no rules)").small().color(theme.text_faint));
+                ui.label(RichText::new(t.no_rules).small().color(theme.text_faint));
             }
             let mut to_remove = None;
             for (i, r) in rules.iter().enumerate() {
@@ -929,7 +890,7 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     ui.label(RichText::new(r).color(theme.text));
                     if ui
                         .small_button(RichText::new("×").color(theme.text_dim))
-                        .on_hover_text("remove rule")
+                        .on_hover_text(t.remove_rule)
                         .clicked()
                     {
                         to_remove = Some(i);
@@ -945,17 +906,17 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
     // Add a rule: validated text field + target list.
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Add rule:").small().color(theme.text_dim));
+        ui.label(RichText::new(t.add_rule).small().color(theme.text_dim));
         let add = ui.add(
             egui::TextEdit::singleline(&mut perms.add_input)
-                .hint_text("Bash(npm run test:*)")
+                .hint_text(t.add_rule_hint)
                 .desired_width((ui.available_width() - 220.0).max(80.0)),
         );
         if add.changed() {
             perms.add_error = None;
         }
         let entered = add.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if (entered || ui.small_button("Add").clicked()) && !perms.add_input.trim().is_empty() {
+        if (entered || ui.small_button(t.add_btn).clicked()) && !perms.add_input.trim().is_empty() {
             let rule = perms.add_input.trim().to_string();
             let dup = perms
                 .draft
@@ -965,9 +926,9 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 .chain(&perms.draft.ask)
                 .any(|r| r == &rule);
             if !aig_core::valid_permission_rule(&rule) {
-                perms.add_error = Some(format!("invalid rule: {rule:?}"));
+                perms.add_error = Some(t.invalid_rule(&rule));
             } else if dup {
-                perms.add_error = Some(format!("already listed: {rule}"));
+                perms.add_error = Some(t.already_listed(&rule));
             } else {
                 perms.draft.allow.push(rule);
                 perms.add_input.clear();
@@ -986,7 +947,7 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     if dirty {
         card(theme, ui, |ui| {
             ui.label(
-                RichText::new("Saving will change:")
+                RichText::new(t.saving_will_change)
                     .small()
                     .strong()
                     .color(theme.text_dim),
@@ -1016,21 +977,21 @@ fn permissions(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
+        if ui.add_enabled(dirty, egui::Button::new(t.save)).clicked() {
             match perm_save(state, scope) {
                 Ok(()) => {
-                    state.status = format!("saved {}", target.display());
+                    state.status = t.saved_status(&target.display().to_string());
                 }
                 Err(e) => state.permissions_ui.save_error = Some(e),
             }
         }
-        if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+        if ui.add_enabled(dirty, egui::Button::new(t.revert)).clicked() {
             state.permissions_ui.draft = state.permissions_ui.original.clone();
             state.permissions_ui.add_error = None;
         }
         if dirty {
             ui.label(
-                RichText::new("unsaved changes")
+                RichText::new(t.unsaved_changes)
                     .small()
                     .color(theme.warning),
             );
@@ -1070,12 +1031,13 @@ fn perm_save(state: &mut AigState, scope: PermScope) -> Result<(), String> {
 }
 
 fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     if state.settings_editor.is_some() {
         let outcome = {
             let Some(editor) = state.settings_editor.as_mut() else {
                 return;
             };
-            settings_editor_ui(ui, theme, &state.paths, editor)
+            settings_editor_ui(ui, theme, &state.paths, editor, t)
         };
         match outcome {
             EditorOutcome::Saved => {
@@ -1089,7 +1051,7 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 
     ui.label(
-        RichText::new("Merged effective settings (user + project + local).")
+        RichText::new(t.settings_merged_note)
             .small()
             .color(theme.text_faint),
     );
@@ -1099,7 +1061,7 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button("Edit user settings…").clicked() {
+        if ui.button(t.edit_user_settings).clicked() {
             let raw = std::fs::read_to_string(state.paths.user_settings())
                 .unwrap_or_else(|_| "{}".to_string());
             let pretty = serde_json::from_str::<serde_json::Value>(&raw)
@@ -1140,21 +1102,19 @@ fn settings_editor_ui(
     theme: &Theme,
     paths: &aig_core::ClaudePaths,
     editor: &mut SettingsEditor,
+    t: &'static crate::i18n::Strings,
 ) -> EditorOutcome {
     let mut outcome = EditorOutcome::None;
     ui.label(
-        RichText::new(format!(
-            "Editing {}  —  the previous version is backed up to settings.json.bak on save",
-            paths.user_settings().display()
-        ))
-        .small()
-        .color(theme.text_faint),
+        RichText::new(t.editing_note(&paths.user_settings().display().to_string()))
+            .small()
+            .color(theme.text_faint),
     );
     ui.add_space(4.0);
 
     let validation = match serde_json::from_str::<serde_json::Value>(&editor.draft) {
-        Err(e) => Some(format!("invalid JSON: {e}")),
-        Ok(v) if !v.is_object() => Some("settings must be a JSON object".to_string()),
+        Err(e) => Some(t.invalid_json(&e.to_string())),
+        Ok(v) if !v.is_object() => Some(t.must_be_json_object.to_string()),
         Ok(_) => None,
     };
     let changed = editor.draft != editor.original;
@@ -1176,14 +1136,14 @@ fn settings_editor_ui(
         }
         None => {
             if !changed {
-                ui.label(RichText::new("unchanged").small().color(theme.text_faint));
+                ui.label(RichText::new(t.unchanged).small().color(theme.text_faint));
             }
         }
     });
     ui.horizontal(|ui| {
         let can_save = validation.is_none() && changed;
         if ui
-            .add_enabled(can_save, egui::Button::new("Save"))
+            .add_enabled(can_save, egui::Button::new(t.save))
             .clicked()
         {
             match aig_core::config::write_user_settings(paths, &editor.draft) {
@@ -1191,10 +1151,10 @@ fn settings_editor_ui(
                 Ok(()) => outcome = EditorOutcome::Saved,
             }
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button(t.cancel).clicked() {
             outcome = EditorOutcome::Cancelled;
         }
-        if changed && ui.button("Reset draft").clicked() {
+        if changed && ui.button(t.reset_draft).clicked() {
             editor.draft.clone_from(&editor.original);
         }
     });
@@ -1205,15 +1165,16 @@ fn settings_editor_ui(
 }
 
 fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
     card(theme, ui, |ui| {
         ui.label(RichText::new("AIG").strong().size(18.0).color(theme.text));
         ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(theme.text_dim));
         ui.add_space(6.0);
         ui.label(
             RichText::new(if state.claude_found {
-                "claude CLI: found"
+                t.claude_cli_found
             } else {
-                "claude CLI: NOT found on PATH"
+                t.claude_cli_not_found
             })
             .color(if state.claude_found {
                 theme.success
@@ -1226,7 +1187,7 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         }
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Data locations")
+            RichText::new(t.data_locations)
                 .small()
                 .color(theme.text_dim),
         );
@@ -1257,7 +1218,7 @@ mod tests {
         let theme = aig_render::ThemePreference::Dark.theme();
         theme.apply(&ctx);
 
-        let window_id = egui::Id::new("Preferences — Ecosystem Inspector");
+        let window_id = egui::Id::new(crate::i18n::EN.prefs_title);
         let mut state = AigState {
             show_prefs: true,
             ..Default::default()
@@ -1268,8 +1229,9 @@ mod tests {
                 .expect("prefs window has no area state")
         };
 
+        let tabs = crate::i18n::EN.prefs_tabs;
         let mut sizes: Vec<egui::Rect> = Vec::new();
-        for tab in 0..TABS.len() {
+        for tab in 0..tabs.len() {
             state.prefs_tab = tab;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 show(&mut state, ctx, &theme);
@@ -1280,7 +1242,7 @@ mod tests {
 
         // Run one extra frame on each tab to let auto-size settle, then all
         // rects must still be identical.
-        for tab in 0..TABS.len() {
+        for tab in 0..tabs.len() {
             state.prefs_tab = tab;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 show(&mut state, ctx, &theme);
@@ -1289,12 +1251,15 @@ mod tests {
                 window_rect(&ctx),
                 sizes[tab],
                 "prefs window resized on tab {tab} ({})",
-                TABS[tab]
+                tabs[tab]
             );
         }
 
         // Theme tab is present and selectable themes don't panic when chosen.
-        state.prefs_tab = TABS.iter().position(|t| *t == "Theme").unwrap();
+        state.prefs_tab = tabs
+            .iter()
+            .position(|name| *name == "Theme")
+            .expect("Theme tab missing from the EN table");
         for pref in aig_render::BUILTIN_THEMES {
             state.theme_pref = *pref;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -1322,7 +1287,11 @@ mod scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
-        state.prefs_tab = TABS.iter().position(|t| *t == "Settings").unwrap(); // Settings
+        state.prefs_tab = crate::i18n::EN
+            .prefs_tabs
+            .iter()
+            .position(|name| *name == "Settings")
+            .expect("Settings tab missing from the EN table");
         state
     }
 
@@ -1426,10 +1395,14 @@ mod window_scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
-        state.prefs_tab = TABS.iter().position(|t| *t == "Settings").unwrap(); // Settings
+        state.prefs_tab = crate::i18n::EN
+            .prefs_tabs
+            .iter()
+            .position(|name| *name == "Settings")
+            .expect("Settings tab missing from the EN table");
 
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
-        let window_id = egui::Id::new("Preferences — Ecosystem Inspector");
+        let window_id = egui::Id::new(crate::i18n::EN.prefs_title);
 
         // Frame 1: window appears, no wheel; marker must start below the fold.
         let input = egui::RawInput {
