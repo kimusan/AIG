@@ -245,6 +245,16 @@ pub struct AigState {
     /// confirmation modal ("detach / stop / cancel") is open for it.
     /// Index into `chats`.
     pub close_confirm: Option<usize>,
+    /// Next stable chat id (`ChatTab::id`); counts up monotonically.
+    pub next_chat_id: u64,
+    /// System tray availability for the Preferences row; refreshed each
+    /// frame by the app layer (tests never start a tray, so it stays
+    /// `Starting` there).
+    pub tray_status: crate::tray::TrayStatus,
+    /// Keep running in the tray after the window closes (persisted in
+    /// AppConfig as `closeToTray`; only takes effect with an active
+    /// tray backend).
+    pub close_to_tray: bool,
 }
 
 impl AigState {
@@ -391,6 +401,24 @@ impl AigState {
         self.chats
             .iter()
             .position(|c| c.session_id.as_deref() == Some(session_id))
+    }
+
+    /// Attach a freshly created chat tab: assigns its stable id and
+    /// makes it the active view. Returns its index.
+    pub fn push_chat(&mut self, mut tab: crate::chat::ChatTab) -> usize {
+        tab.id = self.next_chat_id;
+        self.next_chat_id += 1;
+        self.chats.push(tab);
+        let idx = self.chats.len() - 1;
+        self.active_chat = Some(idx);
+        self.active_session = None;
+        idx
+    }
+
+    /// Locate a chat by its stable id (tray commands arrive with ids;
+    /// indices shift as tabs come and go).
+    pub fn chat_by_id(&self, id: u64) -> Option<usize> {
+        self.chats.iter().position(|c| c.id == id)
     }
 
     /// Move a running chat to the background: it loses its tab but keeps

@@ -18,6 +18,7 @@ mod prefs;
 mod search_worker;
 mod sidebar;
 mod state;
+mod tray;
 mod watcher;
 
 fn main() -> anyhow::Result<()> {

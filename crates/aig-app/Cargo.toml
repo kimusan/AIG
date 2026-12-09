@@ -23,3 +23,14 @@ rfd = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 notify-rust = "4.19.0"
+
+# System tray (roadmap 26), per platform: ksni on Linux is pure Rust and
+# talks DBus — it fails gracefully at runtime when no StatusNotifierWatcher
+# exists (the app then reports "tray unavailable" in Preferences). On
+# Windows, tray-icon wraps the native Shell_NotifyIcon API. Each is
+# cfg-gated so neither affects the other platform's build.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "0.28"

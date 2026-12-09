@@ -19,6 +19,9 @@ pub struct PendingPermission {
 }
 
 pub struct ChatTab {
+    /// Stable identity across tab-index shifts (tray commands, roadmap
+    /// 26). Assigned by the app when the tab is created; never reused.
+    pub id: u64,
     pub title: String,
     pub cwd: Option<std::path::PathBuf>,
     pub driver: DriverHandle,
@@ -69,6 +72,7 @@ impl ChatTab {
         let driver = Driver::spawn(opts)?;
         let history = InputHistory::load(cwd.as_deref());
         Ok(ChatTab {
+            id: 0,
             title,
             cwd,
             driver,

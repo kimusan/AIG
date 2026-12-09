@@ -26,6 +26,15 @@ pub struct AigApp {
     /// Override for the claude binary the drivers spawn (tests use a
     /// stand-in like /bin/cat); None = auto-detect the real CLI.
     claude_path: Option<std::path::PathBuf>,
+    /// System tray (roadmap 26): detached sessions + show/quit, started
+    /// lazily on the first real frame (never in tests, which drive
+    /// `run()` directly).
+    tray: Option<crate::tray::Tray>,
+    /// The window is hidden to the tray (close was intercepted).
+    hidden_in_tray: bool,
+    /// A tray "Quit" (or the second close while hidden) is in flight;
+    /// the next close request must not be cancelled again.
+    quitting: bool,
 }
 
 impl AigApp {
@@ -44,6 +53,7 @@ impl AigApp {
         let app_config = crate::app_config::AppConfig::load();
         state.theme_pref = app_config.theme;
         state.notify_on_attention = app_config.notify_on_attention;
+        state.close_to_tray = app_config.close_to_tray;
         state.message_filter = crate::chat_ui::MessageFilter::from_keys(
             app_config.hidden_message_types.iter().map(String::as_str),
         );
@@ -82,17 +92,106 @@ impl AigApp {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         }
     }
 
     fn current_theme_pref(&self) -> ThemePreference {
         self.state.theme_pref
     }
+
+    /// Publish the background-session snapshot to the tray and apply any
+    /// commands the tray user picked. Runs before `run()` each frame so
+    /// menu actions (open/stop/show/quit) take effect immediately.
+    fn tray_tick(&mut self, ctx: &egui::Context) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let sessions: Vec<crate::tray::TraySession> = self
+            .state
+            .chats
+            .iter()
+            .filter(|c| c.detached)
+            .map(|c| crate::tray::TraySession {
+                id: c.id,
+                title: c.title.clone(),
+                running: c.busy,
+            })
+            .collect();
+        tray.sync_sessions(sessions);
+
+        // Mirror availability + the preference into the state for the
+        // Preferences window (same pattern as notify_on_attention).
+        self.state.tray_status = tray.status();
+
+        for cmd in tray.poll() {
+            match cmd {
+                crate::tray::TrayCommand::Show => self.show_from_tray(ctx),
+                crate::tray::TrayCommand::Quit => {
+                    self.quitting = true;
+                    for chat in &mut self.state.chats {
+                        chat.stop();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                crate::tray::TrayCommand::OpenChat(id) => {
+                    if let Some(i) = self.state.chat_by_id(id) {
+                        self.state.reattach_chat(i);
+                        self.show_from_tray(ctx);
+                    }
+                }
+                crate::tray::TrayCommand::StopChat(id) => {
+                    if let Some(i) = self.state.chat_by_id(id) {
+                        self.state.close_chat(i);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Un-hide and focus the main window (tray "Show AIG" / icon click /
+    /// opening a background session).
+    fn show_from_tray(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.hidden_in_tray = false;
+    }
 }
 
 impl eframe::App for AigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // System tray (roadmap 26): started here (and only here — tests
+        // drive `run()` directly and must not spawn DBus services).
+        if self.tray.is_none() {
+            self.tray = Some(crate::tray::Tray::start());
+        }
+        self.tray_tick(ctx);
+
         self.run(ctx);
+
+        // Close-to-tray: while the tray is available and enabled, a close
+        // request hides the window instead of quitting; "Quit" lives in
+        // the tray menu (and re-closing while hidden still quits below).
+        if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
+            let tray_active = matches!(
+                self.tray.as_ref().map(crate::tray::Tray::status),
+                Some(crate::tray::TrayStatus::Active)
+            );
+            if self.hidden_in_tray || !(tray_active && self.app_config.close_to_tray) {
+                self.quitting = true;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.hidden_in_tray = true;
+            }
+        }
+        // Hidden in the tray, the app must keep ticking on its own — no
+        // window events arrive to wake it.
+        if self.hidden_in_tray && !self.quitting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 }
 
@@ -237,6 +336,12 @@ impl AigApp {
         // Same persistence pattern for the notification preference.
         if self.app_config.notify_on_attention != self.state.notify_on_attention {
             self.app_config.notify_on_attention = self.state.notify_on_attention;
+            let _ = self.app_config.save();
+        }
+
+        // And for the close-to-tray preference.
+        if self.app_config.close_to_tray != self.state.close_to_tray {
+            self.app_config.close_to_tray = self.state.close_to_tray;
             let _ = self.app_config.save();
         }
 
@@ -897,9 +1002,7 @@ impl AigApp {
                     tab.input = text;
                     tab.send();
                 }
-                self.state.chats.push(tab);
-                self.state.active_chat = Some(self.state.chats.len() - 1);
-                self.state.active_session = None;
+                self.state.push_chat(tab);
                 Ok(())
             }
             Err(e) => Err(e.to_string()),
@@ -1232,6 +1335,9 @@ mod tests {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         };
         app.state.chats.push(chat);
         app.state.active_chat = Some(0);
@@ -1287,6 +1393,9 @@ mod tests {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         };
         // /bin/cat ignores --resume and exits at once: the spawn succeeds,
         // the prompt is written to its stdin, nothing crashes.
@@ -1359,6 +1468,9 @@ mod tests {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         };
         app.state.refresh();
         let summary = app.state.index.projects[0].sessions[0].clone();
@@ -1473,6 +1585,9 @@ mod tests {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         };
         app.state.chats.push(chat);
         app.state.active_chat = None; // background chat → welcome view
@@ -1572,6 +1687,9 @@ mod tests {
             show_compare_dialog: false,
             attention_requested: false,
             claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
         };
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());

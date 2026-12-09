@@ -167,6 +167,31 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                  default; the in-app attention badge and taskbar flash are \
                  always on.",
             );
+        ui.checkbox(&mut state.close_to_tray, "Keep running in the tray")
+            .on_hover_text(
+                "Closing the window hides it to the system tray instead of \
+                 quitting while detached sessions run; Quit then lives in \
+                 the tray menu. Needs a working tray (see below).",
+            );
+        ui.horizontal(|ui| {
+            ui.label("System tray:");
+            match &state.tray_status {
+                crate::tray::TrayStatus::Active => ui
+                    .label(RichText::new("active").color(theme.live))
+                    .on_hover_text("Background sessions appear in the tray menu"),
+                crate::tray::TrayStatus::Starting => {
+                    ui.label(RichText::new("starting…").color(theme.text_faint))
+                }
+                crate::tray::TrayStatus::Unavailable(reason) => ui
+                    .label(RichText::new(format!("unavailable — {reason}")).color(theme.warning))
+                    .on_hover_text(
+                        "On Linux the tray needs a StatusNotifierItem host \
+                     (KDE, XFCE and most desktops have one; GNOME needs \
+                     the AppIndicator extension). Everything else works \
+                     without it.",
+                    ),
+            };
+        });
     });
     ui.add_space(6.0);
     ui.label(RichText::new("Transcript").strong().color(theme.text));

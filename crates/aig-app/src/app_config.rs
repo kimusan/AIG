@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use aig_render::ThemePreference;
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppConfig {
     pub theme: ThemePreference,
     /// OS desktop notifications on attention (turn finished, watched
@@ -18,6 +18,23 @@ pub struct AppConfig {
     /// Message categories hidden from transcripts ("system", "thinking",
     /// "results", "commands"); empty = show everything.
     pub hidden_message_types: Vec<String>,
+    /// Closing the window hides it to the tray instead of quitting while
+    /// the tray backend is available (roadmap 26). Quit then lives in
+    /// the tray menu.
+    pub close_to_tray: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::default(),
+            notify_on_attention: false,
+            hidden_message_types: Vec::new(),
+            // Opt-out: with a working tray, hiding is the expected
+            // "keep my sessions running" behavior.
+            close_to_tray: true,
+        }
+    }
 }
 
 impl AppConfig {
@@ -73,6 +90,10 @@ impl AppConfig {
                         .collect()
                 })
                 .unwrap_or_default(),
+            close_to_tray: v
+                .get("closeToTray")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(true),
         }
     }
 
@@ -86,6 +107,7 @@ impl AppConfig {
             "theme": self.theme.key(),
             "notifyOnAttention": self.notify_on_attention,
             "hideMessageTypes": self.hidden_message_types,
+            "closeToTray": self.close_to_tray,
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -130,6 +152,7 @@ mod tests {
             theme: ThemePreference::SolarizedLight,
             notify_on_attention: true,
             hidden_message_types: vec!["system".into(), "results".into()],
+            close_to_tray: false,
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
@@ -156,6 +179,10 @@ mod tests {
         assert!(
             cfg.hidden_message_types.is_empty(),
             "missing key = everything visible"
+        );
+        assert!(
+            cfg.close_to_tray,
+            "missing key = close-to-tray enabled by default"
         );
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
