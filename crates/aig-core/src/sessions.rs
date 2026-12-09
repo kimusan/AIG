@@ -144,6 +144,11 @@ pub struct SessionStats {
     pub turns: u64,
     /// Tool calls by tool name.
     pub tool_uses: BTreeMap<String, u64>,
+    /// Tasks from the session's *latest* TodoWrite state that are still
+    /// open (status `pending` or `in_progress`) — the CLI's todo list is
+    /// rewritten whole on every call, so the last call is the current
+    /// state. 0 for sessions that never used the tool.
+    pub open_todos: u64,
     /// `"YYYY-MM-DD"` → cost that day, for the cost-per-day chart.
     pub cost_by_day: BTreeMap<String, f64>,
 }
@@ -751,8 +756,23 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         }
         if let Some(TranscriptContent::Assistant(blocks)) = &entry.content {
             for b in blocks {
-                if let ContentBlock::ToolUse { name, .. } = b {
+                if let ContentBlock::ToolUse { name, input, .. } = b {
                     *stats.tool_uses.entry(name.clone()).or_default() += 1;
+                    // TodoWrite rewrites the whole list on every call;
+                    // the latest state is the current one.
+                    if name == "TodoWrite" || name == "Todo" {
+                        if let Some(todos) = input.get("todos").and_then(|t| t.as_array()) {
+                            stats.open_todos = todos
+                                .iter()
+                                .filter(|td| {
+                                    !matches!(
+                                        td.get("status").and_then(|s| s.as_str()),
+                                        Some("completed") | Some("cancelled")
+                                    )
+                                })
+                                .count() as u64;
+                        }
+                    }
                 }
             }
         }
@@ -1008,6 +1028,60 @@ mod tests {
         // The snapshot lands on the day of the activity before it (the
         // cost-state line itself carries no ISO timestamp).
         assert_eq!(s.stats.cost_by_day.get("2026-11-25"), Some(&0.114_692));
+    }
+
+    /// The CLI's todo list is rewritten whole on every TodoWrite call, so
+    /// the *latest* call is the session's current state: open todos are
+    /// its pending/in_progress items, and completed/cancelled ones don't
+    /// count. A cost-state snapshot must not clobber the count.
+    #[test]
+    fn open_todos_reflect_latest_todowrite_state() {
+        let tmp = tempfile();
+        let dir = tmp.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s1","cwd":"/home/u/proj","uuid":"u1","timestamp":"2026-11-25T10:00:00.000Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                // First list: three tasks, all open.
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a1","timestamp":"2026-11-25T10:00:05.000Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[{"content":"a","status":"pending"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"}]}}]}}"#,
+                "\n",
+                // Second (latest) list: one completed, one in progress,
+                // one cancelled → 1 open.
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a2","timestamp":"2026-11-25T10:00:20.000Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"t2","name":"TodoWrite","input":{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"cancelled"}]}}]}}"#,
+                "\n",
+                // A cost-state snapshot (would zero a fresh stats struct).
+                r#"{"type":"cost-state","sessionId":"s1","totalCostUSD":0.01,"totalLinesAdded":0,"totalLinesRemoved":0,"modelUsage":{}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let index = SessionIndex::scan(&ClaudePaths::with_home(&tmp));
+        let s = &index.projects[0].sessions[0];
+        assert_eq!(s.stats.open_todos, 1, "latest TodoWrite state wins");
+        assert_eq!(s.stats.tool_uses.get("TodoWrite"), Some(&2));
+        assert!((s.stats.cost_usd - 0.01).abs() < 1e-9);
+    }
+
+    /// Sessions without TodoWrite calls report zero open todos.
+    #[test]
+    fn open_todos_zero_without_tool() {
+        let tmp = tempfile();
+        let dir = tmp.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s1","cwd":"/home/u/proj","uuid":"u1","timestamp":"2026-11-25T10:00:00.000Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a1","timestamp":"2026-11-25T10:00:05.000Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let index = SessionIndex::scan(&ClaudePaths::with_home(&tmp));
+        assert_eq!(index.projects[0].sessions[0].stats.open_todos, 0);
     }
 
     #[test]

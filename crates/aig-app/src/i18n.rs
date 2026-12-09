@@ -566,6 +566,13 @@ impl Strings {
         }
     }
 
+    pub fn n_open_todos(&self, n: u64) -> String {
+        match self.lang {
+            Lang::Ko => format!("할 일 {n}개 열림"),
+            _ => format!("{n} open TODOs"),
+        }
+    }
+
     // --- preferences (ecosystem inspector) ---
 
     pub fn resolved_from(&self, source: &str) -> String {

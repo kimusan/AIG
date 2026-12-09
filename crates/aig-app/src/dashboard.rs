@@ -39,6 +39,9 @@ pub struct ProjectRollup {
     pub cost_usd: f64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Tasks still open (pending/in_progress) in the project's latest
+    /// TodoWrite states, summed over sessions.
+    pub open_todos: u64,
     /// Newest activity timestamp in the project (ISO string).
     pub last_activity: Option<String>,
 }
@@ -79,6 +82,7 @@ pub fn aggregate(index: &SessionIndex) -> DashboardData {
             for (tool, count) in &stats.tool_uses {
                 *tools.entry(tool.clone()).or_default() += count;
             }
+            rollup.open_todos += stats.open_todos;
             if rollup
                 .last_activity
                 .as_ref()
@@ -315,6 +319,9 @@ fn project_cards(
                     ui.weak(
                         t.tokens_in_out(&fmt_count(p.input_tokens), &fmt_count(p.output_tokens)),
                     );
+                    if p.open_todos > 0 {
+                        ui.weak(t.n_open_todos(p.open_todos));
+                    }
                     if let Some(last) = &p.last_activity {
                         ui.weak(t.last_active(last));
                     }
@@ -409,6 +416,15 @@ mod tests {
     }
 
     fn stats(cost: f64, by_day: &[(&str, f64)], tools: &[(&str, u64)]) -> SessionStats {
+        stats_todos(cost, by_day, tools, 0)
+    }
+
+    fn stats_todos(
+        cost: f64,
+        by_day: &[(&str, f64)],
+        tools: &[(&str, u64)],
+        open_todos: u64,
+    ) -> SessionStats {
         SessionStats {
             cost_usd: cost,
             cost_by_day: by_day
@@ -416,6 +432,7 @@ mod tests {
                 .map(|(d, c)| ((*d).to_string(), *c))
                 .collect::<BTreeMap<_, _>>(),
             tool_uses: tools.iter().map(|(t, n)| ((*t).to_string(), *n)).collect(),
+            open_todos,
             ..Default::default()
         }
     }
@@ -428,12 +445,17 @@ mod tests {
                     vec![
                         session(
                             "s1",
-                            stats(1.0, &[("2026-12-08", 1.0)], &[("Read", 3), ("Bash", 1)]),
+                            stats_todos(
+                                1.0,
+                                &[("2026-12-08", 1.0)],
+                                &[("Read", 3), ("Bash", 1)],
+                                2,
+                            ),
                             Some("2026-12-08T10:00:00.000Z"),
                         ),
                         session(
                             "s2",
-                            stats(0.5, &[("2026-12-07", 0.5)], &[("Bash", 2)]),
+                            stats_todos(0.5, &[("2026-12-07", 0.5)], &[("Bash", 2)], 1),
                             Some("2026-12-07T09:00:00.000Z"),
                         ),
                     ],
@@ -482,6 +504,17 @@ mod tests {
             alpha.last_activity.as_deref(),
             Some("2026-12-08T10:00:00.000Z")
         );
+    }
+
+    /// Open todos sum across a project's sessions (item 29's deferred
+    /// count); projects with none keep 0 so cards stay uncluttered.
+    #[test]
+    fn project_rollups_sum_open_todos() {
+        let d = aggregate(&index());
+        let alpha = &d.project_rollups[1];
+        assert_eq!(alpha.open_todos, 3, "sums across s1 (2) and s2 (1)");
+        let beta = &d.project_rollups[0];
+        assert_eq!(beta.open_todos, 0, "no TodoWrite usage = zero");
     }
 
     #[test]
