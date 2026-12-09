@@ -12,6 +12,7 @@ pub enum PaletteAction {
     Preferences,
     ToggleTheme,
     Refresh,
+    Dashboard,
     OpenSession(String),
 }
 
@@ -44,6 +45,11 @@ pub fn build_items(state: &AigState) -> Vec<PaletteItem> {
             label: "Refresh sessions".into(),
             hint: "rescan ~/.claude".into(),
             action: PaletteAction::Refresh,
+        },
+        PaletteItem {
+            label: "Dashboard".into(),
+            hint: "usage analytics across projects".into(),
+            action: PaletteAction::Dashboard,
         },
     ];
 

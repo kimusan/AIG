@@ -9,6 +9,7 @@ mod app;
 mod app_config;
 mod chat;
 mod chat_ui;
+mod dashboard;
 mod fold_store;
 mod input_history;
 mod palette;

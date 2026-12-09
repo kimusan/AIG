@@ -222,6 +222,9 @@ pub struct AigState {
     /// sessions that grew while out of view. The app layer drains this to
     /// fire desktop notifications; in-app badges are handled separately.
     pub attention_events: Vec<(String, String)>,
+    /// The multi-project dashboard is showing in the central area (it is
+    /// just another central view; opening any session or chat closes it).
+    pub dashboard_open: bool,
 }
 
 impl AigState {
@@ -313,8 +316,10 @@ impl AigState {
     pub fn open_session(&mut self, summary: aig_core::SessionSummary) {
         let i = self.ensure_session_open(summary);
         self.active_session = Some(i);
-        // Opening/activating a session exits split-compare mode.
+        // Opening/activating a session exits split-compare mode and the
+        // dashboard (it replaces the central view).
         self.split = None;
+        self.dashboard_open = false;
     }
 
     /// Open (or switch to) a session and jump to one of its entries —
@@ -324,6 +329,7 @@ impl AigState {
         let i = self.ensure_session_open(summary);
         self.active_session = Some(i);
         self.split = None;
+        self.dashboard_open = false;
         if let Some(open) = self.open_sessions.get_mut(i) {
             open.highlight = Some(entry_uuid);
             open.jump_pending = true;

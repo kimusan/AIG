@@ -164,9 +164,9 @@ enum AppEvent {
 **Tier 2 — Depth**
 25. Token-level streaming (`--include-partial-messages`) with smooth progressive rendering
 26. Background/detached session management (start, monitor, kill from tray)
-27. Offline session analytics: cost/day, tokens by project, tool-usage histogram
+27. Offline session analytics: cost/day, tokens by project, tool-usage histogram — **done**: `SessionStats` extracted per session during the index scan (`cost-state` snapshots — the CLI's cumulative accounting with `totalCostUSD`/`modelUsage`/`totalLinesAdded` — override per-turn `result`-line sums when present; tool calls from `tool_use` blocks) and aggregated into the Dashboard (roadmap 29)
 28. Bookmarks/pins on messages; per-session notes
-29. Multi-project dashboard (cards per project: last activity, spend, open TODOs)
+29. Multi-project dashboard (cards per project: last activity, spend, open TODOs) — **done**: Dashboard central view (palette action + welcome-screen button): headline spend/token/code-line totals, cost-per-day bar chart (hover for exact day), tool-usage histogram, per-project cards (sessions, spend, tokens, last activity) sorted by spend. Open-TODO counts are not included — that needs a transcript-content scan, deferred alongside per-session notes (roadmap 28). Everything renders inside windows down to ~200px (labels truncate, rows wrap)
 30. i18n (en + ko initial), accessibility pass (screen-reader labels, high-contrast theme, font scaling), portable mode (portable config dir)
 31. Optional update checker (opt-in, privacy-respecting)
 

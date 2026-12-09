@@ -4,7 +4,7 @@ use egui::{Key, RichText};
 
 use aig_render::{Theme, ThemePreference};
 
-use crate::{chat_ui, palette, prefs, sidebar, state::AigState, watcher};
+use crate::{chat_ui, dashboard, palette, prefs, sidebar, state::AigState, watcher};
 
 pub struct AigApp {
     state: AigState,
@@ -337,6 +337,12 @@ impl AigApp {
                 return;
             }
         }
+        // The dashboard is just another central view; live chats keep
+        // precedence (a running turn is never hidden by a view switch).
+        if self.state.dashboard_open {
+            dashboard::show(ui, &self.theme, &self.state.index);
+            return;
+        }
         // Split-compare view: two open sessions side by side.
         if let Some((li, ri)) = self.state.split {
             let n = self.state.open_sessions.len();
@@ -621,6 +627,12 @@ impl AigApp {
                 };
             }
             A::Refresh => self.state.refresh(),
+            A::Dashboard => {
+                self.state.active_chat = None;
+                self.state.active_session = None;
+                self.state.split = None;
+                self.state.dashboard_open = true;
+            }
             A::OpenSession(id) => {
                 let summary = self
                     .state
@@ -794,6 +806,17 @@ impl AigApp {
                 })
                 .color(self.theme.text_faint),
             );
+            ui.add_space(12.0);
+            if ui
+                .button("Open the dashboard")
+                .on_hover_text("Usage analytics across all projects: cost per day, tokens, tools")
+                .clicked()
+            {
+                self.state.active_chat = None;
+                self.state.active_session = None;
+                self.state.split = None;
+                self.state.dashboard_open = true;
+            }
         });
     }
 }
@@ -812,8 +835,10 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             {
                 state.active_session = Some(i);
                 state.active_chat = None;
-                // Clicking a tab focuses it; that leaves split mode.
+                // Clicking a tab focuses it; that leaves split mode and
+                // the dashboard.
                 state.split = None;
+                state.dashboard_open = false;
             }
             if s.needs_attention && !selected {
                 ui.label(RichText::new("●").small().color(theme.warning))
@@ -841,6 +866,7 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             {
                 state.active_chat = Some(i);
                 state.active_session = None;
+                state.dashboard_open = false;
             }
             if c.needs_attention && !selected {
                 let badge = if c.unseen_turns > 1 {
