@@ -25,122 +25,129 @@ pub fn show_session(
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
     // the toolbar/transcript above can never push it off-screen.
-    egui::TopBottomPanel::bottom(
-        egui::Id::new("session_composer_panel").with(&session.summary.session_id),
-    )
-    .frame(egui::Frame::NONE)
-    .resizable(false)
-    .show_inside(ui, |ui| {
-        ui.add_space(4.0);
-        ui.separator();
+    // opencode sessions don't get the claude-resume composer — that
+    // composer would spawn `claude --resume` on a session claude never
+    // wrote. (Live opencode chat arrives with its own API-driven
+    // composer.)
+    if session.summary.backend == aig_core::Backend::Claude {
+        egui::TopBottomPanel::bottom(
+            egui::Id::new("session_composer_panel").with(&session.summary.session_id),
+        )
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .show_inside(ui, |ui| {
+            ui.add_space(4.0);
+            ui.separator();
 
-        // Multi-line composer: Enter resumes this session live (claude
-        // --resume, same session id — the transcript keeps growing) and
-        // delivers the typed prompt; Shift+Enter adds a line.
-        let mut send_clicked = false;
-        attachment_row(
-            ui,
-            theme,
-            t,
-            &mut session.attachments,
-            session.attach_error.as_deref(),
-        );
-        let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
-        let output = egui::TextEdit::multiline(&mut session.composer_input)
-            .id(input_id)
-            .hint_text(t.resume_hint)
-            .desired_rows(4)
-            .desired_width(ui.available_width())
-            .show(ui);
-        let resp = output.response;
+            // Multi-line composer: Enter resumes this session live (claude
+            // --resume, same session id — the transcript keeps growing) and
+            // delivers the typed prompt; Shift+Enter adds a line.
+            let mut send_clicked = false;
+            attachment_row(
+                ui,
+                theme,
+                t,
+                &mut session.attachments,
+                session.attach_error.as_deref(),
+            );
+            let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
+            let output = egui::TextEdit::multiline(&mut session.composer_input)
+                .id(input_id)
+                .hint_text(t.resume_hint)
+                .desired_rows(4)
+                .desired_width(ui.available_width())
+                .show(ui);
+            let resp = output.response;
 
-        // Autocomplete (roadmap 10), as in the live composer: the popup
-        // wins Up/Down/Enter/Tab/Escape over send and history recall.
-        let cursor = output.cursor_range.map(|r| r.primary.index);
-        session.ac.update(&session.composer_input, cursor, *ac_ctx);
-        let mut apply = None;
-        if resp.has_focus() {
-            match session
-                .ac
-                .handle_keys(ui, &session.composer_input, cursor.unwrap_or(0))
-            {
-                crate::autocomplete::AcAction::Accept => {
-                    apply = Some(session.ac.selected);
+            // Autocomplete (roadmap 10), as in the live composer: the popup
+            // wins Up/Down/Enter/Tab/Escape over send and history recall.
+            let cursor = output.cursor_range.map(|r| r.primary.index);
+            session.ac.update(&session.composer_input, cursor, *ac_ctx);
+            let mut apply = None;
+            if resp.has_focus() {
+                match session
+                    .ac
+                    .handle_keys(ui, &session.composer_input, cursor.unwrap_or(0))
+                {
+                    crate::autocomplete::AcAction::Accept => {
+                        apply = Some(session.ac.selected);
+                    }
+                    crate::autocomplete::AcAction::Dismiss => {
+                        session.ac.update(&session.composer_input, None, *ac_ctx);
+                    }
+                    crate::autocomplete::AcAction::None => {}
                 }
-                crate::autocomplete::AcAction::Dismiss => {
-                    session.ac.update(&session.composer_input, None, *ac_ctx);
-                }
-                crate::autocomplete::AcAction::None => {}
             }
-        }
-        if let (Some(i), Some(caret)) = (apply, cursor) {
-            let (new_input, new_caret) = session.ac.apply_at(&session.composer_input, caret, i);
-            session.composer_input = new_input;
-            set_textedit_caret(ui.ctx(), input_id, new_caret);
-            session.ac.update(&session.composer_input, None, *ac_ctx);
-        }
-        if let Some(i) = crate::autocomplete::popup(&resp, &session.ac, theme) {
-            if let Some(caret) = cursor {
+            if let (Some(i), Some(caret)) = (apply, cursor) {
                 let (new_input, new_caret) = session.ac.apply_at(&session.composer_input, caret, i);
                 session.composer_input = new_input;
                 set_textedit_caret(ui.ctx(), input_id, new_caret);
+                session.ac.update(&session.composer_input, None, *ac_ctx);
             }
-            session.ac.update(&session.composer_input, None, *ac_ctx);
-        }
+            if let Some(i) = crate::autocomplete::popup(&resp, &session.ac, theme) {
+                if let Some(caret) = cursor {
+                    let (new_input, new_caret) =
+                        session.ac.apply_at(&session.composer_input, caret, i);
+                    session.composer_input = new_input;
+                    set_textedit_caret(ui.ctx(), input_id, new_caret);
+                }
+                session.ac.update(&session.composer_input, None, *ac_ctx);
+            }
 
-        let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-        if resp.has_focus() && enter_to_send && !session.ac.is_open() {
-            send_clicked = true;
-            resp.request_focus();
-        }
-        // Prompt recall, as in the chat composer.
-        if resp.has_focus() && !session.ac.is_open() {
-            if resp.changed() {
-                session.history.stop_browsing();
-            }
-            let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
-            let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
-            if up && (session.composer_input.trim().is_empty() || session.history.browsing()) {
-                session.history.up(&mut session.composer_input);
-            }
-            if down && session.history.browsing() {
-                session.history.down(&mut session.composer_input);
-            }
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            // Image attach (roadmap 10): staged as chips above the input
-            // and carried into the live chat on resume.
-            if ui.button("📎").on_hover_text(t.attach_image).clicked() {
-                prompt_attach(&mut session.attachments, &mut session.attach_error, t);
-            }
-            if ui
-                .button(t.resume_btn)
-                .on_hover_text(t.resume_hover)
-                .clicked()
-            {
+            let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+            if resp.has_focus() && enter_to_send && !session.ac.is_open() {
                 send_clicked = true;
+                resp.request_focus();
             }
-            // Hint truncates in narrow windows rather than widening the
-            // composer row (labels don't wrap inside a horizontal).
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t.enter_to_send)
-                        .small()
-                        .color(theme.text_faint),
-                )
-                .truncate(),
-            );
+            // Prompt recall, as in the chat composer.
+            if resp.has_focus() && !session.ac.is_open() {
+                if resp.changed() {
+                    session.history.stop_browsing();
+                }
+                let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                if up && (session.composer_input.trim().is_empty() || session.history.browsing()) {
+                    session.history.up(&mut session.composer_input);
+                }
+                if down && session.history.browsing() {
+                    session.history.down(&mut session.composer_input);
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                // Image attach (roadmap 10): staged as chips above the input
+                // and carried into the live chat on resume.
+                if ui.button("📎").on_hover_text(t.attach_image).clicked() {
+                    prompt_attach(&mut session.attachments, &mut session.attach_error, t);
+                }
+                if ui
+                    .button(t.resume_btn)
+                    .on_hover_text(t.resume_hover)
+                    .clicked()
+                {
+                    send_clicked = true;
+                }
+                // Hint truncates in narrow windows rather than widening the
+                // composer row (labels don't wrap inside a horizontal).
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(t.enter_to_send)
+                            .small()
+                            .color(theme.text_faint),
+                    )
+                    .truncate(),
+                );
+            });
+            // Resume fires on text, staged images, or both (roadmap 10).
+            if send_clicked
+                && (!session.composer_input.trim().is_empty() || !session.attachments.is_empty())
+            {
+                session.resume_request = Some(session.composer_input.trim().to_string());
+                session.composer_input.clear();
+            }
+            ui.add_space(4.0);
         });
-        // Resume fires on text, staged images, or both (roadmap 10).
-        if send_clicked
-            && (!session.composer_input.trim().is_empty() || !session.attachments.is_empty())
-        {
-            session.resume_request = Some(session.composer_input.trim().to_string());
-            session.composer_input.clear();
-        }
-        ui.add_space(4.0);
-    });
+    }
 
     // Minimap strip on the right edge: one tick per transcript entry
     // (tool calls accent-colored), click to jump to that entry. Added
@@ -2412,6 +2419,7 @@ mod meta_render_tests {
             summary: aig_core::SessionSummary {
                 file_path: "/tmp/x.jsonl".into(),
                 session_id: "sess-1".into(),
+                backend: Default::default(),
                 project_path: Some("/tmp".into()),
                 title: "test".into(),
                 first_timestamp: None,

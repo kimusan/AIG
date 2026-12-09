@@ -170,7 +170,12 @@ pub struct Strings {
     pub remove_attachment: &'static str,
     pub session_menu: &'static str,
     pub delete_session: &'static str,
+    /// Sidebar section header for the opencode backend's sessions.
+    pub opencode_section: &'static str,
     pub delete_permanent: &'static str,
+    /// Same warning, for opencode sessions (no file — the session lives
+    /// in the opencode service's database).
+    pub delete_permanent_oc: &'static str,
     pub delete_live_refused: &'static str,
     pub fold_all: &'static str,
     pub fold_all_hint: &'static str,
@@ -418,6 +423,24 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("삭제 실패: {err}"),
             _ => format!("delete failed: {err}"),
+        }
+    }
+
+    /// The dim note under the sidebar list when the opencode service
+    /// answered with an error.
+    pub fn opencode_scan_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("opencode 목록을 가져오지 못했습니다: {err}"),
+            _ => format!("opencode list failed: {err}"),
+        }
+    }
+
+    /// Top-bar message when an opencode session's messages could not be
+    /// loaded for the viewer.
+    pub fn opencode_load_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("opencode 세션을 불러오지 못했습니다: {err}"),
+            _ => format!("could not load the opencode session: {err}"),
         }
     }
 
@@ -937,7 +960,9 @@ pub static EN: Strings = Strings {
     remove_attachment: "Remove",
     session_menu: "Session actions",
     delete_session: "Delete session…",
+    opencode_section: "opencode",
     delete_permanent: "Deleting is permanent: the transcript file is removed from disk, and with it every turn of the conversation. AIG's own metadata (folds, bookmarks, search-index entries) is cleaned up too.",
+    delete_permanent_oc: "Deleting is permanent: the session and every message in it are removed from the opencode service. AIG's own metadata (folds, bookmarks) is cleaned up too.",
     delete_live_refused: "This session was written to recently (probably still running in a terminal) — close that CLI first.",
     fold_all: "Fold all",
     fold_all_hint: "Collapse every tool run and thinking block",
@@ -1202,7 +1227,9 @@ pub static KO: Strings = Strings {
     remove_attachment: "제거",
     session_menu: "세션 동작",
     delete_session: "세션 삭제…",
+    opencode_section: "opencode",
     delete_permanent: "삭제는 영구적입니다: 대화 기록 파일이 디스크에서 제거되며 대화 전체가 사라집니다. AIG의 메타데이터(접기, 책갈피, 검색 인덱스 항목)도 함께 정리됩니다.",
+    delete_permanent_oc: "삭제는 영구적입니다: 세션과 그 안의 모든 메시지가 opencode 서비스에서 제거됩니다. AIG의 메타데이터(접기, 책갈피)도 함께 정리됩니다.",
     delete_live_refused: "이 세션은 최근에 기록되었습니다 (터미널에서 아직 실행 중일 수 있음) — 먼저 해당 CLI를 종료하세요.",
     fold_all: "모두 접기",
     fold_all_hint: "모든 도구 실행과 사고 블록을 접습니다",

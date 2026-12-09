@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 aig-core = { workspace = true }
 aig-ipc = { workspace = true }
+aig-opencode = { workspace = true }
 aig-render = { workspace = true }
 aig-search = { workspace = true }
 eframe = { workspace = true }

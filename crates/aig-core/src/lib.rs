@@ -19,6 +19,6 @@ pub use ecosystem::{CommandInfo, Ecosystem, HookInfo, McpServer, SkillInfo, Suba
 pub use export::export_markdown;
 pub use paths::ClaudePaths;
 pub use sessions::{
-    ContentBlock, MessageEntry, MessageKind, MetaLine, ProjectInfo, SessionIndex, SessionStats,
-    SessionSummary, TranscriptContent, TranscriptEntry, UserContent,
+    Backend, ContentBlock, MessageEntry, MessageKind, MetaLine, ProjectInfo, SessionIndex,
+    SessionStats, SessionSummary, TranscriptContent, TranscriptEntry, UserContent,
 };

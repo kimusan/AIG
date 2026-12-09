@@ -1,0 +1,175 @@
+//! Lenient data model for the opencode API responses.
+//!
+//! Structs mirror only the fields AIG uses; everything else is ignored
+//! (serde `default` + `Option`), so CLI/service version drift degrades
+//! gracefully. Shapes verified against a live opencode 2.3.0 service.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Epoch milliseconds → "YYYY-MM-DDTHH:MM:SS" (UTC), the timestamp shape
+/// the rest of AIG uses (claude transcript timestamps). Empty when the
+/// value is missing — callers treat timestamps as optional everywhere.
+pub fn ms_to_iso(ms: i64) -> String {
+    if ms < 0 {
+        return String::new();
+    }
+    let secs = ms / 1000;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Days since 1970-01-01 → (year, month, day). Howard Hinnant's
+/// `civil_from_days` algorithm — exact for the whole epoch range, no
+/// calendar crate needed.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097); // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcTime {
+    /// Epoch ms.
+    pub created: Option<i64>,
+    /// Epoch ms of the last update.
+    pub updated: Option<i64>,
+    /// Epoch ms of the last "turn started" transition.
+    pub busy: Option<i64>,
+    /// Epoch ms of the last "turn finished" transition.
+    pub idle: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcModel {
+    pub id: Option<String>,
+    #[serde(rename = "providerID")]
+    pub provider_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcTokens {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub cache: Option<OcCache>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcCache {
+    pub read: Option<u64>,
+    pub write: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcSession {
+    pub id: String,
+    /// The API spells this `projectID` (capital ID), not camelCase.
+    #[serde(rename = "projectID")]
+    pub project_id: String,
+    pub title: Option<String>,
+    /// Set for subagent sessions; AIG skips those in the sidebar (the
+    /// parent conversation already inlines them).
+    #[serde(rename = "parentID")]
+    pub parent_id: Option<String>,
+    pub model: Option<OcModel>,
+    pub cost: Option<f64>,
+    pub tokens: Option<OcTokens>,
+    /// Turn outcome while/after running ("succeeded", "error", …).
+    pub outcome: Option<String>,
+    pub time: OcTime,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcProject {
+    pub id: String,
+    /// Absolute filesystem path of the working directory.
+    pub canonical: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcMessage {
+    pub id: String,
+    /// "user" | "assistant" | "synthetic" | "idle"
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub time: OcTime,
+    /// user/synthetic messages carry plain text.
+    pub text: Option<String>,
+    /// assistant messages carry content parts.
+    pub content: Option<Vec<Value>>,
+    pub model: Option<OcModel>,
+    pub tokens: Option<OcTokens>,
+    pub cost: Option<f64>,
+    pub outcome: Option<String>,
+    /// The original JSON, kept for the viewer's raw view (serde skips
+    /// it when deserializing; the page parser fills it in).
+    #[serde(skip)]
+    pub raw: Value,
+}
+
+/// Parse one page of a paged list body (`{data: [...], cursor: {next}}`)
+/// into sessions. Tolerant of a missing cursor (last page, small
+/// installs, older versions): yields (items, next-cursor).
+pub fn parse_page(body: Value) -> (Vec<OcSession>, Option<String>) {
+    let next = body
+        .get("cursor")
+        .and_then(|c| c.get("next"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let items = body
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| serde_json::from_value::<OcSession>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    (items, next)
+}
+
+/// Parse one page of messages (`{data: [...], cursor: {next}}`), keeping
+/// each message's original JSON for the raw view.
+pub fn parse_message_page(body: Value) -> (Vec<OcMessage>, Option<String>) {
+    let next = body
+        .get("cursor")
+        .and_then(|c| c.get("next"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let items = body
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    let mut msg: OcMessage = serde_json::from_value(v.clone()).ok()?;
+                    msg.raw = v.clone();
+                    Some(msg)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (items, next)
+}

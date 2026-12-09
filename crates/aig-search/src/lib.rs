@@ -432,6 +432,7 @@ mod tests {
         SessionSummary {
             file_path: format!("/tmp/{id}.jsonl").into(),
             session_id: id.into(),
+            backend: Default::default(),
             project_path: project.map(std::path::PathBuf::from),
             title: id.into(),
             first_timestamp: None,

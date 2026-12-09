@@ -143,6 +143,7 @@ version = "0.1.0"
 dependencies = [
  "aig-core",
  "aig-ipc",
+ "aig-opencode",
  "aig-render",
  "aig-search",
  "anyhow",
@@ -178,6 +179,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "aig-opencode"
+version = "0.1.0"
+dependencies = [
+ "aig-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -20,6 +20,19 @@ use crate::paths::{decode_project_dir, ClaudePaths};
 // Data model
 // ---------------------------------------------------------------------------
 
+/// Which tool owns a session (§15 multi-backend). Everything above the
+/// backend boundary renders both identically; the tag decides where
+/// listing/loading/deleting goes: claude = JSONL transcripts under
+/// `~/.claude/projects`, opencode = the opencode V2 HTTP API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    /// claude-cli transcripts (the original backend).
+    #[default]
+    Claude,
+    /// opencode V2 sessions served by its background service.
+    Opencode,
+}
+
 /// One content block of an assistant/user message.
 #[derive(Debug, Clone)]
 pub enum ContentBlock {
@@ -100,6 +113,9 @@ pub struct MessageEntry {
 pub struct SessionSummary {
     pub file_path: PathBuf,
     pub session_id: String,
+    /// Which tool wrote this session; decides how it is listed, loaded
+    /// and deleted ([`Backend`]).
+    pub backend: Backend,
     /// Authoritative project path (from the `cwd` field; falls back to a
     /// heuristic decode of the directory name).
     pub project_path: Option<PathBuf>,
@@ -931,6 +947,9 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         git_branch,
         modified,
         stats,
+        // The scanner only ever sees claude-cli transcripts; opencode
+        // summaries are built by the aig-opencode client.
+        backend: Backend::Claude,
     })
 }
 

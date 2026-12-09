@@ -15,6 +15,7 @@ mod dashboard;
 mod fold_store;
 mod i18n;
 mod input_history;
+mod opencode_ui;
 mod palette;
 mod prefs;
 mod search_worker;

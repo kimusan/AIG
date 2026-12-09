@@ -106,6 +106,30 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         for project in &state.index.projects {
             project_group(ui, &ctx, project, &mut events);
         }
+
+        // opencode backend (§15): the same rows below a section label.
+        // Empty + no error = opencode simply isn't installed/running;
+        // nothing to show.
+        if !state.opencode_projects.is_empty() || state.opencode_error.is_some() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(t.opencode_section)
+                    .small()
+                    .strong()
+                    .color(theme.text_dim),
+            );
+            ui.separator();
+            for project in &state.opencode_projects {
+                project_group(ui, &ctx, project, &mut events);
+            }
+            if let Some(err) = &state.opencode_error {
+                ui.label(
+                    RichText::new(t.opencode_scan_failed(err))
+                        .small()
+                        .color(theme.text_faint),
+                );
+            }
+        }
     });
 
     if let Some(session) = events.clicked {

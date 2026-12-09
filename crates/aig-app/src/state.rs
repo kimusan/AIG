@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use aig_core::{ClaudePaths, ConfigSnapshot, Ecosystem, SessionIndex, TranscriptEntry};
+use aig_core::{
+    ClaudePaths, ConfigSnapshot, Ecosystem, ProjectInfo, SessionIndex, TranscriptEntry,
+};
 use aig_render::ThemePreference;
 
 use crate::chat::ChatTab;
@@ -284,6 +286,16 @@ pub struct AigState {
     /// Session index size ("N sessions across M projects") — shown at the
     /// bottom of the sidebar, refreshed with the index.
     pub index_status: String,
+    /// opencode backend (§15): project-grouped sessions from the
+    /// opencode service, listed by the background scan and rendered in
+    /// the same sidebar below the claude projects.
+    pub opencode_projects: Vec<ProjectInfo>,
+    /// Why the last opencode scan failed (None = fine, or opencode
+    /// simply not installed/running — that case is silent).
+    pub opencode_error: Option<String>,
+    /// The update loop needs to spawn the background opencode scan
+    /// (set by every refresh; the app layer owns the egui Context).
+    pub opencode_scan_pending: bool,
     pub claude_version: Option<String>,
     pub claude_found: bool,
     /// Opt-in update check on startup (roadmap 31); persisted in
@@ -567,9 +579,41 @@ impl AigState {
         // Transient top-bar messages don't survive a manual/automatic
         // index refresh.
         self.status.clear();
-        self.index_status = self
-            .t()
-            .sessions_across(self.index.total_sessions(), self.index.projects.len());
+        // The opencode list refreshes through the background scan; the
+        // update loop spawns it when it sees the pending flag (the egui
+        // Context lives there, not here).
+        self.opencode_error = None;
+        self.opencode_scan_pending = true;
+        self.recompute_index_status();
+    }
+
+    /// Sidebar footer counts, covering both backends.
+    fn recompute_index_status(&mut self) {
+        let sessions = self.index.total_sessions()
+            + self
+                .opencode_projects
+                .iter()
+                .map(|p| p.sessions.len())
+                .sum::<usize>();
+        let projects = self.index.projects.len() + self.opencode_projects.len();
+        self.index_status = self.t().sessions_across(sessions, projects);
+    }
+
+    /// Apply a finished background opencode scan (from
+    /// [`crate::opencode_ui`]): replaces the list, remembers failures
+    /// for the dim note under the sidebar, refreshes the footer count.
+    pub fn apply_opencode_scan(&mut self, result: Result<Vec<ProjectInfo>, String>) {
+        match result {
+            Ok(projects) => {
+                self.opencode_projects = projects;
+                self.opencode_error = None;
+            }
+            Err(e) => {
+                self.opencode_projects.clear();
+                self.opencode_error = Some(e);
+            }
+        }
+        self.recompute_index_status();
     }
 
     pub fn active_project_path(&self) -> Option<PathBuf> {
@@ -708,7 +752,21 @@ impl AigState {
         {
             return i;
         }
-        let entries = aig_core::sessions::load_transcript(&summary.file_path);
+        // Loading goes through the owning backend: claude transcripts
+        // are files on disk; opencode sessions are paged reads through
+        // the service. (Blocking on click is deliberate for now — an
+        // opencode message load is a few hundred ms; a loading state
+        // can come later if it ever feels slow.)
+        let entries = match summary.backend {
+            aig_core::Backend::Claude => aig_core::sessions::load_transcript(&summary.file_path),
+            aig_core::Backend::Opencode => match aig_opencode::messages(&summary.session_id) {
+                Ok(msgs) => aig_opencode::transcript_entries(&msgs, &summary.session_id),
+                Err(e) => {
+                    self.status = self.t().opencode_load_failed(&e);
+                    Vec::new()
+                }
+            },
+        };
         let loaded_size = summary.size_bytes;
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
         // Restore the user's fold choices and annotations (bookmarks,
@@ -801,6 +859,31 @@ impl AigState {
         if summary.is_live() {
             return Err(t.delete_live_refused.into());
         }
+        // Close every open view of this session first (indices shift as
+        // they close, hence the loop).
+        while let Some(idx) = self
+            .open_sessions
+            .iter()
+            .position(|s| s.summary.session_id == summary.session_id)
+        {
+            self.close_session(idx);
+        }
+        match summary.backend {
+            // opencode sessions live in the service's database, not on
+            // disk — deletion goes through the API.
+            aig_core::Backend::Opencode => {
+                aig_opencode::delete_session(&summary.session_id)?;
+                for project in &mut self.opencode_projects {
+                    project
+                        .sessions
+                        .retain(|s| s.session_id != summary.session_id);
+                }
+                self.opencode_projects.retain(|p| !p.sessions.is_empty());
+                self.recompute_index_status();
+                return Ok(());
+            }
+            aig_core::Backend::Claude => {}
+        }
         // Safety: only ever delete files inside the projects dir — the
         // summary comes from the index scan, but belt-and-braces.
         let projects_dir = self
@@ -818,15 +901,6 @@ impl AigState {
                 target.display()
             ));
         }
-        // Close every open view of this session first (indices shift as
-        // they close, hence the loop).
-        while let Some(idx) = self
-            .open_sessions
-            .iter()
-            .position(|s| s.summary.session_id == summary.session_id)
-        {
-            self.close_session(idx);
-        }
         std::fs::remove_file(&summary.file_path).map_err(|e| e.to_string())?;
         // Drop from the in-memory index (a refresh would do it too, but
         // this is instant and doesn't rescan the ecosystem).
@@ -836,9 +910,7 @@ impl AigState {
                 .retain(|s| s.session_id != summary.session_id);
         }
         self.index.projects.retain(|p| !p.sessions.is_empty());
-        self.index_status = self
-            .t()
-            .sessions_across(self.index.total_sessions(), self.index.projects.len());
+        self.recompute_index_status();
         // Retire the search documents: the worker's Sync retires
         // everything missing from the list it's given.
         if let Some(worker) = self.search_worker.as_ref() {
@@ -1235,6 +1307,49 @@ mod tests {
                 .all(|s| s.session_id != summary.session_id)),
             "index pruned"
         );
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// The opencode background scan lands as project groups in the
+    /// sidebar data, counts into the footer alongside the claude index,
+    /// and failures surface as the sidebar's error note (§15 browse).
+    #[test]
+    fn opencode_scan_applies_to_sidebar_data() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        assert!(
+            state.opencode_scan_pending,
+            "refresh must schedule the background opencode scan"
+        );
+
+        let oc_session = aig_core::SessionSummary {
+            session_id: "ses_oc1".into(),
+            backend: aig_core::Backend::Opencode,
+            title: "opencode chat".into(),
+            ..Default::default()
+        };
+        let groups = vec![aig_core::ProjectInfo {
+            path: "/home/u/oc".into(),
+            dir_name: "opencode-/home/u/oc".into(),
+            sessions: vec![oc_session],
+        }];
+        state.apply_opencode_scan(Ok(groups));
+        assert_eq!(state.opencode_projects.len(), 1);
+        assert_eq!(state.opencode_projects[0].sessions.len(), 1);
+        assert!(state.opencode_error.is_none());
+        // 1 claude fixture session + 1 opencode session; 1 + 1 projects.
+        assert_eq!(state.index_status, "2 sessions across 2 projects");
+
+        // A failed scan replaces the list with the error note.
+        state.apply_opencode_scan(Err("service exploded".into()));
+        assert!(state.opencode_projects.is_empty());
+        assert_eq!(state.opencode_error.as_deref(), Some("service exploded"));
+        assert_eq!(state.index_status, "1 sessions across 1 projects");
 
         fs::remove_dir_all(&home).ok();
     }

@@ -233,6 +233,16 @@ impl AigApp {
             self.state.claude_found = true;
         }
 
+        // opencode backend listing (§15): spawn off the UI thread on
+        // every refresh, apply whenever the scan lands.
+        if self.state.opencode_scan_pending {
+            self.state.opencode_scan_pending = false;
+            crate::opencode_ui::spawn_scan(ctx.clone());
+        }
+        if let Some(result) = crate::opencode_ui::take() {
+            self.state.apply_opencode_scan(result);
+        }
+
         // Model ping (§8 Models tab): spawn on request, apply on reply.
         if self.state.models_ui.ping_pending && !self.state.models_ui.ping_running {
             self.state.models_ui.ping_pending = false;
@@ -1096,11 +1106,11 @@ impl AigApp {
                         .color(self.theme.text_dim),
                 );
                 ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(t.delete_permanent)
-                        .small()
-                        .color(self.theme.warning),
-                );
+                let warn = match summary.backend {
+                    aig_core::Backend::Opencode => t.delete_permanent_oc,
+                    aig_core::Backend::Claude => t.delete_permanent,
+                };
+                ui.label(egui::RichText::new(warn).small().color(self.theme.warning));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui

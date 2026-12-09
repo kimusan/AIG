@@ -273,7 +273,7 @@ Introduce a backend boundary in aig-core/aig-ipc; everything above it stays shar
 
 ### 15.4 Phasing (PoC gate first)
 
-1. **PoC (the §11 Phase 7 exit criteria):** read-only sidebar listing real opencode sessions (`GET /api/session` + message paging), rendered in the existing viewer. Go/no-go.
+1. **PoC (the §11 Phase 7 exit criteria):** read-only sidebar listing real opencode sessions (`GET /api/session` + message paging), rendered in the existing viewer. Go/no-go. **DONE** — new `aig-opencode` crate (transport via `opencode api`, lenient model, conversions to the shared summary/transcript model), background listing in the sidebar under an "opencode" section, opening loads messages through the API, delete goes through `DELETE /api/session/{id}` behind the same confirmation as claude.
 2. **Live chat:** prompt + event stream (token deltas → `AppEvent::Delta`, identical progressive rendering), interrupt, permission cards.
 3. **Ecosystem inspector** against the HTTP endpoints (agents/commands/MCP+tools/plugins/config-provenance/models); backend switcher in Preferences.
 4. **Fork/compact/commands/context meter/diff viewer** fed by the native endpoints.
