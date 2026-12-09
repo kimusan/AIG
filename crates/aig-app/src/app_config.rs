@@ -41,7 +41,26 @@ impl AppConfig {
     /// AIG's user config directory (shared by config.json, folds.json, …).
     /// None if no user config dir can be determined (unusual; preferences
     /// then just don't persist).
+    ///
+    /// Portable mode (roadmap 30): a `portable` marker file next to the
+    /// executable keeps everything beside the binary instead — handy for
+    /// USB-stick/roaming installs and sandboxes without a writable home.
     pub fn config_dir() -> Option<PathBuf> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.to_path_buf()));
+        Self::config_dir_with_exe(exe_dir.as_deref())
+    }
+
+    /// Pure core of [`Self::config_dir`] (tests pass a fake executable
+    /// directory): the `portable` marker wins, else the platform user
+    /// config dir.
+    fn config_dir_with_exe(exe_dir: Option<&Path>) -> Option<PathBuf> {
+        if let Some(dir) = exe_dir {
+            if dir.join("portable").exists() {
+                return Some(dir.to_path_buf());
+            }
+        }
         directories::ProjectDirs::from("", "", "aig").map(|d| d.config_dir().to_path_buf())
     }
 
@@ -194,5 +213,46 @@ mod tests {
         std::fs::write(&path, "{corrupt json").unwrap();
         assert_eq!(AppConfig::load_from(&path), AppConfig::default());
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    /// Portable mode (roadmap 30): a `portable` marker file next to the
+    /// executable redirects the config dir (config.json, folds.json,
+    /// annotations.json all live there); without the marker the platform
+    /// user config dir is used.
+    #[test]
+    fn portable_marker_redirects_config_dir() {
+        let dir = scratch("portable");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // No marker: the platform user dir (always Some on supported
+        // platforms), never the executable's directory.
+        let normal = AppConfig::config_dir_with_exe(Some(&dir)).unwrap();
+        assert_ne!(normal, dir, "no marker = user config dir");
+        assert!(
+            !dir.join("portable").exists() && AppConfig::config_dir_with_exe(None).is_some(),
+            "fallback still resolves"
+        );
+
+        // With the marker: the executable's directory becomes the config
+        // dir — and a roundtrip through it really persists there.
+        std::fs::write(dir.join("portable"), b"").unwrap();
+        assert_eq!(
+            AppConfig::config_dir_with_exe(Some(&dir)),
+            Some(dir.clone()),
+            "marker = portable dir"
+        );
+        let cfg_path = dir.join("config.json");
+        AppConfig {
+            theme: ThemePreference::Nord,
+            ..Default::default()
+        }
+        .save_to(&cfg_path)
+        .unwrap();
+        assert_eq!(
+            AppConfig::load_from(&cfg_path).theme,
+            ThemePreference::Nord,
+            "portable config roundtrips"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

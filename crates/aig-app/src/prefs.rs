@@ -192,6 +192,23 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     ),
             };
         });
+        // Where AIG's own settings live — matters for portable installs
+        // (a `portable` marker file next to the binary keeps everything
+        // beside it). The path can be long; truncate, full on hover.
+        if let Some(dir) = crate::app_config::AppConfig::config_dir() {
+            let shown = dir.display().to_string();
+            ui.horizontal(|ui| {
+                ui.label("Settings stored in:");
+                ui.add(
+                    egui::Label::new(RichText::new(shown.clone()).color(theme.text_faint))
+                        .truncate(),
+                )
+                .on_hover_text(format!(
+                    "{shown}\n\nCreate a file named `portable` next to the \
+                     AIG binary to store everything beside it instead."
+                ));
+            });
+        }
     });
     ui.add_space(6.0);
     ui.label(RichText::new("Transcript").strong().color(theme.text));
