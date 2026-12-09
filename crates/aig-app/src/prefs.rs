@@ -308,6 +308,36 @@ fn models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         }
     }
     ui.add_space(8.0);
+    // One-line `claude -p` round trip (§8). The button only flags the
+    // request; `run()` spawns the background thread so it gets the ctx.
+    ui.horizontal(|ui| {
+        if !state.models_ui.ping_running && !state.models_ui.ping_pending {
+            let btn = ui
+                .small_button(t.test_model)
+                .on_hover_text(t.test_model_hint);
+            crate::app::a11y_name(&btn, t.test_model_hint);
+            if btn.clicked() {
+                state.models_ui.ping_pending = true;
+                state.models_ui.ping_result = None;
+            }
+        } else {
+            ui.label(RichText::new(t.testing).small().color(theme.text_dim));
+        }
+        match &state.models_ui.ping_result {
+            Some(crate::state::PingOutcome::Ok { reply, secs }) => {
+                ui.label(
+                    RichText::new(t.ping_ok(reply, *secs))
+                        .small()
+                        .color(theme.accent),
+                );
+            }
+            Some(crate::state::PingOutcome::Err(e)) => {
+                ui.label(RichText::new(t.ping_err(e)).small().color(theme.tool_error));
+            }
+            None => {}
+        }
+    });
+    ui.add_space(8.0);
     ui.label(
         RichText::new(t.models_seen_in_sessions)
             .color(theme.text_dim)
@@ -778,6 +808,81 @@ fn run_command_with_timeout(
             ))
         }
         Err(e) => Err(format!("wait: {e}")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Model ping (§8 Models tab): one-line `claude -p` round trip
+// ---------------------------------------------------------------------------
+
+/// Handoff slot for the background ping thread.
+static PING: std::sync::Mutex<Option<crate::state::PingOutcome>> = std::sync::Mutex::new(None);
+static PING_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn ping_set(v: crate::state::PingOutcome) {
+    if let Ok(mut g) = PING.lock() {
+        *g = Some(v);
+        PING_SET.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(crate) fn ping_take() -> Option<crate::state::PingOutcome> {
+    if !PING_SET.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    if let Ok(mut g) = PING.lock() {
+        PING_SET.store(false, std::sync::atomic::Ordering::Release);
+        return g.take();
+    }
+    None
+}
+
+/// Run `claude -p` with a one-word prompt and measure the round trip.
+/// Blocking and bounded (60s — a cold CLI start through nvm can take
+/// tens of seconds); call on a background thread.
+pub(crate) fn run_model_ping() -> crate::state::PingOutcome {
+    let Some(path) = aig_core::config::find_claude_cli() else {
+        return crate::state::PingOutcome::Err("claude CLI not found".into());
+    };
+    let start = std::time::Instant::now();
+    let spawned = std::process::Command::new(&path)
+        .args(["-p", "Reply with exactly: OK"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let child = match spawned {
+        Ok(c) => c,
+        Err(e) => return crate::state::PingOutcome::Err(format!("cannot spawn claude: {e}")),
+    };
+    // Reap on a helper thread; enforce the deadline on this side.
+    let done = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.0.send(child.wait_with_output());
+    });
+    match done.1.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(Ok(out)) if out.status.success() => {
+            let reply = String::from_utf8_lossy(&out.stdout);
+            let reply = reply.lines().next().unwrap_or("").trim().to_string();
+            if reply.is_empty() {
+                crate::state::PingOutcome::Err("empty reply".into())
+            } else {
+                crate::state::PingOutcome::Ok {
+                    reply,
+                    secs: start.elapsed().as_secs_f32(),
+                }
+            }
+        }
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            crate::state::PingOutcome::Err(format!(
+                "exit {}; stderr: {}",
+                out.status,
+                stderr.trim().chars().take(200).collect::<String>()
+            ))
+        }
+        Ok(Err(e)) => crate::state::PingOutcome::Err(format!("wait: {e}")),
+        Err(_) => crate::state::PingOutcome::Err("timed out".into()),
     }
 }
 
@@ -1369,6 +1474,56 @@ mod tests {
                 skills(&mut state, ui, &theme);
             });
         });
+    }
+
+    /// The Models tab renders the Test button, the in-flight state, and
+    /// both result lines (success with latency, failure) without
+    /// panicking — and the handoff slot round-trips an outcome.
+    #[test]
+    fn models_tab_renders_ping_states() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        // Idle → button visible.
+        let mut state = AigState::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                models(&mut state, ui, &theme);
+            });
+        });
+
+        // In flight → "Testing…" instead of the button.
+        state.models_ui.ping_running = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                models(&mut state, ui, &theme);
+            });
+        });
+
+        // Success and failure result lines.
+        state.models_ui.ping_running = false;
+        state.models_ui.ping_result = Some(crate::state::PingOutcome::Ok {
+            reply: "OK".into(),
+            secs: 1.25,
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                models(&mut state, ui, &theme);
+            });
+        });
+        state.models_ui.ping_result = Some(crate::state::PingOutcome::Err("boom".into()));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                models(&mut state, ui, &theme);
+            });
+        });
+
+        // Handoff slot: set → take → empty again.
+        ping_set(crate::state::PingOutcome::Err("x".into()));
+        assert!(ping_take().is_some());
+        assert!(ping_take().is_none(), "slot empties after one take");
     }
 }
 

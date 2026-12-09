@@ -243,6 +243,9 @@ pub struct Strings {
     pub general_footnote: &'static str,
     pub effective_model: &'static str,
     pub model_note: &'static str,
+    pub test_model: &'static str,
+    pub test_model_hint: &'static str,
+    pub testing: &'static str,
     pub no_model_override: &'static str,
     pub model_sources_checked: &'static str,
     pub models_seen_in_sessions: &'static str,
@@ -584,6 +587,17 @@ impl Strings {
         }
     }
 
+    pub fn ping_ok(&self, reply: &str, secs: f32) -> String {
+        match self.lang {
+            Lang::Ko => format!("✓ {reply} · {secs:.1}초"),
+            _ => format!("✓ {reply} · {secs:.1}s"),
+        }
+    }
+
+    pub fn ping_err(&self, err: &str) -> String {
+        format!("✗ {err}")
+    }
+
     // --- preferences (ecosystem inspector) ---
 
     pub fn resolved_from(&self, source: &str) -> String {
@@ -882,6 +896,9 @@ pub static EN: Strings = Strings {
     general_footnote: "claude-cli models, skills and settings live in their own tabs.",
     effective_model: "Effective model",
     model_note: "Note: the model actually used by a live session is reported by the session's init message and shown in the session view.",
+    test_model: "Test",
+    test_model_hint: "Run a one-line claude -p ping and show the round-trip time (goes through the CLI, so it uses a few tokens)",
+    testing: "Testing…",
     no_model_override: "No model override found — claude-cli will use its default.",
     model_sources_checked: "Sources checked: ANTHROPIC_MODEL, CLAUDE_CODE_USE_BEDROCK/VERTEX, settings.json \"model\"",
     models_seen_in_sessions: "Models seen in your sessions",
@@ -1112,6 +1129,9 @@ pub static KO: Strings = Strings {
     general_footnote: "claude-cli의 모델·스킬·설정은 각각 자체 탭에 있습니다.",
     effective_model: "적용 중인 모델",
     model_note: "참고: 실시간 세션이 실제로 사용하는 모델은 세션의 init 메시지가 알려주며 세션 보기에 표시됩니다.",
+    test_model: "테스트",
+    test_model_hint: "한 줄 claude -p 핑을 실행하고 왕복 시간을 표시합니다(CLI를 거치므로 약간의 토큰 사용)",
+    testing: "테스트 중…",
     no_model_override: "모델 재정의가 없습니다 — claude-cli가 기본값을 사용합니다.",
     model_sources_checked: "확인한 출처: ANTHROPIC_MODEL, CLAUDE_CODE_USE_BEDROCK/VERTEX, settings.json \"model\"",
     models_seen_in_sessions: "세션에서 본 모델",

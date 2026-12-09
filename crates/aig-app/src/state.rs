@@ -162,6 +162,25 @@ pub struct HooksUi {
     pub preview_error: Option<String>,
 }
 
+/// Result of the Models tab's one-line `claude -p` ping (§8), produced
+/// on a background thread and displayed next to the effective model.
+#[derive(Debug, Clone)]
+pub enum PingOutcome {
+    Ok { reply: String, secs: f32 },
+    Err(String),
+}
+
+/// Draft state for the Models tab.
+#[derive(Default)]
+pub struct ModelsUi {
+    /// "Test" clicked; `run()` spawns the background thread.
+    pub ping_pending: bool,
+    /// A ping is in flight on the background thread.
+    pub ping_running: bool,
+    /// Last finished ping, kept until the next one starts.
+    pub ping_result: Option<PingOutcome>,
+}
+
 /// Draft state for the Permissions tab (tool allow/deny/ask rules).
 #[derive(Default)]
 pub struct PermissionsUi {
@@ -230,6 +249,8 @@ pub struct AigState {
     pub search_date_preset: usize,
     /// Active user-settings editor, if the Settings tab is editing.
     pub settings_editor: Option<SettingsEditor>,
+    /// Draft state for the Models tab (§8 ping test).
+    pub models_ui: ModelsUi,
     /// Draft state for the Permissions tab.
     pub permissions_ui: PermissionsUi,
     /// Draft state for the Hooks tab (statusline preview).

@@ -229,6 +229,22 @@ impl AigApp {
             self.state.claude_found = true;
         }
 
+        // Model ping (§8 Models tab): spawn on request, apply on reply.
+        if self.state.models_ui.ping_pending && !self.state.models_ui.ping_running {
+            self.state.models_ui.ping_pending = false;
+            self.state.models_ui.ping_running = true;
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let outcome = crate::prefs::run_model_ping();
+                crate::prefs::ping_set(outcome);
+                ctx2.request_repaint();
+            });
+        }
+        if let Some(outcome) = crate::prefs::ping_take() {
+            self.state.models_ui.ping_running = false;
+            self.state.models_ui.ping_result = Some(outcome);
+        }
+
         // Update checker (roadmap 31): spawn on request, apply on reply.
         if self.state.update_check_pending && !self.state.update_check_running {
             self.state.update_check_pending = false;
