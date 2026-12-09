@@ -54,6 +54,8 @@ impl AigApp {
         state.theme_pref = app_config.theme;
         state.notify_on_attention = app_config.notify_on_attention;
         state.close_to_tray = app_config.close_to_tray;
+        state.zoom = app_config.zoom;
+        cc.egui_ctx.set_zoom_factor(app_config.zoom);
         state.message_filter = crate::chat_ui::MessageFilter::from_keys(
             app_config.hidden_message_types.iter().map(String::as_str),
         );
@@ -343,6 +345,35 @@ impl AigApp {
         if self.app_config.close_to_tray != self.state.close_to_tray {
             self.app_config.close_to_tray = self.state.close_to_tray;
             let _ = self.app_config.save();
+        }
+
+        // Text scaling (roadmap 30): the live zoom factor is the single
+        // source of truth (native Ctrl+scroll zoom, the Ctrl+=/-/0
+        // shortcuts here, and the Preferences row all set it directly);
+        // the state mirrors it for display and persistence.
+        {
+            const MIN_ZOOM: f32 = 0.75;
+            const MAX_ZOOM: f32 = 2.5;
+            let zin = ctx.input(|i| {
+                i.modifiers.ctrl && (i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus))
+            });
+            let zout = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Minus));
+            let zreset = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Num0));
+            let live = ctx.zoom_factor();
+            if zin {
+                ctx.set_zoom_factor((live + 0.1).min(MAX_ZOOM));
+            }
+            if zout {
+                ctx.set_zoom_factor((live - 0.1).max(MIN_ZOOM));
+            }
+            if zreset {
+                ctx.set_zoom_factor(1.0);
+            }
+            self.state.zoom = ctx.zoom_factor().clamp(MIN_ZOOM, MAX_ZOOM);
+            if (self.app_config.zoom - self.state.zoom).abs() > 0.001 {
+                self.app_config.zoom = self.state.zoom;
+                let _ = self.app_config.save();
+            }
         }
 
         // And for the message-visibility preference.
@@ -1066,11 +1097,11 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                 ui.label(RichText::new("●").small().color(theme.warning))
                     .on_hover_text("this session advanced while you were elsewhere");
             }
-            if ui
+            let close = ui
                 .small_button(RichText::new("×").color(theme.text_faint))
-                .on_hover_text("close")
-                .clicked()
-            {
+                .on_hover_text("close");
+            a11y_name(&close, &format!("close session tab {}", s.summary.title));
+            if close.clicked() {
                 close_session = Some(i);
             }
             ui.add_space(4.0);
@@ -1104,11 +1135,11 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                 ui.label(RichText::new(badge).small().color(theme.warning))
                     .on_hover_text("turns finished while you were elsewhere");
             }
-            if ui
+            let close = ui
                 .small_button(RichText::new("×").color(theme.text_faint))
-                .on_hover_text("stop & close")
-                .clicked()
-            {
+                .on_hover_text("stop & close");
+            a11y_name(&close, &format!("stop and close chat {}", c.title));
+            if close.clicked() {
                 close_chat = Some(i);
             }
             ui.add_space(4.0);
@@ -1135,22 +1166,31 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
                 if c.needs_attention {
                     label.push_str(" ●");
                 }
-                if ui
+                let open = ui
                     .selectable_label(false, RichText::new(label).small())
                     .on_hover_text(if c.busy {
                         "running in the background — click to open"
                     } else {
                         "finished in the background — click to open"
-                    })
-                    .clicked()
-                {
+                    });
+                a11y_name(
+                    &open,
+                    &format!(
+                        "open background chat {} (detach view)",
+                        state.chats[i].title
+                    ),
+                );
+                if open.clicked() {
                     reattach = Some(i);
                 }
-                if ui
+                let stop = ui
                     .small_button(RichText::new("×").color(theme.text_faint))
-                    .on_hover_text("stop & close")
-                    .clicked()
-                {
+                    .on_hover_text("stop & close");
+                a11y_name(
+                    &stop,
+                    &format!("stop background chat {}", state.chats[i].title),
+                );
+                if stop.clicked() {
                     stop_detached = Some(i);
                 }
                 ui.add_space(4.0);
@@ -1205,6 +1245,14 @@ fn notify_desktop(title: &str, reason: &str) {
             .body(&body)
             .show();
     });
+}
+
+/// Give an icon-only button a screen-reader-friendly name (roadmap 30):
+/// without this, AccessKit announces the raw glyph — "×", "★" — which is
+/// useless to a screen-reader user. Call with the response of the
+/// button and what it actually does.
+pub fn a11y_name(resp: &egui::Response, name: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name));
 }
 
 fn truncate(s: &str, n: usize) -> String {

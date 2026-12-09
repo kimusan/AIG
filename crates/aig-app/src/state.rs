@@ -255,6 +255,10 @@ pub struct AigState {
     /// AppConfig as `closeToTray`; only takes effect with an active
     /// tray backend).
     pub close_to_tray: bool,
+    /// UI text scale mirror (roadmap 30): the live `ctx.zoom_factor()` is
+    /// adopted here each frame, and Preferences/shortcuts set this to
+    /// apply. Persisted in AppConfig as `zoom`.
+    pub zoom: f32,
 }
 
 impl AigState {

@@ -146,28 +146,34 @@ pub fn show_session(
             session.compare_requested = true;
         }
         ui.separator();
-        if ui
+        let prev_tool = ui
             .button("↑ tool")
-            .on_hover_text("Jump to the previous tool call")
-            .clicked()
-        {
+            .on_hover_text("Jump to the previous tool call");
+        crate::app::a11y_name(&prev_tool, "jump to the previous tool call");
+        if prev_tool.clicked() {
             session.jump_to_tool(false);
         }
-        if ui
+        let next_tool = ui
             .button("↓ tool")
-            .on_hover_text("Jump to the next tool call")
-            .clicked()
-        {
+            .on_hover_text("Jump to the next tool call");
+        crate::app::a11y_name(&next_tool, "jump to the next tool call");
+        if next_tool.clicked() {
             session.jump_to_tool(true);
         }
         if session.summary.is_live() {
             ui.label(egui::RichText::new("● live").small().color(theme.live));
         }
-        if ui
+        let panel = ui
             .button(format!("★ {}", session.bookmarks.len()))
-            .on_hover_text("Bookmarks and notes for this session")
-            .clicked()
-        {
+            .on_hover_text("Bookmarks and notes for this session");
+        crate::app::a11y_name(
+            &panel,
+            &format!(
+                "toggle bookmarks and notes panel ({} bookmarks)",
+                session.bookmarks.len()
+            ),
+        );
+        if panel.clicked() {
             session.annotations_open = !session.annotations_open;
         }
         ui.separator();
@@ -610,20 +616,24 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 let _ = annotations_panel(ui, theme, entries, bookmarks, &mut chat.notes);
             }
             ui.horizontal(|ui| {
-                if ui
+                let panel = ui
                     .button(format!("★ {}", chat.bookmarks.len()))
-                    .on_hover_text("Bookmarks and notes for this session")
-                    .clicked()
-                {
+                    .on_hover_text("Bookmarks and notes for this session");
+                crate::app::a11y_name(
+                    &panel,
+                    &format!(
+                        "toggle bookmarks and notes panel ({} bookmarks)",
+                        chat.bookmarks.len()
+                    ),
+                );
+                if panel.clicked() {
                     chat.annotations_open = !chat.annotations_open;
                 }
-                if ui
-                    .small_button("⏏")
-                    .on_hover_text(
-                        "detach — keep this session running in the background without a tab",
-                    )
-                    .clicked()
-                {
+                let detach = ui.small_button("⏏").on_hover_text(
+                    "detach — keep this session running in the background without a tab",
+                );
+                crate::app::a11y_name(&detach, "detach this chat to the background");
+                if detach.clicked() {
                     chat.detached = true;
                 }
                 // The project path can be longer than a narrow window;
@@ -1033,15 +1043,22 @@ fn bookmark_toggle(
         theme.text_faint
     };
     let star = if marked { "★" } else { "☆" };
-    let clicked = ui
+    let resp = ui
         .add(egui::Button::new(egui::RichText::new(star).small().color(color)).frame(false))
         .on_hover_text(if marked {
             "remove bookmark"
         } else {
             "bookmark this message"
-        })
-        .clicked();
-    if clicked {
+        });
+    crate::app::a11y_name(
+        &resp,
+        if marked {
+            "remove bookmark from this message"
+        } else {
+            "bookmark this message"
+        },
+    );
+    if resp.clicked() {
         if marked {
             bookmarks.remove(uuid);
         } else {

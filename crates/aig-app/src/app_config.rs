@@ -22,6 +22,9 @@ pub struct AppConfig {
     /// the tray backend is available (roadmap 26). Quit then lives in
     /// the tray menu.
     pub close_to_tray: bool,
+    /// UI text scale (roadmap 30): 1.0 = 100%. Ctrl+scroll zoom (native)
+    /// and the Preferences row / Ctrl+=/-/0 shortcuts all converge here.
+    pub zoom: f32,
 }
 
 impl Default for AppConfig {
@@ -33,6 +36,7 @@ impl Default for AppConfig {
             // Opt-out: with a working tray, hiding is the expected
             // "keep my sessions running" behavior.
             close_to_tray: true,
+            zoom: 1.0,
         }
     }
 }
@@ -113,6 +117,12 @@ impl AppConfig {
                 .get("closeToTray")
                 .and_then(|b| b.as_bool())
                 .unwrap_or(true),
+            zoom: v
+                .get("zoom")
+                .and_then(|z| z.as_f64())
+                .map(|z| z as f32)
+                .map(|z| z.clamp(0.75, 2.5))
+                .unwrap_or(1.0),
         }
     }
 
@@ -127,6 +137,7 @@ impl AppConfig {
             "notifyOnAttention": self.notify_on_attention,
             "hideMessageTypes": self.hidden_message_types,
             "closeToTray": self.close_to_tray,
+            "zoom": self.zoom,
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -172,6 +183,7 @@ mod tests {
             notify_on_attention: true,
             hidden_message_types: vec!["system".into(), "results".into()],
             close_to_tray: false,
+            zoom: 1.25,
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(
@@ -254,5 +266,30 @@ mod tests {
             "portable config roundtrips"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Text scale (roadmap 30) persists, and a hand-edited out-of-range
+    /// value clamps on load instead of breaking the layout.
+    #[test]
+    fn zoom_roundtrips_and_clamps() {
+        let path = scratch("zoom").join("aig/config.json");
+        AppConfig {
+            zoom: 1.4,
+            ..Default::default()
+        }
+        .save_to(&path)
+        .unwrap();
+        assert!(
+            (AppConfig::load_from(&path).zoom - 1.4).abs() < 0.001,
+            "zoom must survive save+reload"
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::json!({ "zoom": 9.0 }).to_string()).unwrap();
+        assert_eq!(
+            AppConfig::load_from(&path).zoom,
+            2.5,
+            "out-of-range zoom clamps to the maximum on load"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 }

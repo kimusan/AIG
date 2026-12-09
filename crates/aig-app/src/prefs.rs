@@ -53,7 +53,7 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
             egui::ScrollArea::vertical()
                 .id_salt("prefs_tab_content")
                 .show(ui, |ui| match state.prefs_tab {
-                    0 => general(state, ui, theme),
+                    0 => general(state, ui, theme, ctx),
                     1 => models(state, ui, theme),
                     2 => skills(state, ui, theme),
                     3 => mcp(state, ui, theme),
@@ -156,7 +156,7 @@ fn empty(theme: &Theme, ui: &mut egui::Ui, what: &str) {
 
 /// AIG's own application preferences (as opposed to the Settings tab, which
 /// edits claude-cli's settings.json).
-fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::Context) {
     ui.label(RichText::new("Application").strong().color(theme.text));
     ui.add_space(4.0);
     card(theme, ui, |ui| {
@@ -167,6 +167,39 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                  default; the in-app attention badge and taskbar flash are \
                  always on.",
             );
+        // Text scale (roadmap 30): the live zoom factor is the source of
+        // truth — also changeable with Ctrl+scroll and Ctrl+=/-/0.
+        ui.horizontal(|ui| {
+            ui.label("Text size:");
+            let smaller = ui.button("A−").on_hover_text("Smaller text");
+            crate::app::a11y_name(&smaller, "smaller text");
+            if smaller.clicked() {
+                ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.75));
+            }
+            ui.label(
+                RichText::new(format!("{:.0}%", ctx.zoom_factor() * 100.0))
+                    .color(theme.text_dim)
+                    .strong(),
+            );
+            let bigger = ui.button("A+").on_hover_text("Larger text");
+            crate::app::a11y_name(&bigger, "larger text");
+            if bigger.clicked() {
+                ctx.set_zoom_factor((ctx.zoom_factor() + 0.1).min(2.5));
+            }
+            let reset = ui.button("Reset").on_hover_text("Back to 100%");
+            crate::app::a11y_name(&reset, "reset text size");
+            if reset.clicked() {
+                ctx.set_zoom_factor(1.0);
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Scales the whole interface (Ctrl+scroll wheel or Ctrl+=/-/0 work too); \
+                 saved between runs.",
+            )
+            .small()
+            .color(theme.text_faint),
+        );
         ui.checkbox(&mut state.close_to_tray, "Keep running in the tray")
             .on_hover_text(
                 "Closing the window hides it to the system tray instead of \
