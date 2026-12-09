@@ -240,6 +240,17 @@ pub fn show_session(
             {
                 session.annotations_open = !session.annotations_open;
             }
+            // Delete lives behind the same confirmation as the sidebar
+            // right-click; live (recently written) sessions are refused,
+            // with the reason on the disabled item's hover.
+            let del_btn = ui.add_enabled(
+                !session.summary.is_live(),
+                egui::Button::new(t.delete_session),
+            );
+            if del_btn.clicked() {
+                session.delete_requested = true;
+            }
+            del_btn.on_disabled_hover_text(t.delete_live_refused);
         })
         .response
         .on_hover_text(t.session_menu);
@@ -2430,6 +2441,7 @@ mod meta_render_tests {
             attachments: Vec::new(),
             attach_error: None,
             resume_request: None,
+            delete_requested: false,
             bookmarks: Default::default(),
             notes: String::new(),
             annotations_persisted: Default::default(),

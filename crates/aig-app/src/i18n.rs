@@ -169,6 +169,9 @@ pub struct Strings {
     pub attach_image: &'static str,
     pub remove_attachment: &'static str,
     pub session_menu: &'static str,
+    pub delete_session: &'static str,
+    pub delete_permanent: &'static str,
+    pub delete_live_refused: &'static str,
     pub fold_all: &'static str,
     pub fold_all_hint: &'static str,
     pub unfold_all: &'static str,
@@ -391,6 +394,30 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("도구 {n}개"),
             _ => format!("{n} tools"),
+        }
+    }
+
+    /// Delete-session confirmation dialog title.
+    pub fn delete_confirm_title(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("\"{title}\" 세션을 삭제할까요?"),
+            _ => format!("Delete \"{title}\"?"),
+        }
+    }
+
+    /// Status line after a successful delete.
+    pub fn deleted_msg(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("\"{title}\" 세션 삭제됨"),
+            _ => format!("deleted {title}"),
+        }
+    }
+
+    /// Status line after a failed delete.
+    pub fn delete_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("삭제 실패: {err}"),
+            _ => format!("delete failed: {err}"),
         }
     }
 
@@ -909,6 +936,9 @@ pub static EN: Strings = Strings {
     attach_image: "Attach images",
     remove_attachment: "Remove",
     session_menu: "Session actions",
+    delete_session: "Delete session…",
+    delete_permanent: "Deleting is permanent: the transcript file is removed from disk, and with it every turn of the conversation. AIG's own metadata (folds, bookmarks, search-index entries) is cleaned up too.",
+    delete_live_refused: "This session was written to recently (probably still running in a terminal) — close that CLI first.",
     fold_all: "Fold all",
     fold_all_hint: "Collapse every tool run and thinking block",
     unfold_all: "Unfold all",
@@ -1171,6 +1201,9 @@ pub static KO: Strings = Strings {
     attach_image: "이미지 첨부",
     remove_attachment: "제거",
     session_menu: "세션 동작",
+    delete_session: "세션 삭제…",
+    delete_permanent: "삭제는 영구적입니다: 대화 기록 파일이 디스크에서 제거되며 대화 전체가 사라집니다. AIG의 메타데이터(접기, 책갈피, 검색 인덱스 항목)도 함께 정리됩니다.",
+    delete_live_refused: "이 세션은 최근에 기록되었습니다 (터미널에서 아직 실행 중일 수 있음) — 먼저 해당 CLI를 종료하세요.",
     fold_all: "모두 접기",
     fold_all_hint: "모든 도구 실행과 사고 블록을 접습니다",
     unfold_all: "모두 펼치기",

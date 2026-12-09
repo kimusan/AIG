@@ -523,6 +523,9 @@ impl AigApp {
         if self.state.close_confirm.is_some() {
             self.close_confirm_dialog(ctx);
         }
+        if self.state.delete_confirm.is_some() {
+            self.delete_confirm_dialog(ctx);
+        }
         self.palette_window(ctx);
         self.compare_dialog(ctx);
 
@@ -727,6 +730,10 @@ impl AigApp {
             if session.compare_requested {
                 session.compare_requested = false;
                 compare = true;
+            }
+            if session.delete_requested {
+                session.delete_requested = false;
+                self.state.delete_confirm = Some(session.summary.clone());
             }
             if let Some(text) = session.resume_request.take() {
                 session.history.record(&text);
@@ -1061,6 +1068,61 @@ impl AigApp {
             });
         if !open {
             self.state.close_confirm = None;
+        }
+    }
+
+    /// Delete-session confirmation (sidebar right-click / session menu):
+    /// destructive and irreversible, so it never happens with one click.
+    fn delete_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(summary) = self.state.delete_confirm.clone() else {
+            return;
+        };
+        let mut open = true;
+        let t = self.state.t();
+        egui::Window::new(t.delete_confirm_title(&summary.title))
+            .open(&mut open)
+            .min_width(440.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(&summary.title)
+                        .strong()
+                        .color(self.theme.text),
+                );
+                ui.label(
+                    egui::RichText::new(summary.file_path.display().to_string())
+                        .monospace()
+                        .small()
+                        .color(self.theme.text_dim),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(t.delete_permanent)
+                        .small()
+                        .color(self.theme.warning),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(t.delete_session).strong())
+                                .fill(self.theme.tool_error),
+                        )
+                        .clicked()
+                    {
+                        self.state.delete_confirm = None;
+                        match self.state.delete_session(&summary) {
+                            Ok(()) => self.state.status = t.deleted_msg(&summary.title),
+                            Err(e) => self.state.status = t.delete_failed(&e),
+                        }
+                    }
+                    if ui.button(t.cancel).clicked() {
+                        self.state.delete_confirm = None;
+                    }
+                });
+            });
+        if !open {
+            self.state.delete_confirm = None;
         }
     }
 

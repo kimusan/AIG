@@ -58,7 +58,7 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         return;
     }
 
-    let mut clicked: Option<SessionSummary> = None;
+    let mut events = RowEvents::default();
     let active_session_id: Option<String> = state
         .active_session
         .and_then(|i| state.open_sessions.get(i))
@@ -96,22 +96,23 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             );
             return;
         }
+        let ctx = SidebarCtx {
+            theme,
+            t: state.t(),
+            default_open,
+            active_session_id: &active_session_id,
+            attention_ids: &attention_ids,
+        };
         for project in &state.index.projects {
-            project_group(
-                ui,
-                theme,
-                state.t(),
-                project,
-                default_open,
-                &active_session_id,
-                &attention_ids,
-                &mut clicked,
-            );
+            project_group(ui, &ctx, project, &mut events);
         }
     });
 
-    if let Some(session) = clicked {
+    if let Some(session) = events.clicked {
         state.open_session(session);
+    }
+    if let Some(session) = events.delete_requested {
+        state.delete_confirm = Some(session);
     }
 }
 
@@ -312,17 +313,32 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // internal helper; grouped per project
+/// Read-only context shared by every project group and session row:
+/// theme, strings, which session is selected, which gathered
+/// attention, and whether groups default open.
+struct SidebarCtx<'a> {
+    theme: &'a Theme,
+    t: &'static crate::i18n::Strings,
+    default_open: bool,
+    active_session_id: &'a Option<String>,
+    attention_ids: &'a std::collections::HashSet<String>,
+}
+
+/// Row events bubbled up from the session rows: an open click and a
+/// delete request (right-click menu).
+#[derive(Default)]
+struct RowEvents {
+    clicked: Option<SessionSummary>,
+    delete_requested: Option<SessionSummary>,
+}
+
 fn project_group(
     ui: &mut egui::Ui,
-    theme: &Theme,
-    t: &'static crate::i18n::Strings,
+    ctx: &SidebarCtx<'_>,
     project: &ProjectInfo,
-    default_open: bool,
-    active_session_id: &Option<String>,
-    attention_ids: &std::collections::HashSet<String>,
-    clicked: &mut Option<SessionSummary>,
+    events: &mut RowEvents,
 ) {
+    let theme = ctx.theme;
     let header = format!(
         "{}  ({})",
         shorten_path(&project.path.to_string_lossy()),
@@ -330,33 +346,24 @@ fn project_group(
     );
     egui::CollapsingHeader::new(RichText::new(header).color(theme.text_dim).strong())
         .id_salt(&project.dir_name)
-        .default_open(default_open)
+        .default_open(ctx.default_open)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for session in &project.sessions {
-                session_row(
-                    ui,
-                    theme,
-                    t,
-                    session,
-                    active_session_id,
-                    attention_ids,
-                    clicked,
-                );
+                session_row(ui, ctx, session, events);
             }
         });
 }
 
 fn session_row(
     ui: &mut egui::Ui,
-    theme: &Theme,
-    t: &'static crate::i18n::Strings,
+    ctx: &SidebarCtx<'_>,
     session: &SessionSummary,
-    active_session_id: &Option<String>,
-    attention_ids: &std::collections::HashSet<String>,
-    clicked: &mut Option<SessionSummary>,
+    events: &mut RowEvents,
 ) {
-    let selected = active_session_id.as_deref() == Some(session.session_id.as_str());
+    let theme = ctx.theme;
+    let t = ctx.t;
+    let selected = ctx.active_session_id.as_deref() == Some(session.session_id.as_str());
 
     let title = truncate(&session.title, 44);
     let when = session
@@ -374,8 +381,19 @@ fn session_row(
         ),
     );
     if resp.clicked() {
-        *clicked = Some(session.clone());
+        events.clicked = Some(session.clone());
     }
+    // Right-click: delete (with confirmation in a dialog). Live sessions
+    // — recently written, a CLI probably still owns them — get the
+    // action disabled with the reason on hover.
+    resp.context_menu(|ui| {
+        let btn = ui.add_enabled(!session.is_live(), egui::Button::new(t.delete_session));
+        if btn.clicked() {
+            events.delete_requested = Some(session.clone());
+            ui.close();
+        }
+        btn.on_disabled_hover_text(t.delete_live_refused);
+    });
     resp.on_hover_text(
         t.session_hover(
             &session.title,
@@ -397,7 +415,7 @@ fn session_row(
         }));
         if session.is_live() {
             ui.label(RichText::new(t.live_badge).small().color(theme.live));
-        } else if attention_ids.contains(&session.session_id) {
+        } else if ctx.attention_ids.contains(&session.session_id) {
             ui.label(RichText::new(t.new_badge).small().color(theme.warning))
                 .on_hover_text(t.hover_session_attention);
         }

@@ -53,6 +53,9 @@ pub struct OpenSession {
     /// Set when the user sends from the session composer; the app layer
     /// resumes the session live and delivers the text.
     pub resume_request: Option<String>,
+    /// The ☰ menu's Delete was clicked; the app layer opens the
+    /// confirmation dialog.
+    pub delete_requested: bool,
     /// Bookmarked entry uuids (★ gutter toggle on messages), persisted
     /// per session in annotations.json.
     pub bookmarks: std::collections::HashSet<String>,
@@ -273,6 +276,9 @@ pub struct AigState {
     pub selected_custom_theme: Option<String>,
     pub show_prefs: bool,
     pub prefs_tab: usize,
+    /// Session pending the delete-confirmation dialog (sidebar
+    /// right-click / session menu → "Delete session…").
+    pub delete_confirm: Option<aig_core::SessionSummary>,
     /// Transient one-line messages (errors, confirmations) for the top bar.
     pub status: String,
     /// Session index size ("N sessions across M projects") — shown at the
@@ -737,6 +743,7 @@ impl AigState {
             attachments: Vec::new(),
             attach_error: None,
             resume_request: None,
+            delete_requested: false,
         });
         self.open_sessions.len() - 1
     }
@@ -782,6 +789,68 @@ impl AigState {
         if let Some(session) = self.open_sessions.get_mut(idx) {
             session.annotations_persisted = current;
         }
+    }
+
+    /// Delete a session's transcript from disk (sidebar right-click /
+    /// session menu → confirm). Refuses sessions that were written to
+    /// recently (a CLI probably still owns the file), closes any open
+    /// view, drops it from the index, and tells the search worker to
+    /// retire its documents.
+    pub fn delete_session(&mut self, summary: &aig_core::SessionSummary) -> Result<(), String> {
+        let t = self.t();
+        if summary.is_live() {
+            return Err(t.delete_live_refused.into());
+        }
+        // Safety: only ever delete files inside the projects dir — the
+        // summary comes from the index scan, but belt-and-braces.
+        let projects_dir = self
+            .paths
+            .projects_dir
+            .canonicalize()
+            .unwrap_or(self.paths.projects_dir.clone());
+        let target = summary
+            .file_path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", summary.file_path.display()))?;
+        if !target.starts_with(&projects_dir) {
+            return Err(format!(
+                "refusing to delete outside the projects dir: {}",
+                target.display()
+            ));
+        }
+        // Close every open view of this session first (indices shift as
+        // they close, hence the loop).
+        while let Some(idx) = self
+            .open_sessions
+            .iter()
+            .position(|s| s.summary.session_id == summary.session_id)
+        {
+            self.close_session(idx);
+        }
+        std::fs::remove_file(&summary.file_path).map_err(|e| e.to_string())?;
+        // Drop from the in-memory index (a refresh would do it too, but
+        // this is instant and doesn't rescan the ecosystem).
+        for project in &mut self.index.projects {
+            project
+                .sessions
+                .retain(|s| s.session_id != summary.session_id);
+        }
+        self.index.projects.retain(|p| !p.sessions.is_empty());
+        self.index_status = self
+            .t()
+            .sessions_across(self.index.total_sessions(), self.index.projects.len());
+        // Retire the search documents: the worker's Sync retires
+        // everything missing from the list it's given.
+        if let Some(worker) = self.search_worker.as_ref() {
+            let sessions: Vec<_> = self
+                .index
+                .projects
+                .iter()
+                .flat_map(|p| p.sessions.iter().cloned())
+                .collect();
+            worker.send(crate::search_worker::SearchCommand::Sync(sessions));
+        }
+        Ok(())
     }
 
     pub fn close_session(&mut self, idx: usize) {
@@ -1095,6 +1164,79 @@ mod tests {
 
         fs::remove_dir_all(&home).ok();
         fs::remove_dir_all(&ann_dir).ok();
+    }
+
+    /// Deleting a session (sidebar right-click / session menu) removes
+    /// the transcript, closes any open view, prunes the index — and
+    /// refuses both recently-written ("live") sessions and paths that
+    /// aren't inside the projects dir (belt-and-braces: the guard must
+    /// hold even if a summary ever came from elsewhere).
+    #[test]
+    fn delete_session_removes_and_refuses() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+
+        // Live (recently modified) sessions are refused with the
+        // localized reason.
+        let mut live = summary.clone();
+        live.modified = Some(std::time::SystemTime::now());
+        let err = state.delete_session(&live).unwrap_err();
+        assert!(
+            err.contains("CLI") || err.contains("종료"),
+            "refusal reason, got: {err}"
+        );
+        assert!(summary.file_path.exists(), "nothing was deleted");
+
+        // A path outside the projects dir is refused outright.
+        let outside = {
+            let mut s = summary.clone();
+            let other = std::env::temp_dir().join("aig-not-a-session.jsonl");
+            fs::write(&other, "{}").unwrap();
+            s.file_path = other.clone();
+            s
+        };
+        assert!(state.delete_session(&outside).is_err());
+        assert!(outside.file_path.exists(), "outside file untouched");
+
+        // The real thing. The fixture was just written (so it's "live");
+        // backdate its mtime past the live window, rescan, then delete:
+        // open view closed, file gone, index pruned.
+        {
+            let f = fs::File::options()
+                .write(true)
+                .open(&summary.file_path)
+                .unwrap();
+            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60);
+            f.set_times(std::fs::FileTimes::new().set_modified(past))
+                .unwrap();
+        }
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+        assert!(!summary.is_live(), "fixture backdated past live window");
+        state.ensure_session_open(summary.clone());
+        state.delete_session(&summary).expect("normal delete");
+        assert!(!summary.file_path.exists(), "transcript removed");
+        assert!(
+            state
+                .open_sessions
+                .iter()
+                .all(|s| s.summary.session_id != summary.session_id),
+            "open view closed"
+        );
+        assert!(
+            state.index.projects.iter().all(|p| p
+                .sessions
+                .iter()
+                .all(|s| s.session_id != summary.session_id)),
+            "index pruned"
+        );
+
+        fs::remove_dir_all(&home).ok();
     }
 
     /// Fold state persists across restarts: opening a fold in a session
