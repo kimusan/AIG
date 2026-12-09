@@ -26,9 +26,10 @@ pub mod convert;
 pub mod model;
 
 pub use client::{
-    agents, api, available, commands, config_layers, create_session, default_model, delete_session,
-    interrupt, latest_messages, list_projects, list_sessions, mcp_servers, messages, models,
-    permission_reply, permission_requests, plugins, prompt, service_url, session_info,
+    agents, api, available, commands, compact, config_layers, create_session, default_model,
+    delete_session, fork, interrupt, latest_messages, list_projects, list_sessions, mcp_servers,
+    messages, models, permission_reply, permission_requests, plugins, prompt, run_command,
+    service_url, session_info,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{
@@ -506,5 +507,89 @@ mod tests {
             session_info(&sid).is_err(),
             "session must be gone after delete"
         );
+    }
+
+    /// Manual live smoke for the session actions (§15.4 step 4)
+    /// (`cargo test -p aig-opencode -- --ignored`): fork and compact
+    /// against the real service on a scratch session in a scratch
+    /// directory, plus the command endpoint's transport (an unknown
+    /// name must surface the service error). A real command run is
+    /// deliberately NOT exercised: the catalogue's commands are
+    /// open-ended agent turns (guided setup, reviews) that can block
+    /// on questions — the endpoint itself is a fire-and-forget 204.
+    #[test]
+    #[ignore = "requires a running opencode background service"]
+    fn live_session_actions() {
+        let dir = std::env::temp_dir().join(format!("aig-actions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = create_session(dir.to_str().unwrap(), Some("aig-actions-smoke"))
+            .expect("scratch session must be created");
+        let sid = session.id.clone();
+        let is_busy = || match session_info(&sid).expect("session info").time {
+            OcTime {
+                busy: Some(b),
+                idle: Some(i),
+                ..
+            } => b > i,
+            OcTime {
+                busy: Some(_),
+                idle: None,
+                ..
+            } => true,
+            _ => false,
+        };
+        let wait_idle = |what: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while is_busy() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what} never finished"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        };
+
+        prompt(&sid, "Reply with exactly the single word: ok").expect("prompt");
+        wait_idle("first turn");
+        assert!(
+            messages(&sid)
+                .expect("messages")
+                .iter()
+                .any(|m| m.kind == "assistant"),
+            "the turn must answer"
+        );
+
+        // Fork: a fresh session through the latest message, titled
+        // "… (fork #N)", in the same project.
+        let forked = fork(&sid).expect("fork");
+        assert_ne!(forked.id, sid, "fork must be a new session");
+        assert!(
+            forked.title.clone().unwrap_or_default().contains("fork"),
+            "fork title must say so: {:?}",
+            forked.title
+        );
+        delete_session(&forked.id).expect("fork cleanup");
+
+        // Compact: the summarization runs like a turn and leaves a
+        // compaction message in the transcript.
+        compact(&sid).expect("compact");
+        wait_idle("compaction");
+        assert!(
+            messages(&sid)
+                .expect("messages")
+                .iter()
+                .any(|m| m.kind == "compaction"),
+            "the transcript must gain a compaction message"
+        );
+
+        // Command transport: an unknown name surfaces the service's
+        // error body (the CLI prints it with exit 0).
+        assert!(
+            run_command(&sid, "definitely-not-a-command", "").is_err(),
+            "unknown commands must error"
+        );
+
+        delete_session(&sid).expect("scratch cleanup");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

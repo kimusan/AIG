@@ -246,6 +246,44 @@ pub fn interrupt(session_id: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Fork a session (`POST /api/session/{id}/fork`, verified live): the
+/// service copies the transcript into a fresh session titled
+/// "… (fork #N)" through the latest message and returns it, wrapped.
+pub fn fork(session_id: &str) -> Result<crate::model::OcSession, String> {
+    api(
+        "post",
+        &format!("/api/session/{session_id}/fork"),
+        Some("{}"),
+    )
+    .and_then(|v| crate::model::parse_wrapped(v).ok_or_else(|| "fork returned no session".into()))
+}
+
+/// Compact a session (`POST /api/session/{id}/compact`, verified
+/// live): the service summarizes the context into a compaction
+/// message. The summarization runs like a turn — the response is the
+/// compaction message; poll for the finished transcript.
+pub fn compact(session_id: &str) -> Result<(), String> {
+    api(
+        "post",
+        &format!("/api/session/{session_id}/compact"),
+        Some("{}"),
+    )
+    .map(|_| ())
+}
+
+/// Run a named command (`POST /api/session/{id}/command`) — the
+/// endpoint behind slash commands (names from `GET /api/command`).
+/// `text` is the argument string. Runs like a turn; 204 on accept.
+pub fn run_command(session_id: &str, name: &str, text: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "name": name, "text": text }).to_string();
+    api(
+        "post",
+        &format!("/api/session/{session_id}/command"),
+        Some(&body),
+    )
+    .map(|_| ())
+}
+
 /// Create a session rooted at `directory` (absolute path); the working
 /// directory for its tools.
 pub fn create_session(directory: &str, title: Option<&str>) -> Result<OcSession, String> {

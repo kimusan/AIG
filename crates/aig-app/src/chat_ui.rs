@@ -207,6 +207,20 @@ pub fn show_session(
             {
                 session.fork_requested = true;
             }
+            // opencode sessions compact through the service (§15.4
+            // step 4); the summarization runs like a turn.
+            if session.oc.is_some() {
+                let busy = session.oc.as_ref().is_some_and(|o| o.busy);
+                if ui
+                    .add_enabled(!busy, egui::Button::new(t.oc_compact))
+                    .on_hover_text(t.oc_compact_hint)
+                    .clicked()
+                {
+                    if let Some(oc) = session.oc.as_mut() {
+                        oc.compact = true;
+                    }
+                }
+            }
             if ui
                 .add(
                     egui::Button::new(t.compare_btn)
@@ -1330,7 +1344,8 @@ fn oc_composer(
 }
 
 /// Deliver the composer's text to the opencode prompt pipe (shared by
-/// the Enter key and the send button).
+/// the Enter key and the send button). Text starting with "/" routes
+/// to the service's command endpoint instead (§15.4 step 4).
 fn oc_send(session: &mut OpenSession) {
     let text = session.composer_input.trim().to_string();
     if text.is_empty() {
@@ -1340,8 +1355,20 @@ fn oc_send(session: &mut OpenSession) {
         return;
     };
     session.history.record(&text);
-    oc.prompt = Some(text);
     oc.error = None;
+    // "/name args" → the command endpoint; a bare "/" falls through to
+    // the prompt pipe (the service will say so).
+    if let Some(rest) = text.strip_prefix('/') {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default();
+        let arg = parts.next().unwrap_or_default().trim();
+        if !name.is_empty() {
+            oc.command = Some((name.to_string(), arg.to_string()));
+            session.composer_input.clear();
+            return;
+        }
+    }
+    oc.prompt = Some(text);
     session.composer_input.clear();
 }
 
@@ -2872,6 +2899,60 @@ mod meta_render_tests {
             .expect("clicking an answer must deliver a reply");
         assert_eq!(reply.0, "req_1");
         assert_eq!(reply.1, crate::state::OcDecision::Reject);
+    }
+
+    /// The oc composer routes "/name args" to the service's command
+    /// endpoint (§15.4 step 4); everything else goes down the prompt
+    /// pipe.
+    #[test]
+    fn oc_send_routes_slash_commands() {
+        let mut session = session_with(&[]);
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.oc = Some(crate::state::OcLive::default());
+
+        // Plain text → the prompt pipe.
+        session.composer_input = "hello there".into();
+        oc_send(&mut session);
+        let oc = session.oc.as_ref().unwrap();
+        assert_eq!(oc.prompt.as_deref(), Some("hello there"));
+        assert!(oc.command.is_none());
+        assert!(session.composer_input.is_empty(), "composer must clear");
+
+        // "/name args" → the command endpoint, prompt untouched.
+        session.oc.as_mut().unwrap().prompt = None;
+        session.composer_input = "/review uncommitted changes".into();
+        oc_send(&mut session);
+        let oc = session.oc.as_ref().unwrap();
+        assert!(
+            oc.prompt.is_none(),
+            "commands must not enter the prompt pipe"
+        );
+        assert_eq!(
+            oc.command.clone(),
+            Some(("review".to_string(), "uncommitted changes".to_string()))
+        );
+
+        // No-argument command.
+        session.oc.as_mut().unwrap().command = None;
+        session.composer_input = "/goal".into();
+        oc_send(&mut session);
+        assert_eq!(
+            session.oc.as_ref().unwrap().command.clone(),
+            Some(("goal".to_string(), String::new()))
+        );
+
+        // Bare "/" is not a command: it falls through to the prompt.
+        session.oc.as_mut().unwrap().command = None;
+        session.composer_input = "/".into();
+        oc_send(&mut session);
+        assert!(session.oc.as_ref().unwrap().command.is_none());
+        assert_eq!(session.oc.as_ref().unwrap().prompt.as_deref(), Some("/"));
+
+        // Empty input never sends anything.
+        session.oc.as_mut().unwrap().prompt = None;
+        session.composer_input = "   ".into();
+        oc_send(&mut session);
+        assert!(session.oc.as_ref().unwrap().prompt.is_none());
     }
 
     fn session_with(lines: &[&str]) -> OpenSession {

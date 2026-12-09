@@ -148,6 +148,55 @@ pub fn spawn_permission_reply(
     });
 }
 
+/// Compact a session. The summarization runs like a turn on the
+/// service; the outcome lands in the sends slot (the caller sets the
+/// busy/grace flags so the poll loop tracks the compaction turn).
+pub fn spawn_compact(ctx: egui::Context, session_id: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::compact(&session_id);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Run a slash command (§15.4 step 4) — the service's command
+/// endpoint behind `/name args`. Runs like a turn; outcome in the
+/// sends slot.
+pub fn spawn_command(ctx: egui::Context, session_id: String, name: String, text: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::run_command(&session_id, &name, &text);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Fork a session through the service (§15.4 step 4) and report the
+/// new session through the created-slot handoff ([`take_created`]):
+/// it opens on arrival exactly like a freshly created one. The fork
+/// stays in the source session's project.
+pub fn spawn_fork(ctx: egui::Context, source: aig_core::SessionSummary) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::fork(&source.session_id).map(|session| {
+            let canonical = source
+                .project_path
+                .clone()
+                .unwrap_or_default()
+                .display()
+                .to_string();
+            let projects = vec![aig_opencode::OcProject {
+                id: session.project_id.clone(),
+                canonical,
+            }];
+            aig_opencode::session_summary(&session, &projects)
+        });
+        if let Ok(mut g) = CREATED.lock() {
+            *g = Some(result);
+            CREATED_SET.store(true, Ordering::Release);
+        }
+        ctx.request_repaint();
+    });
+}
+
 /// Poll one session: cheap change detection first (session info), then
 /// a message fetch only if something moved, plus pending permission
 /// requests while a turn runs.

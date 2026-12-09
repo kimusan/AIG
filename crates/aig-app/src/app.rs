@@ -654,6 +654,26 @@ impl AigApp {
                 oc.interrupt = false;
                 crate::opencode_ui::spawn_interrupt(ctx.clone(), id.clone());
             }
+            // Compact (§15.4 step 4): the summarization runs like a
+            // turn — same busy/grace kick as a prompt so the poll loop
+            // tracks it.
+            if oc.compact {
+                oc.compact = false;
+                oc.busy = true;
+                oc.error = None;
+                oc.sent_at = Some(std::time::Instant::now());
+                oc.last_poll = None;
+                crate::opencode_ui::spawn_compact(ctx.clone(), id.clone());
+            }
+            // Slash command: routed to the command endpoint; runs like
+            // a turn.
+            if let Some((name, text)) = oc.command.take() {
+                oc.busy = true;
+                oc.error = None;
+                oc.sent_at = Some(std::time::Instant::now());
+                oc.last_poll = None;
+                crate::opencode_ui::spawn_command(ctx.clone(), id.clone(), name, text);
+            }
             if let Some((request_id, decision)) = oc.permission_reply.take() {
                 oc.permission = None;
                 crate::opencode_ui::spawn_permission_reply(
@@ -926,7 +946,15 @@ impl AigApp {
         self.state.persist_session_annotations(idx);
         if let Some(summary) = fork {
             self.state.split = None; // the forked chat becomes the view
-            self.start_fork(&summary);
+            match summary.backend {
+                // opencode forks through the service (§15.4 step 4):
+                // the new session arrives via the created-slot handoff
+                // and opens on arrival.
+                aig_core::Backend::Opencode => {
+                    crate::opencode_ui::spawn_fork(ui.ctx().clone(), summary);
+                }
+                aig_core::Backend::Claude => self.start_fork(&summary),
+            }
         }
         if compare {
             self.compare_origin = Some(idx);

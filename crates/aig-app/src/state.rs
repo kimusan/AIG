@@ -33,6 +33,12 @@ pub struct OcLive {
     pub prompt: Option<String>,
     /// The user hit Interrupt.
     pub interrupt: bool,
+    /// The user hit Compact (§15.4 step 4); the update loop posts it.
+    pub compact: bool,
+    /// The composer delivered a slash command (§15.4 step 4):
+    /// (name, argument text); the update loop posts it to the
+    /// service's command endpoint.
+    pub command: Option<(String, String)>,
     /// Last send/poll failure, shown under the composer.
     pub error: Option<String>,
     /// The permission request currently blocking this session, if any.

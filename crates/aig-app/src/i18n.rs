@@ -252,6 +252,9 @@ pub struct Strings {
     pub oc_model_limit: &'static str,
     /// opencode Models tab: named reasoning-effort presets label.
     pub oc_variants: &'static str,
+    /// opencode session-toolbar Compact button (native /compact).
+    pub oc_compact: &'static str,
+    pub oc_compact_hint: &'static str,
     pub prefs_title: &'static str,
     pub theme_hint: &'static str,
     pub dark_label: &'static str,
@@ -1123,6 +1126,8 @@ pub static EN: Strings = Strings {
     oc_default_model: "Default model",
     oc_model_limit: "context",
     oc_variants: "variants",
+    oc_compact: "Compact",
+    oc_compact_hint: "Summarize the session's context into a compaction message (the service's native /compact). Best run while idle.",
     prefs_title: "Preferences — Ecosystem Inspector",
     theme_hint: "Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.",
     dark_label: "dark",
@@ -1406,6 +1411,8 @@ pub static KO: Strings = Strings {
     oc_default_model: "기본 모델",
     oc_model_limit: "컨텍스트",
     oc_variants: "변형",
+    oc_compact: "컴팩트",
+    oc_compact_hint: "세션 컨텍스트를 컴팩션 메시지로 요약합니다 (서비스의 기본 /compact). 대기 중일 때 실행하는 것이 좋습니다.",
     prefs_title: "환경설정 — 생태계 인스펙터",
     theme_hint: "테마는 즉시 적용됩니다. 팔레트(Ctrl+K)에도 다크/라이트 전환이 있습니다.",
     dark_label: "다크",
