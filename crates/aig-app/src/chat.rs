@@ -53,6 +53,9 @@ pub struct ChatTab {
     /// Last image-attach failure, shown under the composer until the
     /// next successful action.
     pub attach_error: Option<String>,
+    /// MCP servers this live session's init message reported, with
+    /// their tool lists (shown in the Preferences MCP tab).
+    pub mcp_servers: Vec<aig_ipc::LiveMcpServer>,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
     /// Bookmarked entry uuids (★ gutter toggle), shared with the replay
@@ -101,6 +104,7 @@ impl ChatTab {
             ac: Default::default(),
             attachments: Vec::new(),
             attach_error: None,
+            mcp_servers: Vec::new(),
             folded: Default::default(),
             bookmarks: Default::default(),
             notes: String::new(),
@@ -131,6 +135,7 @@ impl ChatTab {
                         self.model = Some(m.to_string());
                         self.title = format!("live · {m}");
                     }
+                    self.mcp_servers = aig_ipc::events::parse_init_mcp_servers(&raw);
                 }
                 AppEvent::Entry(e) => {
                     if e.kind == MessageKind::Assistant || e.kind == MessageKind::User {

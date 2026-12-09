@@ -275,6 +275,8 @@ pub struct Strings {
     pub no_subagents_found: &'static str,
     pub no_hooks_found: &'static str,
     pub mcp_note: &'static str,
+    pub mcp_live_session: &'static str,
+    pub mcp_no_tools: &'static str,
     pub commands_note: &'static str,
     pub hooks_configured: &'static str,
     pub hooks_recent_activity: &'static str,
@@ -380,6 +382,14 @@ impl Strings {
                 format!("{session_id} 세션을 재개할 수 없음: 프로젝트 폴더를 찾을 수 없습니다")
             }
             _ => format!("cannot resume {session_id}: project folder not found"),
+        }
+    }
+
+    /// Tool count for a live MCP server's fold header (§8).
+    pub fn mcp_tools_count(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ko => format!("도구 {n}개"),
+            _ => format!("{n} tools"),
         }
     }
 
@@ -1013,6 +1023,8 @@ pub static EN: Strings = Strings {
     no_subagents_found: "No subagents found.",
     no_hooks_found: "No hooks found.",
     mcp_note: "Live connection status: for sessions started from the GUI it comes from the init message; \"Check connections\" runs `claude mcp list` for this folder.",
+    mcp_live_session: "live session",
+    mcp_no_tools: "no tools reported yet",
     commands_note: "Built-in slash commands are listed by the CLI in live sessions.",
     hooks_configured: "Configured",
     hooks_recent_activity: "Recent activity",
@@ -1270,6 +1282,8 @@ pub static KO: Strings = Strings {
     no_subagents_found: "서브에이전트를 찾을 수 없습니다.",
     no_hooks_found: "훅을 찾을 수 없습니다.",
     mcp_note: "실시간 연결 상태: GUI에서 시작한 세션은 init 메시지에서 가져오고, \"연결 확인\"은 이 폴더에서 `claude mcp list`를 실행합니다.",
+    mcp_live_session: "라이브 세션",
+    mcp_no_tools: "아직 보고된 도구 없음",
     commands_note: "내장 슬래시 명령은 실시간 세션에서 CLI가 나열합니다.",
     hooks_configured: "구성됨",
     hooks_recent_activity: "최근 활동",

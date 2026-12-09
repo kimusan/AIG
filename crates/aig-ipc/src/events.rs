@@ -221,6 +221,70 @@ pub fn user_turn_line_with_images(text: &str, images: &[ImageAttachment]) -> Str
     Value::Object(obj).to_string()
 }
 
+/// An MCP server reported by a live session's init message, with the
+/// tools it exposed (§8 MCP tab). Parsed leniently: entries are either
+/// plain server names or objects with name/status/tools keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveMcpServer {
+    pub name: String,
+    /// Connection status as the CLI reports it ("connected", …).
+    pub status: Option<String>,
+    pub tools: Vec<String>,
+}
+
+/// Extract `mcp_servers` from an init message's raw JSON. Each entry
+/// may be a string, or an object with `name` and a `tools` array whose
+/// items are strings or objects with a `name` key. Anything
+/// unrecognizable is skipped rather than guessed at.
+pub fn parse_init_mcp_servers(raw: &Value) -> Vec<LiveMcpServer> {
+    let Some(list) = raw.get("mcp_servers").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        match entry {
+            Value::String(name) => out.push(LiveMcpServer {
+                name: name.clone(),
+                status: None,
+                tools: Vec::new(),
+            }),
+            Value::Object(obj) => {
+                let Some(name) = obj.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let status = obj
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let tools = obj
+                    .get("tools")
+                    .and_then(|v| v.as_array())
+                    .map(|tools| {
+                        tools
+                            .iter()
+                            .filter_map(|t| match t {
+                                Value::String(s) => Some(s.clone()),
+                                Value::Object(o) => o
+                                    .get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|n| n.to_string()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.push(LiveMcpServer {
+                    name: name.to_string(),
+                    status,
+                    tools,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Build the stdin `control_response` line answering a permission request.
 /// Wire format (matches the official agent SDKs):
 /// `{"type":"control_response","response":{"subtype":"success","request_id":
@@ -367,6 +431,45 @@ mod tests {
             user_turn_line_with_images("hello", &[]),
             user_turn_line("hello")
         );
+    }
+
+    /// The init mcp_servers list parses leniently: strings, objects
+    /// with name/status/tools, tool items as strings or objects.
+    #[test]
+    fn init_mcp_servers_parse_leniently() {
+        let raw: Value = serde_json::json!({
+            "mcp_servers": [
+                "plain-name",
+                {
+                    "name": "github",
+                    "status": "connected",
+                    "tools": ["create_issue", {"name": "search_repos", "description": "x"}]
+                },
+                {"status": "orphan"},
+                42
+            ]
+        });
+        let servers = parse_init_mcp_servers(&raw);
+        assert_eq!(servers.len(), 2);
+        assert_eq!(
+            servers[0],
+            LiveMcpServer {
+                name: "plain-name".into(),
+                status: None,
+                tools: vec![],
+            }
+        );
+        assert_eq!(
+            servers[1],
+            LiveMcpServer {
+                name: "github".into(),
+                status: Some("connected".into()),
+                tools: vec!["create_issue".into(), "search_repos".into()],
+            }
+        );
+        // Missing / non-array mcp_servers: empty, never a panic.
+        assert!(parse_init_mcp_servers(&serde_json::json!({})).is_empty());
+        assert!(parse_init_mcp_servers(&serde_json::json!({"mcp_servers": "x"})).is_empty());
     }
 
     /// A `can_use_tool` control request parses into a PermissionRequest

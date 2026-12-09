@@ -545,12 +545,40 @@ fn skills(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
+/// Merge per-chat live MCP reports (§8): tools union per server,
+/// status from the report that had one (last wins).
+fn merge_live_mcp<'a>(
+    reports: impl Iterator<Item = &'a aig_ipc::LiveMcpServer>,
+) -> std::collections::BTreeMap<String, aig_ipc::LiveMcpServer> {
+    let mut live: std::collections::BTreeMap<String, aig_ipc::LiveMcpServer> = Default::default();
+    for s in reports {
+        let e = live
+            .entry(s.name.clone())
+            .or_insert_with(|| aig_ipc::LiveMcpServer {
+                name: s.name.clone(),
+                status: None,
+                tools: Vec::new(),
+            });
+        e.status = s.status.clone().or_else(|| e.status.clone());
+        for tool in &s.tools {
+            if !e.tools.contains(tool) {
+                e.tools.push(tool.clone());
+            }
+        }
+    }
+    live
+}
+
 fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let t = state.t();
     let servers = state.ecosystem.mcp.clone();
     if servers.is_empty() {
         return empty(theme, ui, t.no_mcp_found);
     }
+    // Live MCP info (§8): init messages are the only source of
+    // per-server tool lists. Merge across live chats (newest status
+    // wins, tools union).
+    let live = merge_live_mcp(state.chats.iter().flat_map(|c| c.mcp_servers.iter()));
     // Live status (§8): user-initiated `claude mcp list` health check on
     // a background thread — it actually starts every server, so it is
     // never run automatically. The button only flags the request;
@@ -612,6 +640,80 @@ fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     .small()
                     .color(theme.text_dim),
             );
+            // Tools this server exposed to a live session (init
+            // message); folded closed by default like every list.
+            if let Some(l) = live.get(&s.name) {
+                if l.tools.is_empty() {
+                    ui.label(
+                        RichText::new(t.mcp_no_tools)
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                } else {
+                    egui::CollapsingHeader::new(
+                        RichText::new(t.mcp_tools_count(l.tools.len())).small(),
+                    )
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for tool in &l.tools {
+                                ui.label(
+                                    RichText::new(tool)
+                                        .monospace()
+                                        .small()
+                                        .color(theme.text_dim),
+                                );
+                            }
+                        });
+                    });
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    // Servers a live session reported but the config scan doesn't know
+    // (plugin-provided, or configured after the scan): still show them
+    // with their tools.
+    for (_, l) in live
+        .iter()
+        .filter(|(name, _)| !servers.iter().any(|s| &s.name == *name))
+    {
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&l.name).strong().color(theme.text));
+                ui.label(
+                    RichText::new(format!("[{}]", t.mcp_live_session))
+                        .small()
+                        .color(theme.accent),
+                );
+                if let Some(status) = &l.status {
+                    ui.label(RichText::new(status).small().color(theme.text_dim));
+                }
+            });
+            if l.tools.is_empty() {
+                ui.label(
+                    RichText::new(t.mcp_no_tools)
+                        .small()
+                        .color(theme.text_faint),
+                );
+            } else {
+                egui::CollapsingHeader::new(
+                    RichText::new(t.mcp_tools_count(l.tools.len())).small(),
+                )
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for tool in &l.tools {
+                            ui.label(
+                                RichText::new(tool)
+                                    .monospace()
+                                    .small()
+                                    .color(theme.text_dim),
+                            );
+                        }
+                    });
+                });
+            }
         });
         ui.add_space(4.0);
     }
@@ -1978,6 +2080,35 @@ mod tests {
     /// The MCP tab renders the check button, in-flight state, and
     /// per-card status chips without panicking, and the handoff slot
     /// round-trips a result.
+    /// Live MCP reports merge across chats: tools union per server,
+    /// status from the report that had one.
+    #[test]
+    fn live_mcp_merge_unions_tools() {
+        let a = aig_ipc::LiveMcpServer {
+            name: "gh".into(),
+            status: Some("connected".into()),
+            tools: vec!["a".into()],
+        };
+        let b = aig_ipc::LiveMcpServer {
+            name: "gh".into(),
+            status: None,
+            tools: vec!["a".into(), "b".into()],
+        };
+        let c = aig_ipc::LiveMcpServer {
+            name: "other".into(),
+            status: None,
+            tools: vec![],
+        };
+        let merged = merge_live_mcp([&a, &b, &c].into_iter());
+        assert_eq!(merged.len(), 2);
+        let gh = &merged["gh"];
+        assert_eq!(gh.status.as_deref(), Some("connected"));
+        assert_eq!(gh.tools, vec!["a".to_string(), "b".to_string()]);
+        assert!(merged["other"].tools.is_empty());
+    }
+
+    /// The MCP tab renders per-server status chips from the background
+    /// `claude mcp list` check.
     #[test]
     fn mcp_tab_renders_status_chips() {
         let ctx = egui::Context::default();
