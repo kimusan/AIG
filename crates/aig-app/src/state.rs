@@ -46,6 +46,15 @@ pub struct OpenSession {
     /// Set when the user sends from the session composer; the app layer
     /// resumes the session live and delivers the text.
     pub resume_request: Option<String>,
+    /// Bookmarked entry uuids (★ gutter toggle on messages), persisted
+    /// per session in annotations.json.
+    pub bookmarks: std::collections::HashSet<String>,
+    /// Free-form notes draft for this session (the ★ panel's text area).
+    pub notes: String,
+    /// Annotations as last persisted; divergence means a save is due.
+    pub annotations_persisted: crate::annotation_store::Annotations,
+    /// The notes/bookmarks panel below the toolbar is open.
+    pub annotations_open: bool,
 }
 
 impl OpenSession {
@@ -215,6 +224,9 @@ pub struct AigState {
     pub split: Option<(usize, usize)>,
     /// Per-session fold-state persistence (`folds.json` in the config dir).
     pub fold_store: crate::fold_store::FoldStore,
+    /// Per-session bookmarks and notes (`annotations.json` in the config
+    /// dir) — same persistence pattern as the fold store.
+    pub annotation_store: crate::annotation_store::AnnotationStore,
     /// OS desktop notifications on attention while unfocused (opt-in,
     /// persisted in AppConfig).
     pub notify_on_attention: bool,
@@ -237,6 +249,7 @@ impl AigState {
         let mut s = AigState {
             paths,
             fold_store: crate::fold_store::FoldStore::load(),
+            annotation_store: crate::annotation_store::AnnotationStore::load(),
             ..Default::default()
         };
         s.refresh();
@@ -381,14 +394,22 @@ impl AigState {
         let entries = aig_core::sessions::load_transcript(&summary.file_path);
         let loaded_size = summary.size_bytes;
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
-        // Restore the user's fold choices from the persistent store.
+        // Restore the user's fold choices and annotations (bookmarks,
+        // notes) from the persistent stores.
         let folded = self.fold_store.get(&summary.session_id);
+        let annotations = self.annotation_store.get(&summary.session_id);
+        let bookmarks = annotations.bookmarks.iter().cloned().collect();
+        let notes = annotations.notes.clone();
         self.open_sessions.push(OpenSession {
             summary,
             entries,
             history,
             folded_persisted: folded.clone(),
             folded,
+            annotations_persisted: annotations,
+            annotations_open: false,
+            bookmarks,
+            notes,
             // Start stuck to the bottom: the latest turns are what you open
             // a session for. Scrolling up un-sticks (egui semantics).
             auto_scroll: true,
@@ -425,11 +446,36 @@ impl AigState {
         }
     }
 
+    /// Write a session's annotations (bookmarks, notes) to the persistent
+    /// store if they diverged from what was last saved (or restored).
+    /// Called after rendering a session and when closing its tab —
+    /// toggling a ★ or typing a note never needs an explicit "save".
+    pub fn persist_session_annotations(&mut self, idx: usize) {
+        let Some(session) = self.open_sessions.get(idx) else {
+            return;
+        };
+        let mut bookmarks: Vec<String> = session.bookmarks.iter().cloned().collect();
+        bookmarks.sort();
+        let current = crate::annotation_store::Annotations {
+            bookmarks,
+            notes: session.notes.clone(),
+        };
+        if current == session.annotations_persisted {
+            return;
+        }
+        let session_id = session.summary.session_id.clone();
+        self.annotation_store.set(&session_id, &current);
+        if let Some(session) = self.open_sessions.get_mut(idx) {
+            session.annotations_persisted = current;
+        }
+    }
+
     pub fn close_session(&mut self, idx: usize) {
         if self.open_sessions.len() <= idx {
             return;
         }
         self.persist_session_folds(idx);
+        self.persist_session_annotations(idx);
         self.open_sessions.remove(idx);
         self.active_session =
             self.active_session
@@ -616,6 +662,65 @@ mod tests {
         )
         .unwrap();
         home
+    }
+
+    /// Annotations (★ bookmarks, notes) persist across restarts: mutating
+    /// a session's writes annotations.json, and a fresh state loading the
+    /// same store restores them. An untouched session writes nothing.
+    #[test]
+    fn annotations_persist_across_restart() {
+        let home = fixture_home();
+        let ann_dir = std::env::temp_dir().join(format!(
+            "aig-annotations-file-{nanos}",
+            nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ann_path = ann_dir.join("annotations.json");
+
+        let summary = {
+            let mut state = AigState {
+                paths: ClaudePaths::with_home(&home),
+                annotation_store: crate::annotation_store::AnnotationStore::load_from(Some(
+                    ann_path.clone(),
+                )),
+                ..Default::default()
+            };
+            state.refresh();
+            let summary = state.index.projects[0].sessions[0].clone();
+            let idx = state.ensure_session_open(summary.clone());
+            // Persisting an untouched session must not write anything.
+            state.persist_session_annotations(idx);
+            assert!(!ann_path.exists(), "no bookmarks/notes, no file");
+
+            // The user bookmarks a message and types a note.
+            state.open_sessions[idx].bookmarks.insert("u1".into());
+            state.open_sessions[idx].notes = "check the answer again".into();
+            state.persist_session_annotations(idx);
+            assert!(ann_path.exists(), "annotation change must save");
+            summary
+        };
+
+        // A fresh app run against the same config dir restores them.
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            annotation_store: crate::annotation_store::AnnotationStore::load_from(Some(ann_path)),
+            ..Default::default()
+        };
+        state.refresh();
+        let idx = state.ensure_session_open(summary);
+        assert!(
+            state.open_sessions[idx].bookmarks.contains("u1"),
+            "bookmark must survive the restart"
+        );
+        assert_eq!(
+            state.open_sessions[idx].notes, "check the answer again",
+            "notes must survive the restart"
+        );
+
+        fs::remove_dir_all(&home).ok();
+        fs::remove_dir_all(&ann_dir).ok();
     }
 
     /// Fold state persists across restarts: opening a fold in a session

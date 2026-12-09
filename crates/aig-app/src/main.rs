@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console on windows release
 
+mod annotation_store;
 mod app;
 mod app_config;
 mod chat;

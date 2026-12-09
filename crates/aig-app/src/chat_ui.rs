@@ -163,6 +163,13 @@ pub fn show_session(
         if session.summary.is_live() {
             ui.label(egui::RichText::new("● live").small().color(theme.live));
         }
+        if ui
+            .button(format!("★ {}", session.bookmarks.len()))
+            .on_hover_text("Bookmarks and notes for this session")
+            .clicked()
+        {
+            session.annotations_open = !session.annotations_open;
+        }
         ui.separator();
         let messages = session
             .entries
@@ -180,6 +187,16 @@ pub fn show_session(
         .on_hover_text(path);
     });
     ui.separator();
+    // Notes & bookmarks panel, toggled from the toolbar.
+    if session.annotations_open {
+        let entries = &session.entries;
+        let bookmarks = &session.bookmarks;
+        if let Some(uuid) = annotations_panel(ui, theme, entries, bookmarks, &mut session.notes) {
+            // A bookmark was clicked: highlight it and scroll to it.
+            session.highlight = Some(uuid);
+            session.jump_pending = true;
+        }
+    }
     if export_clicked {
         let md = aig_core::export_markdown(&session.summary.title, &session.entries);
         let file_name = format!("{}.md", session.summary.session_id);
@@ -226,18 +243,39 @@ pub fn show_session(
                                 .inner_margin(egui::Margin::same(4))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    entry(ui, theme, e, &mut session.folded, filter);
+                                    entry(
+                                        ui,
+                                        theme,
+                                        e,
+                                        &mut session.folded,
+                                        filter,
+                                        &mut session.bookmarks,
+                                    );
                                 });
                             if session.jump_pending {
                                 inner.response.scroll_to_me(Some(egui::Align::Center));
                                 jumped = true;
                             }
                         } else {
-                            entry(ui, theme, e, &mut session.folded, filter);
+                            entry(
+                                ui,
+                                theme,
+                                e,
+                                &mut session.folded,
+                                filter,
+                                &mut session.bookmarks,
+                            );
                         }
                     }
                     EntryRun::Notes(notes) => {
-                        note_group(ui, theme, &notes, &mut session.folded, filter);
+                        note_group(
+                            ui,
+                            theme,
+                            &notes,
+                            &mut session.folded,
+                            filter,
+                            &mut session.bookmarks,
+                        );
                     }
                 }
             }
@@ -419,6 +457,7 @@ fn note_group(
     entries: &[&TranscriptEntry],
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
+    bookmarks: &mut std::collections::HashSet<String>,
 ) {
     if filter.hide_system {
         return; // the whole group is hidden
@@ -439,7 +478,7 @@ fn note_group(
         folded,
         |ui, folded| {
             for e in entries {
-                entry(ui, theme, e, folded, filter);
+                entry(ui, theme, e, folded, filter, bookmarks);
             }
         },
         theme.tool_card,
@@ -564,7 +603,20 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
         .show_inside(ui, |ui| {
             ui.add_space(4.0);
             ui.separator();
+            // Notes & bookmarks panel, toggled from the info row below.
+            if chat.annotations_open {
+                let entries = &chat.entries;
+                let bookmarks = &chat.bookmarks;
+                let _ = annotations_panel(ui, theme, entries, bookmarks, &mut chat.notes);
+            }
             ui.horizontal(|ui| {
+                if ui
+                    .button(format!("★ {}", chat.bookmarks.len()))
+                    .on_hover_text("Bookmarks and notes for this session")
+                    .clicked()
+                {
+                    chat.annotations_open = !chat.annotations_open;
+                }
                 // The project path can be longer than a narrow window;
                 // truncate to the remaining space, full path on hover.
                 let cwd = chat
@@ -767,9 +819,18 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
             // (a burst of system lines must not fill the screen).
             for run in group_note_runs(&chat.entries, None) {
                 match run {
-                    EntryRun::Single(e) => entry(ui, theme, e, &mut chat.folded, filter),
+                    EntryRun::Single(e) => {
+                        entry(ui, theme, e, &mut chat.folded, filter, &mut chat.bookmarks)
+                    }
                     EntryRun::Notes(notes) => {
-                        note_group(ui, theme, &notes, &mut chat.folded, filter);
+                        note_group(
+                            ui,
+                            theme,
+                            &notes,
+                            &mut chat.folded,
+                            filter,
+                            &mut chat.bookmarks,
+                        );
                     }
                 }
             }
@@ -807,6 +868,7 @@ pub fn entry(
     e: &TranscriptEntry,
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
+    bookmarks: &mut std::collections::HashSet<String>,
 ) {
     if e.is_sidechain {
         // Subagent trace: indented, dimmed, collapsed by default.
@@ -838,20 +900,27 @@ pub fn entry(
 
     match (&e.kind, &e.content) {
         (MessageKind::User, Some(TranscriptContent::User(content))) => {
-            user_content(ui, theme, content, &e.uuid, folded, filter);
+            user_content(ui, theme, content, &e.uuid, folded, filter, bookmarks);
         }
         (MessageKind::Assistant, Some(TranscriptContent::Assistant(blocks))) => {
-            assistant_frame(theme, ui, |ui| {
-                for (bi, block) in blocks.iter().enumerate() {
-                    block_ui(
-                        ui,
-                        theme,
-                        block,
-                        &format!("{}:{bi}", e.uuid),
-                        folded,
-                        filter,
-                    );
-                }
+            // ★ gutter left of the bubble: bookmarkable conversation turn.
+            // Same top-down requirement as the user bubble — see there.
+            ui.horizontal(|ui| {
+                bookmark_toggle(ui, theme, &e.uuid, bookmarks);
+                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    assistant_frame(theme, ui, |ui| {
+                        for (bi, block) in blocks.iter().enumerate() {
+                            block_ui(
+                                ui,
+                                theme,
+                                block,
+                                &format!("{}:{bi}", e.uuid),
+                                folded,
+                                filter,
+                            );
+                        }
+                    });
+                });
             });
         }
         (MessageKind::Summary, Some(TranscriptContent::Summary(s))) => {
@@ -939,6 +1008,117 @@ fn meta_ui(
     ui.add_space(theme.spacing.y);
 }
 
+/// ★ gutter toggle for bookmarkable messages (user text, assistant
+/// turns). Frameless so it reads as a glyph; filled and colored when
+/// bookmarked, faint otherwise.
+fn bookmark_toggle(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    uuid: &str,
+    bookmarks: &mut std::collections::HashSet<String>,
+) {
+    let marked = bookmarks.contains(uuid);
+    let color = if marked {
+        theme.warning
+    } else {
+        theme.text_faint
+    };
+    let star = if marked { "★" } else { "☆" };
+    let clicked = ui
+        .add(egui::Button::new(egui::RichText::new(star).small().color(color)).frame(false))
+        .on_hover_text(if marked {
+            "remove bookmark"
+        } else {
+            "bookmark this message"
+        })
+        .clicked();
+    if clicked {
+        if marked {
+            bookmarks.remove(uuid);
+        } else {
+            bookmarks.insert(uuid.to_string());
+        }
+    }
+}
+
+/// First line of a message's text content — the bookmark list entry.
+fn entry_snippet(e: &TranscriptEntry) -> Option<String> {
+    let text = match &e.content {
+        Some(TranscriptContent::User(UserContent::Text(t))) => Some(t),
+        Some(TranscriptContent::User(UserContent::Blocks(bs))) => bs.iter().find_map(|b| match b {
+            ContentBlock::Text(t) => Some(t),
+            _ => None,
+        }),
+        Some(TranscriptContent::Assistant(bs)) => bs.iter().find_map(|b| match b {
+            ContentBlock::Text(t) => Some(t),
+            _ => None,
+        }),
+        _ => None,
+    }?;
+    Some(truncate_chars(text.lines().next().unwrap_or("").trim(), 60))
+}
+
+/// The notes/bookmarks panel (session toolbar and chat composer share
+/// it). Returns the uuid of a bookmark the user clicked to jump to.
+fn annotations_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    entries: &[TranscriptEntry],
+    bookmarks: &std::collections::HashSet<String>,
+    notes: &mut String,
+) -> Option<String> {
+    let mut jump_to = None;
+    egui::Frame::new()
+        .fill(theme.panel)
+        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new("Notes")
+                    .small()
+                    .strong()
+                    .color(theme.text_dim),
+            );
+            ui.add(
+                egui::TextEdit::multiline(notes)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width())
+                    .hint_text("Free-form notes for this session — saved automatically"),
+            );
+            let marked: Vec<&TranscriptEntry> = entries
+                .iter()
+                .filter(|e| bookmarks.contains(&e.uuid))
+                .collect();
+            if !marked.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Bookmarks")
+                        .small()
+                        .strong()
+                        .color(theme.text_dim),
+                );
+                for e in marked {
+                    let Some(snippet) = entry_snippet(e) else {
+                        continue;
+                    };
+                    if ui
+                        .button(
+                            egui::RichText::new(format!("★ {snippet}"))
+                                .small()
+                                .color(theme.text),
+                        )
+                        .on_hover_text("jump to this message")
+                        .clicked()
+                    {
+                        jump_to = Some(e.uuid.clone());
+                    }
+                }
+            }
+        });
+    jump_to
+}
+
 /// Stable fold id for a meta line: uuid when present, else a hash of the
 /// raw JSON (queue and bookkeeping lines often carry no uuid).
 fn meta_id(e: &TranscriptEntry) -> String {
@@ -967,17 +1147,28 @@ fn user_content(
     uuid: &str,
     folded: &mut std::collections::HashSet<String>,
     filter: &MessageFilter,
+    bookmarks: &mut std::collections::HashSet<String>,
 ) {
     match content {
         UserContent::Text(t) => {
-            egui::Frame::new()
-                .fill(theme.user_bubble)
-                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(t).color(theme.text).strong());
+            // ★ gutter left of the bubble: bookmarkable conversation turn.
+            // The bubble must lay out top-down inside the row: a ui
+            // inherited from the horizontal doesn't wrap labels (egui
+            // gives them infinite wrap width without main_wrap), which
+            // would blow out narrow windows.
+            ui.horizontal(|ui| {
+                bookmark_toggle(ui, theme, uuid, bookmarks);
+                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    egui::Frame::new()
+                        .fill(theme.user_bubble)
+                        .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(t).color(theme.text).strong());
+                        });
                 });
+            });
         }
         UserContent::Blocks(blocks) => {
             // tool_result lines arrive as user turns; render as result
@@ -1740,6 +1931,10 @@ mod meta_render_tests {
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
             resume_request: None,
+            bookmarks: Default::default(),
+            notes: String::new(),
+            annotations_persisted: Default::default(),
+            annotations_open: false,
         }
     }
 

@@ -44,6 +44,16 @@ pub struct ChatTab {
     pub history: InputHistory,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
+    /// Bookmarked entry uuids (★ gutter toggle), shared with the replay
+    /// view via annotations.json (loaded once the session id arrives).
+    pub bookmarks: std::collections::HashSet<String>,
+    /// Free-form notes draft (the ★ panel's text area).
+    pub notes: String,
+    /// Annotations as last persisted; None = not loaded yet (no session
+    /// id before SessionStarted).
+    pub annotations_persisted: Option<crate::annotation_store::Annotations>,
+    /// The notes/bookmarks panel above the composer is open.
+    pub annotations_open: bool,
     /// Tool call awaiting an allow/deny decision; the CLI blocks until it
     /// is answered.
     pub pending_permission: Option<PendingPermission>,
@@ -73,6 +83,10 @@ impl ChatTab {
             unseen_turns: 0,
             history,
             folded: Default::default(),
+            bookmarks: Default::default(),
+            notes: String::new(),
+            annotations_persisted: None,
+            annotations_open: false,
             pending_permission: None,
         })
     }

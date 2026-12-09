@@ -131,6 +131,33 @@ impl AigApp {
         for chat in &mut self.state.chats {
             chat.poll();
         }
+        // Live chats join the session's annotations once their session id
+        // arrives (SessionStarted): load the stored bookmarks/notes, then
+        // persist on divergence like the replay view does.
+        for chat in &mut self.state.chats {
+            if let Some(sid) = chat.session_id.clone() {
+                if chat.annotations_persisted.is_none() {
+                    let stored = self.state.annotation_store.get(&sid);
+                    chat.bookmarks = stored.bookmarks.iter().cloned().collect();
+                    chat.notes = stored.notes.clone();
+                    chat.annotations_persisted = Some(stored);
+                }
+                let mut bookmarks: Vec<String> = chat.bookmarks.iter().cloned().collect();
+                bookmarks.sort();
+                let current = crate::annotation_store::Annotations {
+                    bookmarks,
+                    notes: chat.notes.clone(),
+                };
+                if chat
+                    .annotations_persisted
+                    .as_ref()
+                    .is_some_and(|p| *p != current)
+                {
+                    self.state.annotation_store.set(&sid, &current);
+                    chat.annotations_persisted = Some(current);
+                }
+            }
+        }
 
         // Search replies land here; keep repainting while a search is in
         // flight so the results appear without user input.
@@ -408,8 +435,10 @@ impl AigApp {
             }
         }
         // Fold toggles happened while rendering (show_session mutates the
-        // session's fold set); flush diverging fold state to disk.
+        // session's fold set); flush diverging fold state to disk. Same
+        // for ★ bookmarks and notes.
         self.state.persist_session_folds(idx);
+        self.state.persist_session_annotations(idx);
         if let Some(summary) = fork {
             self.state.split = None; // the forked chat becomes the view
             self.start_fork(&summary);
@@ -1270,7 +1299,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
         // Every decorative glyph used anywhere in the UI (verified against
         // the bundled fonts' coverage).
-        const ICONS: &str = "▸▾✓●○⏳⑂↵↻↓×•→◫…";
+        const ICONS: &str = "▸▾✓●○⏳⑂↵↻↓×•→◫…★☆";
         ctx.fonts_mut(|f| {
             assert!(
                 f.has_glyphs(&egui::FontId::proportional(14.0), ICONS),
