@@ -13,6 +13,7 @@ mod fold_store;
 mod input_history;
 mod palette;
 mod prefs;
+mod search_worker;
 mod sidebar;
 mod state;
 mod watcher;

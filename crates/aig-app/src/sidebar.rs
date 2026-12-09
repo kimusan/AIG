@@ -241,6 +241,8 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             ui.label(
                 RichText::new(if state.search_query.trim().is_empty() {
                     "Type a query and press Enter."
+                } else if state.search_pending {
+                    "Searching…"
                 } else if state.search_results.is_empty() {
                     "No matches."
                 } else {

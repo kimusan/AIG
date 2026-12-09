@@ -193,9 +193,12 @@ pub struct AigState {
     pub search_mode: bool,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
-    /// Tantivy index over all indexed sessions; built lazily on the first
-    /// search and maintained incrementally (transcript-size change detection).
-    pub search_index: Option<aig_search::SearchIndex>,
+    /// Tantivy index over all indexed sessions; built and maintained by
+    /// the background [`crate::search_worker::SearchWorker`] (transcript
+    /// parsing never touches the UI thread).
+    pub search_worker: Option<crate::search_worker::SearchWorker>,
+    /// A search is in flight (requested, reply not applied yet).
+    pub search_pending: bool,
     /// Search filters (None = no filter).
     pub search_filter_project: Option<String>,
     pub search_filter_role: Option<String>,
@@ -418,22 +421,28 @@ impl AigState {
     /// phrases, wildcards); a parse error falls back to treating the whole
     /// input as one literal phrase. Results are capped and mapped back to
     /// session summaries so a click can jump to the hit's entry.
+    ///
+    /// Async: the request goes to the background search worker (which
+    /// syncs changed transcripts and runs the query off-thread); results
+    /// arrive via [`AigState::poll_search`] a frame or two later. Tests
+    /// use the blocking [`Self::run_search_blocking`] wrapper.
     pub fn run_search(&mut self) {
         let query = self.search_query.trim().to_string();
         self.search_results.clear();
         if query.is_empty() {
+            self.search_pending = false;
             return;
         }
-        self.sync_search_index();
 
         const MAX_HITS: usize = 100;
         const MAX_PER_SESSION: usize = 5;
+        let since_ms = self.search_since_ms();
         let base = aig_search::SearchQuery {
             text: query.clone(),
             project: self.search_filter_project.clone(),
             role: self.search_filter_role.clone(),
             model: self.search_filter_model.clone(),
-            since_ms: self.search_since_ms(),
+            since_ms,
             until_ms: None,
             limit: MAX_HITS,
             max_per_session: MAX_PER_SESSION,
@@ -444,69 +453,69 @@ impl AigState {
             text: format!("\"{}\"", query.replace('"', " ")),
             ..base.clone()
         };
-        let docs = {
-            let Some(idx) = self.search_index.as_ref() else {
-                return;
-            };
-            idx.search(&base).or_else(|_| idx.search(&literal))
-        };
-        let docs = match docs {
-            Ok(d) => d,
-            Err(e) => {
-                self.status = format!("search failed: {e}");
-                return;
-            }
-        };
-
-        // Map index documents back to session summaries; documents of
-        // sessions missing from the current index are dropped.
-        let summaries: std::collections::HashMap<_, _> = self
+        // Sync first so the search sees the newest transcripts; commands
+        // are processed in order, and after the first build a sync only
+        // touches files whose size changed.
+        let sessions: Vec<_> = self
             .index
             .projects
             .iter()
-            .flat_map(|p| p.sessions.iter())
-            .map(|s| (s.session_id.clone(), s.clone()))
+            .flat_map(|p| p.sessions.iter().cloned())
             .collect();
-        self.search_results = docs
-            .iter()
-            .filter_map(|d| {
-                summaries.get(&d.session_id).map(|s| SearchHit {
-                    session: s.clone(),
-                    role: d.role.clone(),
-                    snippet: d.snippet.clone(),
-                    entry_uuid: d.entry_uuid.clone(),
-                })
-            })
-            .collect();
+        let worker = match self.search_worker.as_ref() {
+            Some(w) => w,
+            None => self
+                .search_worker
+                .get_or_insert(crate::search_worker::SearchWorker::spawn()),
+        };
+        worker.send(crate::search_worker::SearchCommand::Sync(sessions));
+        worker.send(crate::search_worker::SearchCommand::Search {
+            tag: query,
+            base: Box::new(base),
+            literal: Box::new(literal),
+        });
+        self.search_pending = true;
     }
 
-    /// Ensure the search index exists and reflects every indexed session:
-    /// transcripts whose size changed are re-read and re-indexed, sessions
-    /// that vanished from disk are retired. The first call builds the full
-    /// index (one transcript pass); later calls only touch changed files.
-    fn sync_search_index(&mut self) {
-        if self.search_index.is_none() {
-            self.search_index = Some(aig_search::SearchIndex::in_memory());
-        }
-        let Some(idx) = self.search_index.as_mut() else {
+    /// Apply finished search replies. Keeps the reply matching the current
+    /// query (the user may have kept typing); stale replies are dropped.
+    /// Call every frame from the app loop.
+    pub fn poll_search(&mut self) {
+        let Some(worker) = self.search_worker.as_ref() else {
             return;
         };
-        let mut changed = false;
-        let mut keep = std::collections::HashSet::new();
-        for project in &self.index.projects {
-            for summary in &project.sessions {
-                keep.insert(summary.session_id.clone());
-                if idx.needs_reindex(summary) {
-                    let entries = aig_core::sessions::load_transcript(&summary.file_path);
-                    idx.sync_session(summary, &entries);
-                    changed = true;
-                }
+        for reply in worker.poll() {
+            let crate::search_worker::SearchReply::Searched { tag, results } = reply;
+            if tag != self.search_query.trim() {
+                continue; // superseded by a newer query
             }
-        }
-        let before = idx.indexed_sessions();
-        idx.retire(&keep);
-        if changed || idx.indexed_sessions() != before {
-            idx.commit();
+            self.search_pending = false;
+            match results {
+                Ok(docs) => {
+                    // Map index documents back to session summaries;
+                    // documents of sessions missing from the current index
+                    // are dropped.
+                    let summaries: std::collections::HashMap<_, _> = self
+                        .index
+                        .projects
+                        .iter()
+                        .flat_map(|p| p.sessions.iter())
+                        .map(|s| (s.session_id.clone(), s.clone()))
+                        .collect();
+                    self.search_results = docs
+                        .iter()
+                        .filter_map(|d| {
+                            summaries.get(&d.session_id).map(|s| SearchHit {
+                                session: s.clone(),
+                                role: d.role.clone(),
+                                snippet: d.snippet.clone(),
+                                entry_uuid: d.entry_uuid.clone(),
+                            })
+                        })
+                        .collect();
+                }
+                Err(e) => self.status = format!("search failed: {e}"),
+            }
         }
     }
 
@@ -534,6 +543,21 @@ pub const DATE_PRESETS: &[&str] = &["Any time", "Past day", "Past week", "Past m
 mod tests {
     use super::*;
     use std::fs;
+
+    /// run_search is async (background worker); tests need the results
+    /// applied before asserting, so block until the reply lands.
+    fn run_search_blocking(state: &mut AigState) {
+        state.run_search();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.search_pending {
+            state.poll_search();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "search worker never replied"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     fn fixture_home() -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!(
@@ -810,7 +834,7 @@ mod tests {
         state.refresh();
 
         state.search_query = "FIRST question".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 1);
         let hit = &state.search_results[0];
         assert_eq!(hit.role, "user");
@@ -822,13 +846,13 @@ mod tests {
         // hyphenated "nonexistent-thing" would match docs containing
         // either word — a genuinely absent token is the no-hit case.
         state.search_query = "zzqnonexistentqzz".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         assert!(state.search_results.is_empty());
 
         // Query-language syntax typed unintentionally falls back to a
         // literal phrase search instead of erroring out.
         state.search_query = "first (question".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(
             state.search_results.len(),
             1,
@@ -836,7 +860,7 @@ mod tests {
         );
 
         state.search_query = "   ".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         assert!(state.search_results.is_empty());
 
         fs::remove_dir_all(&home).ok();
@@ -877,28 +901,28 @@ mod tests {
         assert_eq!(state.index.projects.len(), 2);
 
         state.search_query = "needle".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 2, "unfiltered");
 
         state.search_filter_project = Some("/home/u/alpha".into());
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 1);
         assert_eq!(state.search_results[0].session.session_id, "s1");
 
         state.search_filter_project = None;
         state.search_filter_role = Some("assistant".into());
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 1);
         assert_eq!(state.search_results[0].session.session_id, "s2");
 
         state.search_filter_role = None;
         state.search_filter_model = Some("claude-sonnet-4-5".into());
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 1);
         assert_eq!(state.search_results[0].session.session_id, "s2");
 
         state.search_filter_model = None;
-        state.run_search();
+        run_search_blocking(&mut state);
         assert_eq!(state.search_results.len(), 2);
 
         // Date presets: 0 is unbounded, the rest grow monotonically.
@@ -935,7 +959,7 @@ mod tests {
         };
         state.refresh();
         state.search_query = "first question".into();
-        state.run_search();
+        run_search_blocking(&mut state);
         let hit = state.search_results[0].clone();
 
         state.open_session_and_jump(hit.session.clone(), hit.entry_uuid.clone());

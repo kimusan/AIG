@@ -125,6 +125,13 @@ impl AigApp {
             chat.poll();
         }
 
+        // Search replies land here; keep repainting while a search is in
+        // flight so the results appear without user input.
+        self.state.poll_search();
+        if self.state.search_pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+
         // Attention: if any session/chat finished while out of view and the
         // window is unfocused, ask the OS for a taskbar/dock flash (once).
         // The in-view clearing happens in central_content/session_pane.
