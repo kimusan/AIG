@@ -1199,6 +1199,68 @@ fn oc_composer(
             ui.label(egui::RichText::new(err).small().color(theme.tool_error));
         }
 
+        // Context meter (§15.4 step 4): model, the context the last
+        // turn consumed against the model's window (from the ecosystem
+        // catalogue), and the session cost. Degrades to a plain token
+        // count when the window is unknown.
+        if let Some(oc) = session.oc.as_ref() {
+            if let Some(u) = oc.usage {
+                ui.horizontal(|ui| {
+                    if let Some(m) = session.summary.models.first() {
+                        ui.label(egui::RichText::new(m).small().color(theme.text_dim));
+                    }
+                    match oc.ctx_limit {
+                        Some(limit) if limit > 0 => {
+                            let frac = (u.context as f32 / limit as f32).min(1.0);
+                            let bar = egui::ProgressBar::new(frac)
+                                .desired_width(160.0)
+                                .text(t.oc_context_meter(u.context, limit));
+                            // Near the window edge the bar turns the
+                            // warning color.
+                            let bar = if frac >= 0.9 {
+                                bar.fill(theme.warning)
+                            } else {
+                                bar
+                            };
+                            ui.add(bar);
+                            // Test probe (prefs-marker pattern): 1px
+                            // under a stable id so tests can see the
+                            // meter without depending on the bar's
+                            // auto-generated id.
+                            let rect = ui.min_rect();
+                            let _ = ui.interact(
+                                egui::Rect::from_min_size(rect.left_top(), egui::vec2(1.0, 1.0)),
+                                egui::Id::new("oc_ctx_meter_marker")
+                                    .with(&session.summary.session_id),
+                                egui::Sense::hover(),
+                            );
+                        }
+                        _ => {
+                            ui.label(
+                                egui::RichText::new(t.oc_context_plain(u.context))
+                                    .small()
+                                    .color(theme.text_faint),
+                            );
+                        }
+                    }
+                    if u.output > 0 {
+                        ui.label(
+                            egui::RichText::new(t.oc_tokens_out(u.output))
+                                .small()
+                                .color(theme.text_faint),
+                        );
+                    }
+                    if u.cost_usd > 0.0 {
+                        ui.label(
+                            egui::RichText::new(format!("· ${:.4}", u.cost_usd))
+                                .small()
+                                .color(theme.text_faint),
+                        );
+                    }
+                });
+            }
+        }
+
         // Multi-line composer, same ergonomics as the claude one: Enter
         // sends (steering a running turn is allowed — the service
         // queues/steers), Shift+Enter adds a line.
@@ -2669,6 +2731,7 @@ mod meta_render_tests {
         let oc_input = egui::Id::new("oc_composer").with("ses_oc");
         let claude_input = egui::Id::new("session_composer").with("ses_oc");
         let deny_marker = egui::Id::new("oc_perm_deny_marker").with("ses_oc");
+        let meter_marker = egui::Id::new("oc_ctx_meter_marker").with("ses_oc");
 
         let render = |session: &mut OpenSession, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -2730,6 +2793,27 @@ mod meta_render_tests {
             ctx.read_response(claude_input).is_none(),
             "the claude-resume composer must stay hidden for opencode sessions"
         );
+        assert!(
+            ctx.read_response(meter_marker).is_none(),
+            "no usage yet: the context meter must stay hidden"
+        );
+
+        // Usage lands (a poll fetched messages): the meter renders as a
+        // progress bar against the model's window — the probe appears.
+        session.oc.as_mut().unwrap().usage = Some(crate::state::OcUsage {
+            context: 110_150,
+            output: 30,
+            cost_usd: 0.01,
+        });
+        session.oc.as_mut().unwrap().ctx_limit = Some(262_144);
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        assert!(
+            ctx.read_response(meter_marker).is_some(),
+            "usage present: the context meter must render"
+        );
+        session.oc.as_mut().unwrap().usage = None;
 
         // Click into the composer to focus it, type (state set directly),
         // press Enter: the prompt must land in the oc pipe, the composer

@@ -77,6 +77,10 @@ pub struct PollResult {
     /// A permission request blocking this session, if any (polled only
     /// while busy — requests only exist mid-turn).
     pub permission: Option<OcPermCard>,
+    /// Fresh token usage for the context meter (§15.4 step 4), when
+    /// this poll fetched messages. None = nothing changed; the caller
+    /// keeps the previous value.
+    pub usage: Option<crate::state::OcUsage>,
 }
 
 static POLLS: Mutex<Vec<PollResult>> = Mutex::new(Vec::new());
@@ -157,10 +161,18 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     (Some(_), None) => true,
                     _ => false,
                 };
+                // Assigned inside the message fetch below.
+                let mut usage: Option<crate::state::OcUsage> = None;
                 let moved = info.time.updated.unwrap_or(0) != known_updated;
                 let entries = if moved || busy {
-                    aig_opencode::latest_messages(&session_id, 100)
-                        .map(|msgs| aig_opencode::transcript_entries(&msgs, &session_id))
+                    aig_opencode::latest_messages(&session_id, 100).map(|msgs| {
+                        // The meter reads the latest assistant
+                        // message's usage (input + cache read is the
+                        // full context); the session's own cost is
+                        // preferred when the service reports one.
+                        usage = crate::state::oc_usage_of(&msgs, info.cost.filter(|c| *c > 0.0));
+                        aig_opencode::transcript_entries(&msgs, &session_id)
+                    })
                 } else {
                     Ok(Vec::new())
                 };
@@ -185,6 +197,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     entries,
                     full: false,
                     permission,
+                    usage,
                 })
             }
         };
@@ -204,6 +217,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     entries: Err(e),
                     full: false,
                     permission: None,
+                    usage: None,
                 },
             ),
         }
@@ -223,6 +237,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                 entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
                 full: true,
                 permission: None,
+                usage: crate::state::oc_usage_of(&msgs, None),
             },
             Err(e) => PollResult {
                 session_id,
@@ -231,6 +246,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                 entries: Err(e),
                 full: true,
                 permission: None,
+                usage: None,
             },
         };
         push(&POLLS, result);

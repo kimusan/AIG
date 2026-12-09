@@ -39,6 +39,43 @@ pub struct OcLive {
     pub permission: Option<OcPermCard>,
     /// The user answered the pending request; the update loop posts it.
     pub permission_reply: Option<(String, OcDecision)>,
+    /// Token usage for the context meter (§15.4 step 4), refreshed by
+    /// every poll that fetched messages.
+    pub usage: Option<OcUsage>,
+    /// The session model's context window, from the ecosystem
+    /// catalogue; None when the model (or its limit) is unknown — the
+    /// meter degrades to a plain token count.
+    pub ctx_limit: Option<u64>,
+}
+
+/// What the context meter shows (§15.4 step 4): the prompt the model
+/// actually saw in the last completed turn — the latest assistant
+/// message's usage, where input + cache-read is the full context —
+/// plus that message's output and the session's cost.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OcUsage {
+    /// input + cache_read of the latest assistant message.
+    pub context: u64,
+    pub output: u64,
+    pub cost_usd: f64,
+}
+
+/// Extract the meter's usage from a session's messages (newest last):
+/// the last assistant message carrying tokens wins; the session-level
+/// cost is preferred over the message's own. None when no assistant
+/// message reports usage yet.
+pub fn oc_usage_of(msgs: &[aig_opencode::OcMessage], session_cost: Option<f64>) -> Option<OcUsage> {
+    let m = msgs
+        .iter()
+        .rev()
+        .find(|m| m.kind == "assistant" && m.tokens.is_some())?;
+    let tk = m.tokens.as_ref()?;
+    let read = tk.cache.as_ref().and_then(|c| c.read).unwrap_or(0);
+    Some(OcUsage {
+        context: tk.input.unwrap_or(0) + read,
+        output: tk.output.unwrap_or(0),
+        cost_usd: session_cost.or(m.cost).unwrap_or(0.0),
+    })
 }
 
 /// A permission card's content (from `GET /api/permission/request`).
@@ -736,6 +773,8 @@ impl AigState {
             }
         }
         self.oc_eco_last = Some(std::time::Instant::now());
+        // Open opencode views pick up their model's context window.
+        self.update_oc_ctx_limits();
     }
 
     pub fn active_project_path(&self) -> Option<PathBuf> {
@@ -879,10 +918,24 @@ impl AigState {
         // the service. (Blocking on click is deliberate for now — an
         // opencode message load is a few hundred ms; a loading state
         // can come later if it ever feels slow.)
+        let mut open_usage: Option<OcUsage> = None;
+        let summary_cost = summary.stats.cost_usd;
         let entries = match summary.backend {
             aig_core::Backend::Claude => aig_core::sessions::load_transcript(&summary.file_path),
             aig_core::Backend::Opencode => match aig_opencode::messages(&summary.session_id) {
-                Ok(msgs) => aig_opencode::transcript_entries(&msgs, &summary.session_id),
+                Ok(msgs) => {
+                    // Context meter (§15.4 step 4): seed it from the
+                    // messages being loaded, and make sure the model
+                    // catalogue is fresh enough to know the window.
+                    open_usage = oc_usage_of(&msgs, (summary_cost > 0.0).then_some(summary_cost));
+                    if self
+                        .oc_eco_last
+                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10))
+                    {
+                        self.oc_eco_pending = true;
+                    }
+                    aig_opencode::transcript_entries(&msgs, &summary.session_id)
+                }
                 Err(e) => {
                     self.status = self.t().opencode_load_failed(&e);
                     Vec::new()
@@ -897,6 +950,7 @@ impl AigState {
         let oc = match summary.backend {
             aig_core::Backend::Opencode => Some(OcLive {
                 busy: summary.is_live(),
+                usage: open_usage,
                 ..Default::default()
             }),
             aig_core::Backend::Claude => None,
@@ -1099,6 +1153,40 @@ impl AigState {
     /// syncs changed transcripts and runs the query off-thread); results
     /// arrive via [`AigState::poll_search`] a frame or two later. Tests
     /// use the blocking [`Self::run_search_blocking`] wrapper.
+    /// Refresh the context-window limits of every open opencode
+    /// session from the ecosystem catalogue (called after an
+    /// ecosystem fetch lands and after polls).
+    pub fn update_oc_ctx_limits(&mut self) {
+        // Snapshot the catalogue first: matching happens while the
+        // open-session list is borrowed mutably.
+        let limits: Vec<(String, u64)> = self
+            .oc_eco
+            .models
+            .iter()
+            .filter_map(|m| {
+                m.limit
+                    .as_ref()
+                    .and_then(|l| l.context)
+                    .map(|c| (m.id.clone(), c))
+            })
+            .collect();
+        let default = self
+            .oc_eco
+            .default_model
+            .as_ref()
+            .and_then(|m| m.limit.as_ref().and_then(|l| l.context));
+        for s in &mut self.open_sessions {
+            if let Some(oc) = s.oc.as_mut() {
+                oc.ctx_limit = s
+                    .summary
+                    .models
+                    .first()
+                    .and_then(|id| limits.iter().find(|(mid, _)| mid == id).map(|(_, c)| *c))
+                    .or(default);
+            }
+        }
+    }
+
     /// Every known session summary across both backends — the claude
     /// file index plus the opencode service scan (§15.4 step 5). This
     /// is the search worker's universe: syncs, rebuilds and
@@ -1493,6 +1581,111 @@ mod tests {
         assert!(state.opencode_projects.is_empty());
         assert_eq!(state.opencode_error.as_deref(), Some("service exploded"));
         assert_eq!(state.index_status, "1 sessions across 1 projects");
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// The context meter's data path (§15.4 step 4): usage extracts
+    /// from the latest assistant message that reports tokens (input +
+    /// cache read = the full context, message cost as fallback), and
+    /// the window limit matches the session's model in the ecosystem
+    /// catalogue with a default-model fallback.
+    #[test]
+    fn oc_usage_extraction_and_ctx_limit_matching() {
+        let msgs: Vec<aig_opencode::OcMessage> = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "type": "user", "time": {"created": 1000}, "text": "hi"},
+            {"id": "m2", "type": "assistant", "time": {"created": 2000},
+             "tokens": {"input": 131, "output": 281, "cache": {"read": 109056, "write": 0}},
+             "cost": 0.01},
+            {"id": "m3", "type": "assistant", "time": {"created": 3000},
+             "tokens": {"input": 150, "output": 30, "cache": {"read": 110000}}, "cost": 0.02}
+        ]))
+        .unwrap();
+        // No tokens on anything → None.
+        let empty: Vec<aig_opencode::OcMessage> = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "type": "user", "time": {"created": 1000}, "text": "hi"}
+        ]))
+        .unwrap();
+        assert!(oc_usage_of(&empty, None).is_none());
+
+        // Latest assistant message wins; session cost overrides the
+        // message's own.
+        let u = oc_usage_of(&msgs, Some(0.5)).unwrap();
+        assert_eq!(u.context, 150 + 110000);
+        assert_eq!(u.output, 30);
+        assert_eq!(u.cost_usd, 0.5);
+        // Without a session cost, the message's own applies.
+        let u = oc_usage_of(&msgs, None).unwrap();
+        assert_eq!(u.cost_usd, 0.02);
+
+        // Limit matching: the open session's model id resolves against
+        // the catalogue; unknown ids fall back to the default model.
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.oc_eco = OcEcosystem {
+            models: vec![aig_opencode::OcModelInfo {
+                id: "CodeLLMMax".into(),
+                model_id: "CodeLLMMax".into(),
+                provider_id: "codemate".into(),
+                limit: Some(aig_opencode::OcModelLimit {
+                    context: Some(262144),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            default_model: Some(aig_opencode::OcModelInfo {
+                id: "Other".into(),
+                model_id: "Other".into(),
+                provider_id: "codemate".into(),
+                limit: Some(aig_opencode::OcModelLimit {
+                    context: Some(100_000),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        state.open_sessions.push(OpenSession {
+            summary: SessionSummary {
+                session_id: "oc_x".into(),
+                backend: aig_core::Backend::Opencode,
+                models: vec!["CodeLLMMax".into()],
+                ..Default::default()
+            },
+            oc: Some(OcLive {
+                usage: Some(OcUsage {
+                    context: 110_150,
+                    output: 30,
+                    cost_usd: 0.0,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        state.open_sessions.push(OpenSession {
+            summary: SessionSummary {
+                session_id: "oc_y".into(),
+                backend: aig_core::Backend::Opencode,
+                models: vec!["MysteryModel".into()],
+                ..Default::default()
+            },
+            oc: Some(OcLive::default()),
+            ..Default::default()
+        });
+        state.update_oc_ctx_limits();
+        assert_eq!(
+            state.open_sessions[0].oc.as_ref().unwrap().ctx_limit,
+            Some(262144),
+            "known model matches its own limit"
+        );
+        assert_eq!(
+            state.open_sessions[1].oc.as_ref().unwrap().ctx_limit,
+            Some(100_000),
+            "unknown model falls back to the default model's limit"
+        );
 
         fs::remove_dir_all(&home).ok();
     }

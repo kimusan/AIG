@@ -708,6 +708,11 @@ impl AigApp {
             };
             oc.polling = false;
             oc.updated = poll.updated;
+            // Context meter: a poll that fetched messages carries fresh
+            // usage; one that skipped the fetch leaves it untouched.
+            if let Some(u) = poll.usage {
+                oc.usage = Some(u);
+            }
             // Grace: a poll that ran before the service flipped its busy
             // flag must not stop the loop right after a send.
             let can_clear = oc

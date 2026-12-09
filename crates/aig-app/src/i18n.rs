@@ -371,6 +371,18 @@ pub struct Strings {
     pub updates_section: &'static str,
 }
 
+/// Compact token counts for the context meter: 1234 → "1.2k",
+/// 1_500_000 → "1.5M".
+fn fmt_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 impl Strings {
     // --- parameterized strings ---
 
@@ -805,6 +817,44 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("백만 토큰당 입력 ${input:.2} · 출력 ${output:.2}"),
             _ => format!("${input:.2} in / ${output:.2} out per M tokens"),
+        }
+    }
+
+    /// opencode context meter (§15.4 step 4): used tokens against the
+    /// model's context window, with the fill percentage.
+    pub fn oc_context_meter(&self, used: u64, limit: u64) -> String {
+        let pct = if limit > 0 {
+            (used as f64 / limit as f64 * 100.0).round() as u64
+        } else {
+            0
+        };
+        match self.lang {
+            Lang::Ko => format!(
+                "컨텍스트 {} / {} ({pct}%)",
+                fmt_tokens(used),
+                fmt_tokens(limit)
+            ),
+            _ => format!(
+                "context {} / {} ({pct}%)",
+                fmt_tokens(used),
+                fmt_tokens(limit)
+            ),
+        }
+    }
+
+    /// opencode context meter without a known window.
+    pub fn oc_context_plain(&self, used: u64) -> String {
+        match self.lang {
+            Lang::Ko => format!("컨텍스트 {} 토큰", fmt_tokens(used)),
+            _ => format!("context {} tokens", fmt_tokens(used)),
+        }
+    }
+
+    /// opencode context meter: generated tokens of the last turn.
+    pub fn oc_tokens_out(&self, out: u64) -> String {
+        match self.lang {
+            Lang::Ko => format!("출력 {}", fmt_tokens(out)),
+            _ => format!("{} out", fmt_tokens(out)),
         }
     }
 
