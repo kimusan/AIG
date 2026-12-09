@@ -56,6 +56,13 @@ fn render_with(theme_dark: bool) {
                 markdown(ui, &theme, "```");
                 markdown(ui, &theme, "| broken | table\n| no | body |");
                 code_block(ui, &theme, &"x".repeat(10_000), "rust", false);
+                // Virtualized path (§9): >2k lines render without
+                // panicking, with and without the number gutter.
+                let huge: String = (0..2_500)
+                    .map(|i| format!("fn line_{i}() {{ /* body */ }}\n"))
+                    .collect();
+                code_block(ui, &theme, &huge, "rust", true);
+                code_block(ui, &theme, &huge, "rust", false);
             });
         });
     }
