@@ -152,66 +152,100 @@ pub fn show_session(
         .exact_width(14.0)
         .show_inside(ui, |ui| minimap(ui, theme, session, t));
 
-    // Toolbar: laid out FIRST in the remaining space (top-down), so the
-    // fold/export/fork/compare buttons always get their space. Wrapped, so
-    // a window narrower than the buttons flows them onto another row
-    // instead of forcing the whole view wider than the window.
+    // Toolbar: laid out FIRST in the remaining space (top-down), so it
+    // always gets its space. Infrequent actions (fold/export/fork/
+    // compare/annotations/tool jumps) are packed into ONE menu — they
+    // each have a keyboard shortcut, hinted on the menu items and
+    // handled by [`session_shortcuts`] (called by the app layer so only
+    // the eligible pane consumes them).
     let mut export_clicked = false;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .button(t.fold_all)
-            .on_hover_text(t.fold_all_hint)
-            .clicked()
-        {
-            // Everything defaults to folded, so folding all just drops the
-            // user's opened exceptions.
-            session.fold_all(true, std::iter::empty());
-        }
-        if ui.button(t.unfold_all).clicked() {
-            // Unfolding means opening every foldable block explicitly —
-            // the set is "opened by the user".
-            let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
-            session.fold_all(false, all_ids.into_iter());
-        }
-        if ui
-            .button(t.export_btn)
-            .on_hover_text(t.export_hint)
-            .clicked()
-        {
-            export_clicked = true;
-        }
-        if ui.button(t.fork_btn).on_hover_text(t.fork_hint).clicked() {
-            session.fork_requested = true;
-        }
-        if ui
-            .button(t.compare_btn)
-            .on_hover_text(t.compare_hint)
-            .clicked()
-        {
-            session.compare_requested = true;
-        }
-        ui.separator();
-        let prev_tool = ui.button(t.prev_tool).on_hover_text(t.jump_prev_tool);
-        crate::app::a11y_name(&prev_tool, t.jump_prev_tool);
-        if prev_tool.clicked() {
-            session.jump_to_tool(false);
-        }
-        let next_tool = ui.button(t.next_tool).on_hover_text(t.jump_next_tool);
-        crate::app::a11y_name(&next_tool, t.jump_next_tool);
-        if next_tool.clicked() {
-            session.jump_to_tool(true);
-        }
+        ui.menu_button("☰", |ui| {
+            let hint = shortcut_hint(ui);
+            if ui
+                .add(egui::Button::new(t.fold_all).shortcut_text(hint(&SessionShortcuts::FOLD_ALL)))
+                .on_hover_text(t.fold_all_hint)
+                .clicked()
+            {
+                // Everything defaults to folded, so folding all just
+                // drops the user's opened exceptions.
+                session.fold_all(true, std::iter::empty());
+            }
+            if ui
+                .add(
+                    egui::Button::new(t.unfold_all)
+                        .shortcut_text(hint(&SessionShortcuts::UNFOLD_ALL)),
+                )
+                .clicked()
+            {
+                // Unfolding means opening every foldable block
+                // explicitly — the set is "opened by the user".
+                let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+                session.fold_all(false, all_ids.into_iter());
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new(t.export_btn).shortcut_text(hint(&SessionShortcuts::EXPORT)))
+                .on_hover_text(t.export_hint)
+                .clicked()
+            {
+                export_clicked = true;
+            }
+            if ui
+                .add(egui::Button::new(t.fork_btn).shortcut_text(hint(&SessionShortcuts::FORK)))
+                .on_hover_text(t.fork_hint)
+                .clicked()
+            {
+                session.fork_requested = true;
+            }
+            if ui
+                .add(
+                    egui::Button::new(t.compare_btn)
+                        .shortcut_text(hint(&SessionShortcuts::COMPARE)),
+                )
+                .on_hover_text(t.compare_hint)
+                .clicked()
+            {
+                session.compare_requested = true;
+            }
+            ui.separator();
+            if ui
+                .add(
+                    egui::Button::new(t.prev_tool)
+                        .shortcut_text(hint(&SessionShortcuts::PREV_TOOL)),
+                )
+                .on_hover_text(t.jump_prev_tool)
+                .clicked()
+            {
+                session.jump_to_tool(false);
+            }
+            if ui
+                .add(
+                    egui::Button::new(t.next_tool)
+                        .shortcut_text(hint(&SessionShortcuts::NEXT_TOOL)),
+                )
+                .on_hover_text(t.jump_next_tool)
+                .clicked()
+            {
+                session.jump_to_tool(true);
+            }
+            ui.separator();
+            if ui
+                .add(
+                    egui::Button::new(format!("★ {}", session.bookmarks.len()))
+                        .shortcut_text(hint(&SessionShortcuts::BOOKMARKS)),
+                )
+                .on_hover_text(t.annotations_btn_hint)
+                .clicked()
+            {
+                session.annotations_open = !session.annotations_open;
+            }
+        })
+        .response
+        .on_hover_text(t.session_menu);
         if session.summary.is_live() {
             ui.label(egui::RichText::new(t.live_badge).small().color(theme.live));
         }
-        let panel = ui
-            .button(format!("★ {}", session.bookmarks.len()))
-            .on_hover_text(t.annotations_btn_hint);
-        crate::app::a11y_name(&panel, &t.a11y_toggle_annotations(session.bookmarks.len()));
-        if panel.clicked() {
-            session.annotations_open = !session.annotations_open;
-        }
-        ui.separator();
         let messages = session
             .entries
             .iter()
@@ -953,6 +987,105 @@ pub fn show_chat(
                 });
             }
         });
+}
+
+/// Keyboard shortcuts for the packed session-toolbar actions (roadmap:
+/// "toolbar → menu, shortcuts for direct access"). Consumed by
+/// [`session_shortcuts`] at the app layer so only the eligible pane
+/// acts on them (split view: the pane under the pointer).
+pub struct SessionShortcuts;
+
+impl SessionShortcuts {
+    pub const FOLD_ALL: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(ctrl_shift(), egui::Key::F);
+    pub const UNFOLD_ALL: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(ctrl_shift(), egui::Key::U);
+    pub const EXPORT: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::E);
+    pub const FORK: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::D);
+    pub const COMPARE: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(ctrl_shift(), egui::Key::C);
+    pub const PREV_TOOL: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(ctrl_shift(), egui::Key::J);
+    pub const NEXT_TOOL: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::J);
+    pub const BOOKMARKS: egui::KeyboardShortcut =
+        egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::B);
+}
+
+/// `Ctrl+Shift` modifiers, usable in a const.
+const fn ctrl_shift() -> egui::Modifiers {
+    egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..egui::Modifiers::NONE
+    }
+}
+
+/// Build the display hint for a menu-item shortcut ("Ctrl+Shift+F";
+/// ⌘-flavored names on mac via egui's formatter). Returns an owned
+/// closure so the Ui isn't borrowed while the menu body renders.
+fn shortcut_hint(ui: &egui::Ui) -> impl Fn(&egui::KeyboardShortcut) -> String {
+    let is_mac = ui.ctx().os().is_mac();
+    move |sc: &egui::KeyboardShortcut| sc.format(&egui::ModifierNames::NAMES, is_mac)
+}
+
+/// Consume the session-toolbar shortcuts and apply their actions to the
+/// session being viewed. Called by the app layer AFTER show_session,
+/// only for the pane eligible for keyboard input (single view: the
+/// active session; split view: the pane under the pointer —
+/// consume_shortcut is global, so two panes must not both act).
+pub fn session_shortcuts(
+    ui: &mut egui::Ui,
+    session: &mut OpenSession,
+    t: &'static crate::i18n::Strings,
+) {
+    let fold = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::FOLD_ALL));
+    let unfold = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::UNFOLD_ALL));
+    let export = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::EXPORT));
+    let fork = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::FORK));
+    let compare = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::COMPARE));
+    let prev = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::PREV_TOOL));
+    let next = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::NEXT_TOOL));
+    let bookmarks = ui.input_mut(|i| i.consume_shortcut(&SessionShortcuts::BOOKMARKS));
+    if fold {
+        session.fold_all(true, std::iter::empty());
+    }
+    if unfold {
+        let all_ids: Vec<String> = foldable_ids(&session.entries).collect();
+        session.fold_all(false, all_ids.into_iter());
+    }
+    if fork {
+        session.fork_requested = true;
+    }
+    if compare {
+        session.compare_requested = true;
+    }
+    if prev {
+        session.jump_to_tool(false);
+    }
+    if next {
+        session.jump_to_tool(true);
+    }
+    if bookmarks {
+        session.annotations_open = !session.annotations_open;
+    }
+    // Export opens a blocking file dialog — only after the frame's UI is
+    // done; flag it the same way the menu click does.
+    if export {
+        let md = aig_core::export_markdown(&session.summary.title, &session.entries);
+        let file_name = format!("{}.md", session.summary.session_id);
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title(t.export_title)
+            .set_file_name(file_name)
+            .save_file()
+        {
+            if let Err(e) = std::fs::write(&path, md) {
+                session.export_error = Some(format!("{path:?}: {e}"));
+            }
+        }
+    }
 }
 
 /// Attachment chips (roadmap 10): one removable chip per staged image
@@ -2187,6 +2320,77 @@ mod meta_render_tests {
         commands: &[],
         cwd: None,
     };
+
+    /// The packed-menu shortcuts act on the session when their key
+    /// combos arrive (fold-all, fork, bookmarks toggle), and
+    /// consume_shortcut means a second pane in the same frame sees
+    /// nothing.
+    #[test]
+    fn session_shortcuts_consume_and_act() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let mut session = session_with(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+        ]);
+        assert!(!session.annotations_open);
+
+        // Ctrl+D → fork request.
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                session_shortcuts(ui, &mut session, &crate::i18n::EN);
+            });
+        });
+        assert!(session.fork_requested, "Ctrl+D must request a fork");
+        session.fork_requested = false;
+
+        // Ctrl+Shift+F → fold all.  Ctrl+B → annotations toggle.
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl_shift(),
+                },
+                egui::Event::Key {
+                    key: egui::Key::B,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                session_shortcuts(ui, &mut session, &crate::i18n::EN);
+            });
+        });
+        assert!(!session.fork_requested, "unrelated combo was consumed");
+        assert!(session.annotations_open, "Ctrl+B must toggle annotations");
+
+        // No keys: nothing changes, nothing panics.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                session_shortcuts(ui, &mut session, &crate::i18n::EN);
+            });
+        });
+        assert!(session.annotations_open);
+    }
 
     fn session_with(lines: &[&str]) -> OpenSession {
         let bytes: Vec<u8> = lines

@@ -734,6 +734,14 @@ impl AigApp {
                 session.attach_error = None;
                 resume = Some((session.summary.clone(), text, attachments));
             }
+            // Session-toolbar shortcuts (roadmap: packed menu): only the
+            // pane eligible for keyboard input consumes them — single
+            // view: the active session; split view: the pane under the
+            // pointer (consume_shortcut is global).
+            let eligible = self.state.split.is_none() || ui.rect_contains_pointer(ui.max_rect());
+            if eligible {
+                chat_ui::session_shortcuts(ui, session, t);
+            }
         }
         // Fold toggles happened while rendering (show_session mutates the
         // session's fold set); flush diverging fold state to disk. Same
