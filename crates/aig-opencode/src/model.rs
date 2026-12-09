@@ -107,6 +107,24 @@ pub struct OcProject {
     pub canonical: String,
 }
 
+/// A pending permission request the service is blocking on
+/// (`GET /api/permission/request`).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcPermissionRequest {
+    pub id: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    /// What it wants to do ("run tool X", …).
+    pub action: Option<String>,
+    /// The resources involved (file paths, commands, …).
+    pub resources: Vec<String>,
+    /// Permission rules the service suggests saving when the answer is
+    /// "always".
+    pub save: Vec<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcMessage {

@@ -172,6 +172,16 @@ pub struct Strings {
     pub delete_session: &'static str,
     /// Sidebar section header for the opencode backend's sessions.
     pub opencode_section: &'static str,
+    /// opencode session composer hint.
+    pub oc_prompt_hint: &'static str,
+    /// opencode permission card title.
+    pub oc_permission_title: &'static str,
+    /// "Always allow" answer on the opencode permission card.
+    pub allow_always: &'static str,
+    pub allow_always_hint: &'static str,
+    /// New-chat dialog: start a chat on the opencode service instead.
+    pub oc_start: &'static str,
+    pub oc_start_hint: &'static str,
     pub delete_permanent: &'static str,
     /// Same warning, for opencode sessions (no file — the session lives
     /// in the opencode service's database).
@@ -441,6 +451,15 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("opencode 세션을 불러오지 못했습니다: {err}"),
             _ => format!("could not load the opencode session: {err}"),
+        }
+    }
+
+    /// opencode live-chat errors (send, interrupt, permission reply,
+    /// poll), shown under the composer.
+    pub fn oc_error(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("opencode 오류: {err}"),
+            _ => format!("opencode error: {err}"),
         }
     }
 
@@ -961,6 +980,12 @@ pub static EN: Strings = Strings {
     session_menu: "Session actions",
     delete_session: "Delete session…",
     opencode_section: "opencode",
+    oc_prompt_hint: "Message opencode — Enter sends, Shift+Enter adds a line",
+    oc_permission_title: "⚠ Permission needed — opencode is waiting",
+    allow_always: "Always allow",
+    allow_always_hint: "Allow and save the suggested permission rule",
+    oc_start: "Start opencode chat",
+    oc_start_hint: "Creates a session on the opencode background service",
     delete_permanent: "Deleting is permanent: the transcript file is removed from disk, and with it every turn of the conversation. AIG's own metadata (folds, bookmarks, search-index entries) is cleaned up too.",
     delete_permanent_oc: "Deleting is permanent: the session and every message in it are removed from the opencode service. AIG's own metadata (folds, bookmarks) is cleaned up too.",
     delete_live_refused: "This session was written to recently (probably still running in a terminal) — close that CLI first.",
@@ -1228,6 +1253,12 @@ pub static KO: Strings = Strings {
     session_menu: "세션 동작",
     delete_session: "세션 삭제…",
     opencode_section: "opencode",
+    oc_prompt_hint: "opencode에 메시지 보내기 — Enter 전송, Shift+Enter 줄 바꿈",
+    oc_permission_title: "⚠ 권한 필요 — opencode가 대기 중입니다",
+    allow_always: "항상 허용",
+    allow_always_hint: "허용하고 제안된 권한 규칙을 저장합니다",
+    oc_start: "opencode 채팅 시작",
+    oc_start_hint: "opencode 백그라운드 서비스에 세션을 만듭니다",
     delete_permanent: "삭제는 영구적입니다: 대화 기록 파일이 디스크에서 제거되며 대화 전체가 사라집니다. AIG의 메타데이터(접기, 책갈피, 검색 인덱스 항목)도 함께 정리됩니다.",
     delete_permanent_oc: "삭제는 영구적입니다: 세션과 그 안의 모든 메시지가 opencode 서비스에서 제거됩니다. AIG의 메타데이터(접기, 책갈피)도 함께 정리됩니다.",
     delete_live_refused: "이 세션은 최근에 기록되었습니다 (터미널에서 아직 실행 중일 수 있음) — 먼저 해당 CLI를 종료하세요.",

@@ -128,6 +128,35 @@ pub fn transcript_entries(msgs: &[OcMessage], session_id: &str) -> Vec<Transcrip
     msgs.iter().map(|m| message_entry(m, session_id)).collect()
 }
 
+/// Merge a freshly fetched tail (ascending, from
+/// [`crate::latest_messages`]) into the entries a view already holds.
+/// Older messages never change and each message is one entry, so the
+/// tail from the first overlap onward is replaced wholesale — that also
+/// picks up streamed edits to the running assistant message.
+///
+/// `None` means the fetch can't line up with what we have (more new
+/// messages than the fetch limit): the caller must do a full
+/// [`crate::messages`] reload instead.
+pub fn merge_tail(
+    existing: &[TranscriptEntry],
+    fetched: &[TranscriptEntry],
+) -> Option<Vec<TranscriptEntry>> {
+    if fetched.is_empty() {
+        return Some(existing.to_vec());
+    }
+    let Some(pos) = existing.iter().position(|e| e.uuid == fetched[0].uuid) else {
+        if existing.is_empty() {
+            return Some(fetched.to_vec());
+        }
+        // The fetch starts after everything we hold: messages may be
+        // missing in between.
+        return None;
+    };
+    let mut merged = existing[..pos].to_vec();
+    merged.extend_from_slice(fetched);
+    Some(merged)
+}
+
 fn message_entry(m: &OcMessage, session_id: &str) -> TranscriptEntry {
     let raw = m.raw.clone();
     let timestamp = m.time.created.map(ms_to_iso);

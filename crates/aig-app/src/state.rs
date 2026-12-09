@@ -9,11 +9,75 @@ use aig_render::ThemePreference;
 
 use crate::chat::ChatTab;
 
+/// Live-chat state for an open opencode session (§15). opencode's
+/// runtime is the background service, not a process AIG spawns: a
+/// "chat" is just a session view plus a prompt pipe plus a poll loop.
+#[derive(Default)]
+pub struct OcLive {
+    /// A turn is (probably) running — the update loop polls for
+    /// updates while this is set.
+    pub busy: bool,
+    /// The session's `time.updated` at the last poll; message fetches
+    /// are skipped while it hasn't moved.
+    pub updated: i64,
+    /// A poll is in flight (never stack two for one session).
+    pub polling: bool,
+    /// Last poll instant; busy sessions poll at most every 800 ms.
+    pub last_poll: Option<std::time::Instant>,
+    /// When the last prompt was sent (grace window: the service flips
+    /// its busy flag slightly after the POST returns, so an immediate
+    /// "not busy" poll must not stop the loop early).
+    pub sent_at: Option<std::time::Instant>,
+    /// The composer delivered a prompt; the update loop posts it.
+    pub prompt: Option<String>,
+    /// The user hit Interrupt.
+    pub interrupt: bool,
+    /// Last send/poll failure, shown under the composer.
+    pub error: Option<String>,
+    /// The permission request currently blocking this session, if any.
+    pub permission: Option<OcPermCard>,
+    /// The user answered the pending request; the update loop posts it.
+    pub permission_reply: Option<(String, OcDecision)>,
+}
+
+/// A permission card's content (from `GET /api/permission/request`).
+#[derive(Debug, Clone)]
+pub struct OcPermCard {
+    pub id: String,
+    pub action: Option<String>,
+    pub resources: Vec<String>,
+    pub message: Option<String>,
+}
+
+/// The user's answer to a permission card; "always" also saves the
+/// rules the service suggested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcDecision {
+    Once,
+    Always,
+    Reject,
+}
+
+impl OcDecision {
+    /// The API's decision string.
+    pub fn api(self) -> &'static str {
+        match self {
+            OcDecision::Once => "once",
+            OcDecision::Always => "always",
+            OcDecision::Reject => "reject",
+        }
+    }
+}
+
 /// Which session/view the central panel shows.
 #[derive(Default)]
 pub struct OpenSession {
     pub summary: aig_core::SessionSummary,
     pub entries: Vec<TranscriptEntry>,
+    /// Live-chat state for opencode sessions (the service is the
+    /// runtime: prompts go through the API, progress arrives by
+    /// polling). None for claude sessions.
+    pub oc: Option<OcLive>,
     /// Fold ids the user opened (collapsibles default to folded; ids are
     /// `"{entry_uuid}:{block_index}"` or meta-note ids).
     pub folded: std::collections::HashSet<String>,
@@ -768,6 +832,17 @@ impl AigState {
             },
         };
         let loaded_size = summary.size_bytes;
+        // opencode views carry the live-chat state: a session that is
+        // running right now (busy > idle in the listing) starts its
+        // poll loop immediately, `updated: 0` forces the first poll to
+        // fetch messages.
+        let oc = match summary.backend {
+            aig_core::Backend::Opencode => Some(OcLive {
+                busy: summary.is_live(),
+                ..Default::default()
+            }),
+            aig_core::Backend::Claude => None,
+        };
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
         // Restore the user's fold choices and annotations (bookmarks,
         // notes) from the persistent stores.
@@ -778,6 +853,7 @@ impl AigState {
         self.open_sessions.push(OpenSession {
             summary,
             entries,
+            oc,
             history,
             folded_persisted: folded.clone(),
             folded,
@@ -1142,6 +1218,16 @@ impl AigState {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The permission-card answers map onto the API's decision strings
+    /// (§15 live chat): the reply body is `{"decision": …}` with exactly
+    /// these values.
+    #[test]
+    fn oc_decisions_map_to_api_strings() {
+        assert_eq!(OcDecision::Once.api(), "once");
+        assert_eq!(OcDecision::Always.api(), "always");
+        assert_eq!(OcDecision::Reject.api(), "reject");
+    }
 
     /// run_search is async (background worker); tests need the results
     /// applied before asserting, so block until the reply lands.

@@ -25,11 +25,11 @@ pub fn show_session(
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
     // the toolbar/transcript above can never push it off-screen.
-    // opencode sessions don't get the claude-resume composer — that
-    // composer would spawn `claude --resume` on a session claude never
-    // wrote. (Live opencode chat arrives with its own API-driven
-    // composer.)
-    if session.summary.backend == aig_core::Backend::Claude {
+    // Which composer depends on the backend: claude's resumes the CLI
+    // (`claude --resume`, same session id); opencode's prompts the
+    // service and polls for the streamed turn.
+    let is_claude = session.summary.backend == aig_core::Backend::Claude;
+    if is_claude {
         egui::TopBottomPanel::bottom(
             egui::Id::new("session_composer_panel").with(&session.summary.session_id),
         )
@@ -147,6 +147,8 @@ pub fn show_session(
             }
             ui.add_space(4.0);
         });
+    } else {
+        oc_composer(ui, theme, session, t);
     }
 
     // Minimap strip on the right edge: one tick per transcript entry
@@ -1104,6 +1106,181 @@ pub fn session_shortcuts(
             }
         }
     }
+}
+
+/// The opencode session composer (§15 live chat): prompts the opencode
+/// service (the turn runs there; the poll loop streams the result into
+/// the view), with interrupt while busy and the permission card when a
+/// tool call is waiting for an answer.
+fn oc_composer(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    session: &mut OpenSession,
+    t: &'static crate::i18n::Strings,
+) {
+    egui::TopBottomPanel::bottom(
+        egui::Id::new("session_composer_panel").with(&session.summary.session_id),
+    )
+    .frame(egui::Frame::NONE)
+    .resizable(false)
+    .show_inside(ui, |ui| {
+        ui.add_space(4.0);
+        ui.separator();
+
+        // Permission card: a tool call is blocking on the service until
+        // answered. Cloned out of the state so the borrows below stay
+        // short (the composer needs `session` mutably).
+        if let Some(card) = session.oc.as_ref().and_then(|o| o.permission.clone()) {
+            egui::Frame::new()
+                .fill(theme.tool_card)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(t.oc_permission_title)
+                            .strong()
+                            .color(theme.warning),
+                    );
+                    if let Some(action) = &card.action {
+                        ui.label(egui::RichText::new(action).color(theme.text));
+                    }
+                    for r in &card.resources {
+                        ui.label(
+                            egui::RichText::new(r)
+                                .monospace()
+                                .small()
+                                .color(theme.text_dim),
+                        );
+                    }
+                    if let Some(msg) = &card.message {
+                        ui.label(egui::RichText::new(msg).small().color(theme.text_dim));
+                    }
+                    ui.horizontal(|ui| {
+                        let mut answer = None;
+                        if ui.button(t.allow).on_hover_text(t.allow_hint).clicked() {
+                            answer = Some(crate::state::OcDecision::Once);
+                        }
+                        if ui
+                            .button(t.allow_always)
+                            .on_hover_text(t.allow_always_hint)
+                            .clicked()
+                        {
+                            answer = Some(crate::state::OcDecision::Always);
+                        }
+                        let deny = ui.button(t.deny);
+                        let deny_clicked = deny.clicked();
+                        // Test probe (prefs-marker pattern): a 1px sliver
+                        // at the deny button's left edge under a stable
+                        // id, so tests can locate the button without
+                        // depending on egui's auto-generated widget ids
+                        // (a full-size marker would steal the clicks).
+                        let _ = ui.interact(
+                            egui::Rect::from_min_size(
+                                deny.rect.left_top(),
+                                egui::vec2(1.0, deny.rect.height()),
+                            ),
+                            egui::Id::new("oc_perm_deny_marker").with(&session.summary.session_id),
+                            egui::Sense::hover(),
+                        );
+                        deny.on_hover_text(t.deny_hint);
+                        if deny_clicked {
+                            answer = Some(crate::state::OcDecision::Reject);
+                        }
+                        if let (Some(oc), Some(decision)) = (session.oc.as_mut(), answer) {
+                            oc.permission_reply = Some((card.id.clone(), decision));
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
+
+        if let Some(err) = session.oc.as_ref().and_then(|o| o.error.clone()) {
+            ui.label(egui::RichText::new(err).small().color(theme.tool_error));
+        }
+
+        // Multi-line composer, same ergonomics as the claude one: Enter
+        // sends (steering a running turn is allowed — the service
+        // queues/steers), Shift+Enter adds a line.
+        let input_id = egui::Id::new("oc_composer").with(&session.summary.session_id);
+        let output = egui::TextEdit::multiline(&mut session.composer_input)
+            .id(input_id)
+            .hint_text(t.oc_prompt_hint)
+            .desired_rows(4)
+            .desired_width(ui.available_width())
+            .show(ui);
+        let resp = output.response;
+
+        // Prompt recall, as in the other composers.
+        if resp.has_focus() {
+            if resp.changed() {
+                session.history.stop_browsing();
+            }
+            let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+            let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+            if up && (session.composer_input.trim().is_empty() || session.history.browsing()) {
+                session.history.up(&mut session.composer_input);
+            }
+            if down && session.history.browsing() {
+                session.history.down(&mut session.composer_input);
+            }
+        }
+
+        let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        let send_on_enter = resp.has_focus() && enter_to_send;
+
+        ui.add_space(4.0);
+        let busy = session.oc.as_ref().is_some_and(|o| o.busy);
+        let mut send_on_click = false;
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(if busy { t.running } else { t.send }).strong(),
+                    )
+                    .fill(theme.user_bubble),
+                )
+                .clicked()
+            {
+                send_on_click = true;
+            }
+            // The hint text can be long; truncate, never widen.
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t.enter_to_send)
+                        .small()
+                        .color(theme.text_faint),
+                )
+                .truncate(),
+            );
+            if busy && ui.button(t.interrupt).clicked() {
+                if let Some(oc) = session.oc.as_mut() {
+                    oc.interrupt = true;
+                }
+            }
+        });
+        if send_on_enter || send_on_click {
+            oc_send(session);
+            resp.request_focus();
+        }
+        ui.add_space(4.0);
+    });
+}
+
+/// Deliver the composer's text to the opencode prompt pipe (shared by
+/// the Enter key and the send button).
+fn oc_send(session: &mut OpenSession) {
+    let text = session.composer_input.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    let Some(oc) = session.oc.as_mut() else {
+        return;
+    };
+    session.history.record(&text);
+    oc.prompt = Some(text);
+    oc.error = None;
+    session.composer_input.clear();
 }
 
 /// Attachment chips (roadmap 10): one removable chip per staged image
@@ -2410,6 +2587,147 @@ mod meta_render_tests {
         assert!(session.annotations_open);
     }
 
+    /// The opencode session composer (§15 live chat): opencode sessions
+    /// get the API-driven composer instead of the claude-resume one,
+    /// Enter delivers the typed prompt to the oc pipe, and the
+    /// permission card's buttons answer the pending request.
+    #[test]
+    fn oc_composer_sends_and_answers_permissions() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+        let mut session = session_with(&[]);
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.summary.session_id = "ses_oc".into();
+        session.oc = Some(crate::state::OcLive::default());
+
+        let oc_input = egui::Id::new("oc_composer").with("ses_oc");
+        let claude_input = egui::Id::new("session_composer").with("ses_oc");
+        let deny_marker = egui::Id::new("oc_perm_deny_marker").with("ses_oc");
+
+        let render = |session: &mut OpenSession, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(
+                        ui,
+                        &theme,
+                        session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                        &NO_AC,
+                    );
+                });
+            });
+        };
+        // egui registers a click only when the press and release land in
+        // different frames: press, then release.
+        let click_at = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let release_at = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+
+        // Settle: the oc composer renders, the claude one doesn't. The
+        // composer panel converges from its stale default height over
+        // the first frames and read_response reports the previous pass,
+        // so run 3 frames before trusting any rect (see
+        // composer_visible_with_long_transcript).
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        assert!(
+            ctx.read_response(oc_input).is_some(),
+            "the opencode composer must render"
+        );
+        assert!(
+            ctx.read_response(claude_input).is_none(),
+            "the claude-resume composer must stay hidden for opencode sessions"
+        );
+
+        // Click into the composer to focus it, type (state set directly),
+        // press Enter: the prompt must land in the oc pipe, the composer
+        // must clear, and the text must be recorded for recall.
+        let input_rect = ctx.read_response(oc_input).unwrap().rect;
+        let pos = input_rect.center();
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        session.composer_input = "hello opencode".into();
+        render(
+            &mut session,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        let oc = session.oc.as_ref().expect("live state vanished");
+        assert_eq!(oc.prompt.as_deref(), Some("hello opencode"));
+        assert!(session.composer_input.is_empty(), "composer must clear");
+        let mut recall = String::new();
+        session.history.up(&mut recall);
+        assert_eq!(
+            recall, "hello opencode",
+            "sent text must be recorded for recall"
+        );
+
+        // Permission card: a blocking request renders with the three
+        // answers; Deny delivers (id, Reject) to the reply pipe. A 1px
+        // marker at the deny button's left edge locates it for the
+        // click (a full-size marker would steal the pointer hit).
+        session.oc.as_mut().unwrap().prompt = None;
+        session.oc.as_mut().unwrap().permission = Some(crate::state::OcPermCard {
+            id: "req_1".into(),
+            action: Some("run tool Bash".into()),
+            resources: vec!["rm -rf /tmp/x".into()],
+            message: None,
+        });
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        let btn_rect = ctx
+            .read_response(deny_marker)
+            .expect("permission card must render its deny button")
+            .rect;
+        // A few px right of the marker sliver: inside the deny button.
+        let click_pos = egui::Pos2::new(btn_rect.right() + 5.0, btn_rect.center().y);
+        render(&mut session, click_at(click_pos));
+        render(&mut session, release_at(click_pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        let reply = oc
+            .permission_reply
+            .as_ref()
+            .expect("clicking an answer must deliver a reply");
+        assert_eq!(reply.0, "req_1");
+        assert_eq!(reply.1, crate::state::OcDecision::Reject);
+    }
+
     fn session_with(lines: &[&str]) -> OpenSession {
         let bytes: Vec<u8> = lines
             .iter()
@@ -2432,6 +2750,7 @@ mod meta_render_tests {
                 stats: Default::default(),
             },
             entries: aig_core::sessions::parse_transcript_bytes(&bytes),
+            oc: None,
             folded: Default::default(),
             folded_persisted: Default::default(),
             auto_scroll: true,

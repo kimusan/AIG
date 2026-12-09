@@ -242,6 +242,8 @@ impl AigApp {
         if let Some(result) = crate::opencode_ui::take() {
             self.state.apply_opencode_scan(result);
         }
+        // opencode live chat: prompts out, polled turns in.
+        self.oc_live_tick(ctx);
 
         // Model ping (§8 Models tab): spawn on request, apply on reply.
         if self.state.models_ui.ping_pending && !self.state.models_ui.ping_running {
@@ -539,9 +541,18 @@ impl AigApp {
         self.palette_window(ctx);
         self.compare_dialog(ctx);
 
-        // Live chats need repaints while running.
+        // Live chats need repaints while running — claude chats stream
+        // events in; opencode sessions are polled by oc_live_tick (a
+        // ~800 ms cadence, so a slower repaint request suffices).
         if self.state.chats.iter().any(|c| c.busy) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        } else if self
+            .state
+            .open_sessions
+            .iter()
+            .any(|s| s.oc.as_ref().is_some_and(|o| o.busy))
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
     }
 }
@@ -608,6 +619,140 @@ impl AigApp {
                 }
                 self.central_content(ui);
             });
+    }
+
+    /// opencode live-chat orchestration (§15 step 2), run every frame:
+    /// deliver the composer's prompts, interrupts and permission
+    /// answers to background API threads; poll busy sessions (~800 ms
+    /// cadence, one in-flight poll per session); merge polled turns
+    /// back into the open views; open freshly created sessions.
+    fn oc_live_tick(&mut self, ctx: &egui::Context) {
+        // Requests out. Index-based loop: the state is mutated in place
+        // and nothing is added or removed here.
+        for i in 0..self.state.open_sessions.len() {
+            let id = self.state.open_sessions[i].summary.session_id.clone();
+            let Some(oc) = self.state.open_sessions[i].oc.as_mut() else {
+                continue;
+            };
+            if let Some(text) = oc.prompt.take() {
+                oc.busy = true;
+                oc.error = None;
+                oc.sent_at = Some(std::time::Instant::now());
+                oc.last_poll = None;
+                crate::opencode_ui::spawn_prompt(ctx.clone(), id.clone(), text);
+            }
+            if oc.interrupt {
+                oc.interrupt = false;
+                crate::opencode_ui::spawn_interrupt(ctx.clone(), id.clone());
+            }
+            if let Some((request_id, decision)) = oc.permission_reply.take() {
+                oc.permission = None;
+                crate::opencode_ui::spawn_permission_reply(
+                    ctx.clone(),
+                    id.clone(),
+                    request_id,
+                    decision,
+                );
+            }
+            if oc.busy && !oc.polling {
+                let due = oc
+                    .last_poll
+                    .is_none_or(|p| p.elapsed() >= std::time::Duration::from_millis(800));
+                if due {
+                    oc.polling = true;
+                    oc.last_poll = Some(std::time::Instant::now());
+                    crate::opencode_ui::spawn_poll(ctx.clone(), id, oc.updated);
+                }
+            }
+        }
+
+        // Send/interrupt/reply outcomes in.
+        let t = self.state.t();
+        for (id, result) in crate::opencode_ui::take_sends() {
+            let Some(oc) = self.state.open_sessions.iter_mut().find_map(|s| {
+                if s.summary.session_id == id {
+                    s.oc.as_mut()
+                } else {
+                    None
+                }
+            }) else {
+                continue;
+            };
+            if let Err(e) = result {
+                oc.error = Some(t.oc_error(&e));
+                oc.busy = false;
+            }
+        }
+
+        // Polls in: state flags, merged entries, permission cards.
+        for poll in crate::opencode_ui::take_polls() {
+            let Some(idx) = self
+                .state
+                .open_sessions
+                .iter()
+                .position(|s| s.summary.session_id == poll.session_id)
+            else {
+                continue;
+            };
+            let Some(oc) = self.state.open_sessions[idx].oc.as_mut() else {
+                continue;
+            };
+            oc.polling = false;
+            oc.updated = poll.updated;
+            // Grace: a poll that ran before the service flipped its busy
+            // flag must not stop the loop right after a send.
+            let can_clear = oc
+                .sent_at
+                .is_none_or(|s| s.elapsed() >= std::time::Duration::from_secs(2));
+            oc.busy = poll.busy || !can_clear;
+            oc.permission = poll.permission;
+            let entries = match poll.entries {
+                Ok(tail) => Some(tail),
+                Err(e) => {
+                    oc.error = Some(t.oc_error(&e));
+                    None
+                }
+            };
+            // The `oc` borrow ends with the block above; the entries
+            // merge below needs the view (and a gap reacquires `oc`
+            // for the reload flag).
+            let Some(tail) = entries else {
+                continue;
+            };
+            if poll.full {
+                self.state.open_sessions[idx].entries = tail;
+                self.state.open_sessions[idx].auto_scroll = true;
+                continue;
+            }
+            match aig_opencode::merge_tail(&self.state.open_sessions[idx].entries, &tail) {
+                Some(merged) => {
+                    if !tail.is_empty() {
+                        self.state.open_sessions[idx].entries = merged;
+                        self.state.open_sessions[idx].auto_scroll = true;
+                    }
+                }
+                // More new messages than one fetch covers: the tail
+                // merge found a gap — reload everything.
+                None => {
+                    if let Some(oc) = self.state.open_sessions[idx].oc.as_mut() {
+                        oc.polling = true;
+                    }
+                    crate::opencode_ui::spawn_full_load(
+                        ctx.clone(),
+                        poll.session_id.clone(),
+                        poll.updated,
+                    );
+                }
+            }
+        }
+
+        // The New-chat dialog's opencode start: open what was created.
+        if let Some(result) = crate::opencode_ui::take_created() {
+            match result {
+                Ok(summary) => self.state.open_session(summary),
+                Err(e) => self.state.status = t.oc_error(&e),
+            }
+        }
     }
 
     fn status_bar(&self, ctx: &egui::Context) {
@@ -1211,6 +1356,36 @@ impl AigApp {
                     if ui.button(t.start).clicked() {
                         close_requested = true;
                         self.start_chat();
+                    }
+                    if ui
+                        .button(t.oc_start)
+                        .on_hover_text(t.oc_start_hint)
+                        .clicked()
+                    {
+                        close_requested = true;
+                        // The service needs an absolute directory; a
+                        // blank/invalid field falls back to the home
+                        // dir (opencode's own default location).
+                        let dir = {
+                            let p = std::path::PathBuf::from(&self.new_chat_dir);
+                            if p.is_dir() {
+                                p
+                            } else {
+                                // ~ is the parent of ~/.claude.
+                                self.state
+                                    .paths
+                                    .user_dir
+                                    .parent()
+                                    .map(std::path::Path::to_path_buf)
+                                    .unwrap_or_default()
+                            }
+                        };
+                        let dir = dir
+                            .canonicalize()
+                            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                        // The created session arrives through the
+                        // oc_live_tick handoff and opens on arrival.
+                        crate::opencode_ui::spawn_create(ctx.clone(), dir.display().to_string());
                     }
                     if ui.button(t.cancel).clicked() {
                         close_requested = true;

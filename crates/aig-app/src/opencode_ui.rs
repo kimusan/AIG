@@ -14,7 +14,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use aig_core::ProjectInfo;
+use aig_core::{ProjectInfo, TranscriptEntry};
+
+use crate::state::{OcDecision, OcPermCard};
 
 static PROJECTS: Mutex<Option<Result<Vec<ProjectInfo>, String>>> = Mutex::new(None);
 static SET: AtomicBool = AtomicBool::new(false);
@@ -52,6 +54,207 @@ pub fn spawn_scan(ctx: egui::Context) {
             },
         };
         set(result);
+        ctx.request_repaint();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Live chat (§15 step 2): prompt, interrupt, permissions, polling.
+// ---------------------------------------------------------------------------
+
+/// One poll's outcome for a session the user has open.
+pub struct PollResult {
+    pub session_id: String,
+    /// The session's `time.updated` (change detection for the next poll).
+    pub updated: i64,
+    /// The service says a turn is running (busy > idle).
+    pub busy: bool,
+    /// Fetched transcript entries, ascending. `full` = replace the
+    /// view outright; otherwise the caller merges them as a tail
+    /// ([`aig_opencode::merge_tail`]).
+    pub entries: Result<Vec<TranscriptEntry>, String>,
+    pub full: bool,
+    /// A permission request blocking this session, if any (polled only
+    /// while busy — requests only exist mid-turn).
+    pub permission: Option<OcPermCard>,
+}
+
+static POLLS: Mutex<Vec<PollResult>> = Mutex::new(Vec::new());
+static SENDS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
+static CREATED: Mutex<Option<Result<aig_core::SessionSummary, String>>> = Mutex::new(None);
+static CREATED_SET: AtomicBool = AtomicBool::new(false);
+
+fn push<T>(slot: &Mutex<Vec<T>>, v: T) {
+    if let Ok(mut g) = slot.lock() {
+        g.push(v);
+    }
+}
+
+/// Drain finished polls (one per session per cycle).
+pub fn take_polls() -> Vec<PollResult> {
+    std::mem::take(&mut *POLLS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Drain prompt/interrupt/reply outcomes.
+pub fn take_sends() -> Vec<(String, Result<(), String>)> {
+    std::mem::take(&mut *SENDS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The created-session result of the last [`spawn_create`].
+pub fn take_created() -> Option<Result<aig_core::SessionSummary, String>> {
+    if !CREATED_SET.load(Ordering::Acquire) {
+        return None;
+    }
+    if let Ok(mut g) = CREATED.lock() {
+        CREATED_SET.store(false, Ordering::Release);
+        return g.take();
+    }
+    None
+}
+
+/// Send a prompt (the turn runs on the service; poll for the result).
+pub fn spawn_prompt(ctx: egui::Context, session_id: String, text: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::prompt(&session_id, &text);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Interrupt the running turn.
+pub fn spawn_interrupt(ctx: egui::Context, session_id: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::interrupt(&session_id);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Answer a permission request (once/always/reject).
+pub fn spawn_permission_reply(
+    ctx: egui::Context,
+    session_id: String,
+    request_id: String,
+    decision: OcDecision,
+) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::permission_reply(&session_id, &request_id, decision.api());
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Poll one session: cheap change detection first (session info), then
+/// a message fetch only if something moved, plus pending permission
+/// requests while a turn runs.
+pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
+    std::thread::spawn(move || {
+        let result = match aig_opencode::session_info(&session_id) {
+            Err(e) => Err(e),
+            Ok(info) => {
+                let busy = match (info.time.busy, info.time.idle) {
+                    (Some(busy), Some(idle)) => busy > idle,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                let moved = info.time.updated.unwrap_or(0) != known_updated;
+                let entries = if moved || busy {
+                    aig_opencode::latest_messages(&session_id, 100)
+                        .map(|msgs| aig_opencode::transcript_entries(&msgs, &session_id))
+                } else {
+                    Ok(Vec::new())
+                };
+                let permission = if busy {
+                    aig_opencode::permission_requests()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|r| r.session_id == session_id)
+                        .map(|r| OcPermCard {
+                            id: r.id,
+                            action: r.action,
+                            resources: r.resources,
+                            message: r.message,
+                        })
+                } else {
+                    None
+                };
+                Ok(PollResult {
+                    session_id: session_id.clone(),
+                    updated: info.time.updated.unwrap_or(known_updated),
+                    busy,
+                    entries,
+                    full: false,
+                    permission,
+                })
+            }
+        };
+        match result {
+            Ok(r) => push(&POLLS, r),
+            Err(e) => push(
+                &POLLS,
+                PollResult {
+                    session_id,
+                    updated: known_updated,
+                    // Stop the poll loop: a failed poll usually means
+                    // the session is gone (deleted elsewhere) or the
+                    // service is unreachable — endless retries would
+                    // spin. The error shows under the composer; the
+                    // next prompt restarts the loop.
+                    busy: false,
+                    entries: Err(e),
+                    full: false,
+                    permission: None,
+                },
+            ),
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// Full reload after a tail merge found a gap (more new messages than
+/// one fetch covers). Delivered as a `full` poll result.
+pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
+    std::thread::spawn(move || {
+        let result = match aig_opencode::messages(&session_id) {
+            Ok(msgs) => PollResult {
+                session_id: session_id.clone(),
+                updated,
+                busy: false,
+                entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
+                full: true,
+                permission: None,
+            },
+            Err(e) => PollResult {
+                session_id,
+                updated,
+                busy: false,
+                entries: Err(e),
+                full: true,
+                permission: None,
+            },
+        };
+        push(&POLLS, result);
+        ctx.request_repaint();
+    });
+}
+
+/// Create a session rooted at `directory` and report it as a summary
+/// ready to open ([`take_created`]).
+pub fn spawn_create(ctx: egui::Context, directory: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::create_session(&directory, None).map(|session| {
+            // The create response carries its own location; use the
+            // requested directory as the project path.
+            let projects = vec![aig_opencode::OcProject {
+                id: session.project_id.clone(),
+                canonical: directory.clone(),
+            }];
+            aig_opencode::session_summary(&session, &projects)
+        });
+        if let Ok(mut g) = CREATED.lock() {
+            *g = Some(result);
+            CREATED_SET.store(true, Ordering::Release);
+        }
         ctx.request_repaint();
     });
 }

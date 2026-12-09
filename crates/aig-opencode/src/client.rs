@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::model::{parse_message_page, parse_page, OcMessage, OcProject, OcSession};
+use crate::model::{
+    parse_message_page, parse_page, OcMessage, OcPermissionRequest, OcProject, OcSession,
+};
 
 /// Generous ceiling for one `opencode api` invocation (service cold
 /// start can take a moment; normal calls return in well under a second).
@@ -90,6 +92,11 @@ fn drain<R: std::io::Read>(pipe: &mut Option<R>) -> String {
 
 /// One authenticated API call through the CLI. `path` may carry a query
 /// string. Returns the parsed JSON body.
+///
+/// The CLI prints service errors (`{"_tag": "…Error", "message": …}`) on
+/// stdout with a zero exit code — those bodies are turned into Errs so
+/// callers never mistake an error object for a payload (a deleted
+/// session, an invalid cursor, …).
 pub fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
     let mut args = vec!["api", method, path];
     if let Some(json) = body {
@@ -97,7 +104,19 @@ pub fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String
         args.push(json);
     }
     let out = run(&args, API_TIMEOUT)?;
-    serde_json::from_str(&out).map_err(|e| format!("opencode returned invalid JSON: {e}"))
+    // Empty body (e.g. DELETE) is a success, not a JSON error.
+    if out.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    let v: Value =
+        serde_json::from_str(&out).map_err(|e| format!("opencode returned invalid JSON: {e}"))?;
+    if let Some(tag) = v.get("_tag").and_then(Value::as_str) {
+        if tag.ends_with("Error") {
+            let msg = v.get("message").and_then(Value::as_str).unwrap_or(tag);
+            return Err(format!("opencode: {msg}"));
+        }
+    }
+    Ok(v)
 }
 
 /// The background service URL, if one is running (`opencode service
@@ -178,4 +197,90 @@ pub fn messages(session_id: &str) -> Result<Vec<OcMessage>, String> {
 /// Delete a session on the service (`DELETE /api/session/{id}`).
 pub fn delete_session(session_id: &str) -> Result<(), String> {
     api("delete", &format!("/api/session/{session_id}"), None).map(|_| ())
+}
+
+/// One session's current state (`GET /api/session/{id}`), for cheap
+/// poll-change detection (time.updated / busy vs idle).
+pub fn session_info(session_id: &str) -> Result<OcSession, String> {
+    let body = api("get", &format!("/api/session/{session_id}"), None)?;
+    // The single-session responses wrap the payload in {data: …}
+    // (verified live); tolerate a bare object for older/newer shapes.
+    let inner = body.get("data").cloned().unwrap_or(body);
+    serde_json::from_value(inner).map_err(|e| format!("unexpected session body: {e}"))
+}
+
+/// The newest messages of a session, converted to ASCENDING order —
+/// the poll tail. Older messages never change, so callers merge this
+/// into what they already have (see [`crate::merge_tail`]).
+pub fn latest_messages(session_id: &str, limit: usize) -> Result<Vec<OcMessage>, String> {
+    let body = api(
+        "get",
+        &format!("/api/session/{session_id}/message?limit={limit}"),
+        None,
+    )?;
+    let (mut msgs, _) = parse_message_page(body);
+    msgs.reverse(); // service returns newest-first
+    Ok(msgs)
+}
+
+/// Send a prompt to a session; the turn runs on the service
+/// asynchronously (poll [`session_info`]/[`latest_messages`] for the
+/// result). May block until the service accepts the prompt.
+pub fn prompt(session_id: &str, text: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "text": text }).to_string();
+    api(
+        "post",
+        &format!("/api/session/{session_id}/prompt"),
+        Some(&body),
+    )
+    .map(|_| ())
+}
+
+/// Interrupt the running turn.
+pub fn interrupt(session_id: &str) -> Result<(), String> {
+    api(
+        "post",
+        &format!("/api/session/{session_id}/interrupt"),
+        None,
+    )
+    .map(|_| ())
+}
+
+/// Create a session rooted at `directory` (absolute path); the working
+/// directory for its tools.
+pub fn create_session(directory: &str, title: Option<&str>) -> Result<OcSession, String> {
+    let mut body = serde_json::json!({ "location": { "directory": directory } });
+    if let Some(t) = title {
+        body["title"] = serde_json::json!(t);
+    }
+    let resp = api("post", "/api/session", Some(&body.to_string()))?;
+    let inner = resp.get("data").cloned().unwrap_or(resp);
+    serde_json::from_value(inner).map_err(|e| format!("unexpected session body: {e}"))
+}
+
+/// Pending permission requests across all sessions (each carries its
+/// own sessionID).
+pub fn permission_requests() -> Result<Vec<OcPermissionRequest>, String> {
+    let body = api("get", "/api/permission/request", None)?;
+    Ok(body
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Answer a permission request: "once", "always" (also applies the
+/// request's suggested save rules server-side), or "reject".
+pub fn permission_reply(session_id: &str, request_id: &str, decision: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "decision": decision }).to_string();
+    api(
+        "post",
+        &format!("/api/session/{session_id}/permission/{request_id}/reply"),
+        Some(&body),
+    )
+    .map(|_| ())
 }

@@ -26,10 +26,12 @@ pub mod convert;
 pub mod model;
 
 pub use client::{
-    api, available, delete_session, list_projects, list_sessions, messages, service_url,
+    api, available, create_session, delete_session, interrupt, latest_messages, list_projects,
+    list_sessions, messages, permission_reply, permission_requests, prompt, service_url,
+    session_info,
 };
-pub use convert::{group_projects, session_summary, transcript_entries};
-pub use model::{OcMessage, OcModel, OcProject, OcSession, OcTime, OcTokens};
+pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
+pub use model::{OcMessage, OcModel, OcPermissionRequest, OcProject, OcSession, OcTime, OcTokens};
 
 #[cfg(test)]
 mod tests {
@@ -203,6 +205,65 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    /// Polling merges the fetched tail into the existing entries:
+    /// overlapping ids replace from the first hit onward (streamed
+    /// edits to the running message included), fully-new tails that
+    /// skip past a gap demand a full reload, and empty fetches keep
+    /// what's there.
+    #[test]
+    fn poll_tail_merges_or_demands_full_reload() {
+        let entry = |id: &str, text: &str| {
+            serde_json::from_value::<OcMessage>(json!({
+                "id": id, "type": "user", "time": {"created": 1}, "text": text
+            }))
+            .map(|m| transcript_entries(&[m], "ses").pop().unwrap())
+            .unwrap()
+        };
+        let existing = vec![
+            entry("a", "old a"),
+            entry("b", "old b"),
+            entry("c", "old c"),
+        ];
+
+        // Overlap: the tail starts at "b" (which changed in place —
+        // same id, new content) and grew by "d".
+        let fetched = vec![
+            entry("b", "NEW b"),
+            entry("c", "old c"),
+            entry("d", "new d"),
+        ];
+        let merged = merge_tail(&existing, &fetched).expect("overlap must merge");
+        assert_eq!(
+            merged.iter().map(|e| e.uuid.clone()).collect::<Vec<_>>(),
+            vec!["a", "b", "c", "d"]
+        );
+        let b_text = match &merged[1].content {
+            Some(aig_core::TranscriptContent::User(aig_core::UserContent::Text(t))) => t.clone(),
+            other => panic!("user text, got {other:?}"),
+        };
+        assert_eq!(
+            b_text, "NEW b",
+            "the streamed edit must replace the old tail"
+        );
+
+        // Gap: the fetch starts after everything we hold — more new
+        // messages arrived than the fetch covered.
+        assert!(
+            merge_tail(&existing, &[entry("d", "x"), entry("e", "x")]).is_none(),
+            "gap must demand a full reload"
+        );
+
+        // Empty fetch (nothing changed): keep the existing entries.
+        assert_eq!(
+            merge_tail(&existing, &[]).unwrap().len(),
+            3,
+            "empty fetch keeps the view"
+        );
+
+        // First load (no existing entries): the fetch IS the view.
+        assert_eq!(merge_tail(&[], &fetched).unwrap().len(), 3);
+    }
+
     /// Manual smoke test against the real background service
     /// (`cargo test -p aig-opencode -- --ignored`): listing, grouping
     /// and message conversion must produce sane shared-model data from
@@ -225,5 +286,98 @@ mod tests {
         for w in ts.windows(2) {
             assert!(w[0] <= w[1], "messages must load oldest-first");
         }
+    }
+
+    /// Manual live-chat cycle against the real background service
+    /// (`cargo test -p aig-opencode -- --ignored`): create a scratch
+    /// session, prompt it, poll busy/idle like the app's oc_live_tick
+    /// does, interrupt a second turn, and clean up. This exercises the
+    /// exact client functions the GUI live chat drives.
+    #[test]
+    #[ignore = "requires a running opencode background service"]
+    fn live_chat_cycle() {
+        // Scratch session, clearly titled, deleted at the end.
+        let session = create_session("/tmp", Some("aig-live-chat-cycle"))
+            .expect("scratch session must be created");
+        let sid = session.id.clone();
+
+        // Prompt: returns immediately; the turn runs on the service.
+        prompt(&sid, "Reply with exactly the single word: ok").expect("prompt must be accepted");
+
+        // Poll like the app: session_info for busy detection, tail
+        // fetches merged through merge_tail. 60s ceiling for a turn.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let (busy_seen, answered) = loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let info = session_info(&sid).expect("session info must load");
+            let busy = match (info.time.busy, info.time.idle) {
+                (Some(b), Some(i)) => b > i,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            let tail = latest_messages(&sid, 100).expect("tail must load");
+            let answered = tail.iter().any(|m| {
+                m.kind == "assistant"
+                    && m.content
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|p| p.get("text").and_then(|t| t.as_str()) == Some("ok"))
+            });
+            if !busy && answered {
+                break (true, true);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn never finished: busy={busy} answered={answered}"
+            );
+        };
+        assert!(busy_seen || answered);
+
+        // A second turn gets interrupted: prompt, wait for busy, fire
+        // the interrupt, wait for idle again.
+        prompt(&sid, "Count from 1 to 50 slowly").expect("second prompt must be accepted");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let info = session_info(&sid).expect("session info must load");
+            let busy = match (info.time.busy, info.time.idle) {
+                (Some(b), Some(i)) => b > i,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if busy {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "second turn never became busy"
+            );
+        }
+        interrupt(&sid).expect("interrupt must be accepted");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let info = session_info(&sid).expect("session info must load");
+            let busy = match (info.time.busy, info.time.idle) {
+                (Some(b), Some(i)) => b > i,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if !busy {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn kept running after the interrupt"
+            );
+        }
+
+        // Clean up: the scratch session must be gone.
+        delete_session(&sid).expect("scratch session must delete");
+        assert!(
+            session_info(&sid).is_err(),
+            "session must be gone after delete"
+        );
     }
 }
