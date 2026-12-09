@@ -9,6 +9,19 @@ use crate::state::AigState;
 
 pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let t = state.t();
+    // Index size footer at the bottom of the column, below the session
+    // list. Reserved FIRST (panels take space before the scroll area
+    // fills the rest), so it can never be pushed off-screen.
+    egui::TopBottomPanel::bottom("sidebar_footer")
+        .frame(egui::Frame::NONE)
+        .show_inside(ui, |ui| {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(&state.index_status)
+                    .small()
+                    .color(theme.text_faint),
+            );
+        });
     ui.horizontal(|ui| {
         if ui
             .selectable_label(
@@ -28,6 +41,15 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         {
             state.search_mode = true;
         }
+        // Manual index refresh, icon-only, flush right (it's the only
+        // control in the sessions column header).
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let btn = ui.button("⟳").on_hover_text(t.refresh);
+            crate::app::a11y_name(&btn, t.refresh);
+            if btn.clicked() {
+                state.refresh();
+            }
+        });
     });
     ui.add_space(4.0);
 

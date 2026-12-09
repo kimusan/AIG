@@ -273,7 +273,11 @@ pub struct AigState {
     pub selected_custom_theme: Option<String>,
     pub show_prefs: bool,
     pub prefs_tab: usize,
+    /// Transient one-line messages (errors, confirmations) for the top bar.
     pub status: String,
+    /// Session index size ("N sessions across M projects") — shown at the
+    /// bottom of the sidebar, refreshed with the index.
+    pub index_status: String,
     pub claude_version: Option<String>,
     pub claude_found: bool,
     /// Opt-in update check on startup (roadmap 31); persisted in
@@ -554,11 +558,12 @@ impl AigState {
             self.claude_found = aig_core::config::find_claude_cli().is_some();
             // Version detection spawns a process; do it off the UI thread later.
         }
-        self.status = format!(
-            "{} projects · {} sessions",
-            self.index.projects.len(),
-            self.index.total_sessions()
-        );
+        // Transient top-bar messages don't survive a manual/automatic
+        // index refresh.
+        self.status.clear();
+        self.index_status = self
+            .t()
+            .sessions_across(self.index.total_sessions(), self.index.projects.len());
     }
 
     pub fn active_project_path(&self) -> Option<PathBuf> {

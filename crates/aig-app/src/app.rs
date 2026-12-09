@@ -548,14 +548,16 @@ impl AigApp {
                     self.show_new_chat = true;
                 }
                 ui.separator();
-                if ui.button(t.preferences).clicked() {
-                    self.state.show_prefs = true;
-                }
-                ui.separator();
                 ui.weak(&self.state.status);
-                if ui.button(t.refresh).clicked() {
-                    self.state.refresh();
-                }
+                // Preferences: gear-only, flush right — a mode button that
+                // needs no label (tooltip + a11y name carry the meaning).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let gear = ui.button("⚙").on_hover_text(t.preferences);
+                    crate::app::a11y_name(&gear, t.preferences);
+                    if gear.clicked() {
+                        self.state.show_prefs = true;
+                    }
+                });
             });
             ui.add_space(3.0);
         });
