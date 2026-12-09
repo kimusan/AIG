@@ -280,11 +280,11 @@ pub fn take_ecosystem() -> Option<Result<crate::state::OcEcosystem, String>> {
     None
 }
 
-/// Fetch the five ecosystem catalogues on a background thread and
+/// Fetch the six ecosystem catalogues on a background thread and
 /// report via [`take_ecosystem`]. Each catalogue degrades
 /// independently: a broken endpoint empties just its tab instead of
 /// failing the whole fetch — but if every single one failed (service
-/// unreachable), that surfaces as an error rather than five
+/// unreachable), that surfaces as an error rather than six
 /// suspiciously-empty tabs.
 pub fn spawn_ecosystem(ctx: egui::Context) {
     fn soft<T: Default>(r: Result<Vec<T>, String>) -> Vec<T> {
@@ -293,28 +293,37 @@ pub fn spawn_ecosystem(ctx: egui::Context) {
     std::thread::spawn(move || {
         let results = (
             aig_opencode::agents(),
+            aig_opencode::models(),
+            aig_opencode::default_model(),
             aig_opencode::commands(),
             aig_opencode::mcp_servers(),
             aig_opencode::plugins(),
             aig_opencode::config_layers(),
         );
-        let (a, c, m, p, g) = &results;
-        let result = if a.is_err() && c.is_err() && m.is_err() && p.is_err() && g.is_err() {
-            Err(a
-                .as_ref()
-                .err()
-                .cloned()
-                .unwrap_or_else(|| "every opencode catalogue failed".into()))
-        } else {
-            let (a, c, m, p, g) = results;
-            Ok(crate::state::OcEcosystem {
-                agents: soft(a),
-                commands: soft(c),
-                mcp: soft(m),
-                plugins: soft(p),
-                config: soft(g),
-            })
-        };
+        // `md` (default model) is advisory and deliberately excluded
+        // from the all-failed check.
+        let (a, mo, _md, c, m, p, g) = &results;
+        let result =
+            if a.is_err() && mo.is_err() && c.is_err() && m.is_err() && p.is_err() && g.is_err() {
+                Err(a
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "every opencode catalogue failed".into()))
+            } else {
+                let (a, mo, md, c, m, p, g) = results;
+                Ok(crate::state::OcEcosystem {
+                    agents: soft(a),
+                    models: soft(mo),
+                    // The default-model endpoint is advisory: a failure
+                    // just omits the "default" card, never errors.
+                    default_model: md.ok(),
+                    commands: soft(c),
+                    mcp: soft(m),
+                    plugins: soft(p),
+                    config: soft(g),
+                })
+            };
         if let Ok(mut slot) = ECO.lock() {
             *slot = Some(result);
             ECO_SET.store(true, Ordering::Release);

@@ -315,3 +315,15 @@ pub fn plugins() -> Result<Vec<crate::model::OcPlugin>, String> {
 pub fn config_layers() -> Result<Vec<crate::model::OcConfigLayer>, String> {
     api("get", "/api/config", None).map(crate::model::parse_wrapped_list)
 }
+
+/// All models offered by every enabled provider (`GET /api/model`).
+pub fn models() -> Result<Vec<crate::model::OcModelInfo>, String> {
+    api("get", "/api/model", None).map(crate::model::parse_wrapped_list)
+}
+
+/// The model the service would use for a new turn
+/// (`GET /api/model/default`).
+pub fn default_model() -> Result<crate::model::OcModelInfo, String> {
+    api("get", "/api/model/default", None)
+        .and_then(|v| crate::model::parse_wrapped(v).ok_or_else(|| "no default model".into()))
+}

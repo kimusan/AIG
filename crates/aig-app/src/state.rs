@@ -57,6 +57,11 @@ pub struct OcPermCard {
 #[derive(Default)]
 pub struct OcEcosystem {
     pub agents: Vec<aig_opencode::OcAgent>,
+    pub models: Vec<aig_opencode::OcModelInfo>,
+    /// The model a new turn would use (`GET /api/model/default`);
+    /// None when the endpoint failed or the payload was malformed —
+    /// the tab just skips the "default" card.
+    pub default_model: Option<aig_opencode::OcModelInfo>,
     pub commands: Vec<aig_opencode::OcCommand>,
     pub mcp: Vec<aig_opencode::OcMcpServer>,
     pub plugins: Vec<aig_opencode::OcPlugin>,

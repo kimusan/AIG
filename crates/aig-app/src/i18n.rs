@@ -236,15 +236,22 @@ pub struct Strings {
     /// the Claude section) relies on the order.
     pub prefs_tabs: &'static [&'static str],
     /// opencode ecosystem subtab names, by index (within the opencode
-    /// section): Agents, Commands, MCP, Plugins, Config.
+    /// section): Agents, Models, Commands, MCP, Plugins, Config.
     pub oc_tabs: &'static [&'static str],
     /// Empty-state notes for the opencode ecosystem tabs.
     pub oc_no_agents: &'static str,
+    pub oc_no_models: &'static str,
     pub oc_no_commands: &'static str,
     pub oc_no_mcp: &'static str,
     pub oc_no_plugins: &'static str,
     /// opencode Config tab note: how the provenance chain reads.
     pub oc_config_hint: &'static str,
+    /// opencode Models tab: the model a new turn would use.
+    pub oc_default_model: &'static str,
+    /// opencode Models tab: context/output limit line prefixes.
+    pub oc_model_limit: &'static str,
+    /// opencode Models tab: named reasoning-effort presets label.
+    pub oc_variants: &'static str,
     pub prefs_title: &'static str,
     pub theme_hint: &'static str,
     pub dark_label: &'static str,
@@ -793,6 +800,14 @@ impl Strings {
         }
     }
 
+    /// opencode Models tab: price per million tokens.
+    pub fn oc_model_price(&self, input: f64, output: f64) -> String {
+        match self.lang {
+            Lang::Ko => format!("백만 토큰당 입력 ${input:.2} · 출력 ${output:.2}"),
+            _ => format!("${input:.2} in / ${output:.2} out per M tokens"),
+        }
+    }
+
     pub fn auth_token_present(&self) -> &'static str {
         match self.lang {
             Lang::Ko => "인증 토큰: 있음 (환경변수에서)",
@@ -1048,12 +1063,16 @@ pub static EN: Strings = Strings {
         "Models", "Skills", "MCP", "Plugins", "Commands", "Subagents", "Hooks", "Permissions",
         "Settings",
     ],
-    oc_tabs: &["Agents", "Commands", "MCP", "Plugins", "Config"],
+    oc_tabs: &["Agents", "Models", "Commands", "MCP", "Plugins", "Config"],
     oc_no_agents: "No agents configured",
+    oc_no_models: "No models available",
     oc_no_commands: "No commands configured",
     oc_no_mcp: "No MCP servers configured",
     oc_no_plugins: "No plugins loaded",
     oc_config_hint: "opencode resolves its configuration from these files and directories, outermost layer first. Documents show their parsed contents.",
+    oc_default_model: "Default model",
+    oc_model_limit: "context",
+    oc_variants: "variants",
     prefs_title: "Preferences — Ecosystem Inspector",
     theme_hint: "Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.",
     dark_label: "dark",
@@ -1327,12 +1346,16 @@ pub static KO: Strings = Strings {
     prefs_tabs: &[
         "모델", "스킬", "MCP", "플러그인", "명령", "서브에이전트", "훅", "권한", "설정",
     ],
-    oc_tabs: &["에이전트", "명령", "MCP", "플러그인", "설정"],
+    oc_tabs: &["에이전트", "모델", "명령", "MCP", "플러그인", "설정"],
     oc_no_agents: "구성된 에이전트가 없습니다",
+    oc_no_models: "사용 가능한 모델이 없습니다",
     oc_no_commands: "구성된 명령이 없습니다",
     oc_no_mcp: "구성된 MCP 서버가 없습니다",
     oc_no_plugins: "로드된 플러그인이 없습니다",
     oc_config_hint: "opencode는 이 파일들과 디렉터리에서 설정을 해석하며, 바깥 계층이 먼저 적용됩니다. 문서 항목은 파싱된 내용을 보여줍니다.",
+    oc_default_model: "기본 모델",
+    oc_model_limit: "컨텍스트",
+    oc_variants: "변형",
     prefs_title: "환경설정 — 생태계 인스펙터",
     theme_hint: "테마는 즉시 적용됩니다. 팔레트(Ctrl+K)에도 다크/라이트 전환이 있습니다.",
     dark_label: "다크",
@@ -1530,7 +1553,7 @@ mod tests {
         assert!(EN.prefs_tabs.contains(&"Settings"));
         assert!(EN.prefs_sections.contains(&"Theme"));
         assert_eq!(EN.prefs_sections.len(), 5, "state::prefs_section order");
-        assert_eq!(EN.oc_tabs.len(), 5, "opencode section subtab order");
+        assert_eq!(EN.oc_tabs.len(), 6, "opencode section subtab order");
     }
 
     /// Locale detection: Korean locales (any ko_* variant, any case)

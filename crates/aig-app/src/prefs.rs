@@ -1856,9 +1856,10 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     match state.prefs_tab {
         0 => oc_agents(state, ui, theme),
-        1 => oc_commands(state, ui, theme),
-        2 => oc_mcp(state, ui, theme),
-        3 => oc_plugins(state, ui, theme),
+        1 => oc_models(state, ui, theme),
+        2 => oc_commands(state, ui, theme),
+        3 => oc_mcp(state, ui, theme),
+        4 => oc_plugins(state, ui, theme),
         _ => oc_config(state, ui, theme),
     }
 }
@@ -1918,6 +1919,115 @@ fn oc_agents(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                         .color(color),
                     );
                 }
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Models: the provider catalogue (`GET /api/model`) — every model
+/// offered by every enabled provider, with the default model
+/// (`GET /api/model/default`) called out first. Mirrors the claude
+/// Models tab's provenance spirit: the "how it's wired" details
+/// (provider, package, limits, pricing) are the interesting part.
+fn oc_models(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    let models = state.oc_eco.models.clone();
+    let default = state.oc_eco.default_model.clone();
+    if let Some(d) = &default {
+        ui.label(
+            RichText::new(format!("{}: {}", t.oc_default_model, d.reference()))
+                .small()
+                .color(theme.accent),
+        );
+        ui.add_space(4.0);
+    }
+    if models.is_empty() {
+        return empty(theme, ui, t.oc_no_models);
+    }
+    for m in &models {
+        let status = m.status.clone().unwrap_or_else(|| "?".into());
+        let status_color = match status.as_str() {
+            "active" => theme.success,
+            "deprecated" => theme.tool_error,
+            _ => theme.warning,
+        };
+        let is_default = default
+            .as_ref()
+            .is_some_and(|d| d.reference() == m.reference());
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(m.name.clone().unwrap_or_else(|| m.id.clone()));
+                if is_default {
+                    ui.label(
+                        RichText::new(t.oc_default_model)
+                            .small()
+                            .color(theme.accent),
+                    );
+                }
+                if let Some(kind) = &m.kind {
+                    ui.label(RichText::new(kind.clone()).small().color(theme.text_dim));
+                }
+                ui.label(RichText::new(status).small().color(status_color));
+                if !m.enabled {
+                    ui.label(RichText::new("disabled").small().color(theme.text_faint));
+                }
+            });
+            ui.label(
+                RichText::new(m.reference())
+                    .monospace()
+                    .small()
+                    .color(theme.text_dim),
+            );
+            if let Some(limit) = &m.limit {
+                let mut parts = Vec::new();
+                if let Some(ctx) = limit.context {
+                    parts.push(format!("{} {ctx}", t.oc_model_limit));
+                }
+                if let Some(out) = limit.output {
+                    parts.push(format!("out {out}"));
+                }
+                if !parts.is_empty() {
+                    ui.label(
+                        RichText::new(parts.join(" · "))
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                }
+            }
+            if let Some(caps) = &m.capabilities {
+                let mut parts = Vec::new();
+                if caps.tools {
+                    parts.push("tools".into());
+                }
+                if !caps.input.is_empty() {
+                    parts.push(format!("{} in", caps.input.join("+")));
+                }
+                if !caps.output.is_empty() {
+                    parts.push(format!("{} out", caps.output.join("+")));
+                }
+                if !parts.is_empty() {
+                    ui.label(
+                        RichText::new(parts.join(" · "))
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                }
+            }
+            if !m.variants.is_empty() {
+                let ids: Vec<&str> = m.variants.iter().map(|v| v.id.as_str()).collect();
+                ui.label(
+                    RichText::new(format!("{}: {}", t.oc_variants, ids.join(", ")))
+                        .small()
+                        .color(theme.text_faint),
+                );
+            }
+            if let Some((in_price, out_price)) = m.price() {
+                ui.label(
+                    RichText::new(t.oc_model_price(in_price, out_price))
+                        .small()
+                        .color(theme.text_faint),
+                );
             }
         });
         ui.add_space(4.0);

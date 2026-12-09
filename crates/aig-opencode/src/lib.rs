@@ -26,13 +26,14 @@ pub mod convert;
 pub mod model;
 
 pub use client::{
-    agents, api, available, commands, config_layers, create_session, delete_session, interrupt,
-    latest_messages, list_projects, list_sessions, mcp_servers, messages, permission_reply,
-    permission_requests, plugins, prompt, service_url, session_info,
+    agents, api, available, commands, config_layers, create_session, default_model, delete_session,
+    interrupt, latest_messages, list_projects, list_sessions, mcp_servers, messages, models,
+    permission_reply, permission_requests, plugins, prompt, service_url, session_info,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{
-    OcAgent, OcCommand, OcConfigLayer, OcMcpServer, OcMessage, OcModel, OcPermissionRequest,
+    parse_wrapped, parse_wrapped_list, OcAgent, OcCommand, OcConfigLayer, OcMcpServer, OcMessage,
+    OcModel, OcModelCapabilities, OcModelInfo, OcModelLimit, OcModelVariant, OcPermissionRequest,
     OcPlugin, OcProject, OcSession, OcTime, OcTokens,
 };
 
@@ -321,6 +322,38 @@ mod tests {
         assert_eq!(layers[0].info.as_ref().unwrap()["model"], "x/y");
         assert_eq!(layers[1].kind, "directory");
         assert!(layers[1].info.is_none());
+
+        // The model catalogue (§15 step 3 "models" gap): wrapped list
+        // with limits, capabilities, variants and pricing; the default
+        // model comes wrapped as a single object.
+        let models: Vec<OcModelInfo> = model::parse_wrapped_list(json!({
+            "data": [{
+                "id": "CodeLLMMax", "modelID": "CodeLLMMax", "providerID": "codemate",
+                "type": "chat", "name": "Code LLM - Max", "status": "active", "enabled": true,
+                "limit": {"context": 262144, "input": 200000, "output": 32768},
+                "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
+                "variants": [{"id": "low"}, {"id": "high"}],
+                "cost": [
+                    {"input": 0, "output": 0, "cache": {"read": 0, "write": 0}},
+                    {"input": 3, "output": 15, "cache": {"read": 0.3, "write": 3.75}}
+                ]
+            }]
+        }));
+        assert_eq!(models.len(), 1);
+        let m = &models[0];
+        assert_eq!(m.reference(), "codemate/CodeLLMMax");
+        assert_eq!(m.limit.as_ref().unwrap().context, Some(262144));
+        assert!(m.capabilities.as_ref().unwrap().tools);
+        assert_eq!(m.variants.len(), 2);
+        // Zero-priced tiers are skipped; the first priced tier surfaces.
+        assert_eq!(m.price(), Some((3.0, 15.0)));
+
+        let default = model::parse_wrapped::<OcModelInfo>(json!({
+            "data": {"id": "m", "modelID": "m", "providerID": "p"}
+        }))
+        .expect("wrapped default model must parse");
+        assert_eq!(default.provider_id, "p");
+        assert_eq!(default.price(), None, "unpriced models stay unpriced");
     }
 
     /// Manual smoke test against the real background service
@@ -350,6 +383,7 @@ mod tests {
         // if some are legitimately empty on this install.
         for catalogue in [
             agents().map(|v| (v.len(), "agents")),
+            models().map(|v| (v.len(), "models")),
             commands().map(|v| (v.len(), "commands")),
             mcp_servers().map(|v| (v.len(), "mcp")),
             plugins().map(|v| (v.len(), "plugins")),
@@ -358,6 +392,14 @@ mod tests {
             let (n, name) = catalogue.expect("ecosystem catalogue failed");
             eprintln!("live_service_smoke: {name}: {n} entries");
         }
+        assert!(
+            !models().unwrap().is_empty(),
+            "the model catalogue is never empty on a working service"
+        );
+        assert!(
+            default_model().is_ok(),
+            "the default-model endpoint must answer"
+        );
         assert!(
             !config_layers().unwrap().is_empty(),
             "config provenance is never empty on a working service"

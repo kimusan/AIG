@@ -63,6 +63,80 @@ pub struct OcModel {
     pub provider_id: Option<String>,
 }
 
+/// A model catalogue entry (`GET /api/model`): one model offered by
+/// one provider, with its capabilities, context limits, variants and
+/// pricing.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcModelInfo {
+    pub id: String,
+    #[serde(rename = "modelID")]
+    pub model_id: String,
+    #[serde(rename = "providerID")]
+    pub provider_id: String,
+    /// "chat" | "decision" | "image" (or an unknown string).
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    /// Where the provider adapter came from (npm package path).
+    pub package: Option<String>,
+    /// "active" | "beta" | "deprecated" (or unknown).
+    pub status: Option<String>,
+    pub enabled: bool,
+    pub limit: Option<OcModelLimit>,
+    pub capabilities: Option<OcModelCapabilities>,
+    pub variants: Vec<OcModelVariant>,
+    /// Raw pricing tiers: [{input, output, cache:{read,write}}, …].
+    pub cost: Vec<Value>,
+}
+
+impl OcModelInfo {
+    /// "provider/model" — the canonical opencode model reference.
+    pub fn reference(&self) -> String {
+        format!("{}/{}", self.provider_id, self.id)
+    }
+
+    /// The cheapest quoted input/output price per million tokens,
+    /// as (input, output); None when the model is priced at zero
+    /// (or unpriced — indistinguishable in the payload).
+    pub fn price(&self) -> Option<(f64, f64)> {
+        self.cost
+            .iter()
+            .filter_map(|c| {
+                let input = c.get("input")?.as_f64()?;
+                let output = c.get("output")?.as_f64()?;
+                (input > 0.0 || output > 0.0).then_some((input, output))
+            })
+            .next()
+    }
+}
+
+/// Context/output limits of a model (`Model.Info.limit`).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcModelLimit {
+    pub context: Option<u64>,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+}
+
+/// What a model can do (`Model.Info.capabilities`).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcModelCapabilities {
+    pub tools: bool,
+    /// Input media kinds: ["text"], ["text","image"], ….
+    pub input: Vec<String>,
+    pub output: Vec<String>,
+}
+
+/// A named variant of a model (reasoning-effort presets, …).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcModelVariant {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcTokens {
@@ -235,6 +309,14 @@ pub fn parse_wrapped_list<T: for<'de> Deserialize<'de>>(body: Value) -> Vec<T> {
         .iter()
         .filter_map(|v| serde_json::from_value(v.clone()).ok())
         .collect()
+}
+
+/// Parse the single-object wrapped bodies (`{location, data: {...}}`)
+/// used by e.g. `GET /api/model/default` and `GET /api/session/{id}`.
+/// Returns None when the payload is missing or malformed.
+pub fn parse_wrapped<T: for<'de> Deserialize<'de>>(body: Value) -> Option<T> {
+    let inner = body.get("data").cloned().unwrap_or(body);
+    serde_json::from_value(inner).ok()
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
