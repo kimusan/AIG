@@ -462,6 +462,18 @@ pub struct HookActivity {
     pub kind: String,
     /// Hook name when the record carries one (`hookName`).
     pub name: Option<String>,
+    /// Hook event (`SessionStart`, `Stop`, …) when present.
+    pub hook_event: Option<String>,
+    /// The command that ran, when the record carries it.
+    pub command: Option<String>,
+    /// Wall-clock duration of the hook run, milliseconds.
+    pub duration_ms: Option<u64>,
+    /// Process exit code (0 = success).
+    pub exit_code: Option<i64>,
+    /// Captured stdout, when present (may be empty).
+    pub stdout: Option<String>,
+    /// Captured stderr, when present (may be empty).
+    pub stderr: Option<String>,
     /// One-line human summary, matching what the session viewer shows.
     pub title: String,
     pub raw: Value,
@@ -487,9 +499,26 @@ pub fn hook_activity(e: &TranscriptEntry) -> Option<HookActivity> {
                 }
                 other => other.to_string(),
             };
+            // `stop_hook_summary` carries per-hook runs in `hookInfos`.
+            let first_info = e
+                .raw
+                .get("hookInfos")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first());
             Some(HookActivity {
                 kind: subtype.to_string(),
                 name: None,
+                hook_event: Some("Stop".to_string()),
+                command: first_info
+                    .and_then(|i| i.get("command"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                duration_ms: first_info
+                    .and_then(|i| i.get("durationMs"))
+                    .and_then(|v| v.as_u64()),
+                exit_code: None,
+                stdout: None,
+                stderr: None,
                 title,
                 raw: e.raw.clone(),
             })
@@ -511,6 +540,24 @@ pub fn hook_activity(e: &TranscriptEntry) -> Option<HookActivity> {
             Some(HookActivity {
                 kind: att_ty.to_string(),
                 name,
+                hook_event: att
+                    .get("hookEvent")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                command: att
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                duration_ms: att.get("durationMs").and_then(|v| v.as_u64()),
+                exit_code: att.get("exitCode").and_then(|v| v.as_i64()),
+                stdout: att
+                    .get("stdout")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                stderr: att
+                    .get("stderr")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 title,
                 raw: att.clone(),
             })
@@ -911,8 +958,8 @@ mod tests {
     #[test]
     fn hook_activity_extracts_hook_records_only() {
         let lines = [
-            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":2,"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
-            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"my-hook"},"sessionId":"s1","uuid":"h2","timestamp":"2026-11-25T10:00:09.000Z"}"#,
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":2,"hookInfos":[{"command":"run-stop.sh","durationMs":1509}],"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"my-hook","hookEvent":"SessionStart","command":"launcher.py --event SessionStart","durationMs":663,"exitCode":0,"stdout":"ok\n","stderr":""},"sessionId":"s1","uuid":"h2","timestamp":"2026-11-25T10:00:09.000Z"}"#,
             r#"{"type":"attachment","attachment":{"type":"environment","cwd":"/h"},"sessionId":"s1","uuid":"v1"}"#,
             r#"{"type":"system","subtype":"turn_duration","durationMs":1200,"sessionId":"s1","uuid":"h3"}"#,
             r#"{"type":"user","sessionId":"s1","uuid":"u1","message":{"role":"user","content":"hi"}}"#,
@@ -927,11 +974,20 @@ mod tests {
         let a = hook_activity(&entries[0]).expect("stop_hook_summary is hook activity");
         assert_eq!(a.kind, "stop_hook_summary");
         assert_eq!(a.title, "stop hooks · 2 ran");
+        assert_eq!(a.hook_event.as_deref(), Some("Stop"));
+        assert_eq!(a.command.as_deref(), Some("run-stop.sh"));
+        assert_eq!(a.duration_ms, Some(1509));
+        assert_eq!(a.exit_code, None, "summaries carry no exit code");
 
         let a = hook_activity(&entries[1]).expect("hook_success is hook activity");
         assert_eq!(a.kind, "hook_success");
         assert_eq!(a.name.as_deref(), Some("my-hook"));
         assert_eq!(a.title, "hook my-hook ✓");
+        assert_eq!(a.hook_event.as_deref(), Some("SessionStart"));
+        assert_eq!(a.duration_ms, Some(663));
+        assert_eq!(a.exit_code, Some(0));
+        assert_eq!(a.stdout.as_deref(), Some("ok\n"));
+        assert_eq!(a.stderr.as_deref(), Some(""));
 
         for e in &entries[2..] {
             assert!(

@@ -747,11 +747,14 @@ fn recent_hook_activity(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) 
         );
         return;
     }
-    for Row {
-        session,
-        time,
-        activity,
-    } in &rows
+    for (
+        row_i,
+        Row {
+            session,
+            time,
+            activity,
+        },
+    ) in rows.iter().enumerate()
     {
         card(theme, ui, |ui| {
             ui.horizontal(|ui| {
@@ -768,6 +771,62 @@ fn recent_hook_activity(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) 
                     );
                 });
             });
+            // Enriched record: event, duration, exit code — all optional
+            // because older CLI versions recorded less.
+            let mut meta = Vec::new();
+            if let Some(ev) = &activity.hook_event {
+                meta.push(ev.clone());
+            }
+            if let Some(ms) = activity.duration_ms {
+                meta.push(format!("{ms} ms"));
+            }
+            if let Some(code) = activity.exit_code {
+                meta.push(format!("exit {code}"));
+            }
+            if !meta.is_empty() {
+                ui.label(
+                    RichText::new(meta.join(" · "))
+                        .small()
+                        .color(theme.text_dim),
+                );
+            }
+            // Command + captured output, when the record has them.
+            let has_details = activity.command.is_some()
+                || activity
+                    .stdout
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || activity
+                    .stderr
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+            if has_details {
+                egui::CollapsingHeader::new(
+                    RichText::new(t.hook_output).small().color(theme.text_dim),
+                )
+                .id_salt(format!("hook-detail-{row_i}-{}", activity.title))
+                .default_open(false)
+                .show(ui, |ui| {
+                    if let Some(cmd) = &activity.command {
+                        ui.label(RichText::new(cmd).monospace().small().color(theme.text_dim));
+                    }
+                    for (label, text) in
+                        [("stdout", &activity.stdout), ("stderr", &activity.stderr)]
+                    {
+                        let Some(text) = text else { continue };
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let shown: String = text.trim().chars().take(600).collect();
+                        ui.label(
+                            RichText::new(format!("{label}: {shown}"))
+                                .monospace()
+                                .small()
+                                .color(theme.text_faint),
+                        );
+                    }
+                });
+            }
         });
         ui.add_space(3.0);
     }
@@ -2333,7 +2392,8 @@ mod perm_tests {
             command: "echo hook".into(),
         });
         let lines = [
-            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookInfos":[{"command":"run-stop.sh","durationMs":1509}],"sessionId":"s1","uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+            r#"{"type":"attachment","attachment":{"type":"hook_success","hookName":"my-hook","hookEvent":"SessionStart","command":"launcher.py","durationMs":663,"exitCode":0,"stdout":"did things\n","stderr":"noise on stderr\n"},"sessionId":"s1","uuid":"h2","timestamp":"2026-11-25T10:00:09.000Z"}"#,
             "\n",
         ];
         let bytes: Vec<u8> = lines
@@ -2354,6 +2414,16 @@ mod perm_tests {
                 hooks(&mut state, ui, &theme);
             });
         });
-        assert_eq!(hook_activity_rows(&state).len(), 1);
+        assert_eq!(hook_activity_rows(&state).len(), 2);
+        // Enriched extraction: event, duration, exit code, captured
+        // output all survive into the rows the tab renders.
+        let enriched = &hook_activity_rows(&state)[0].activity;
+        assert_eq!(enriched.hook_event.as_deref(), Some("SessionStart"));
+        assert_eq!(enriched.duration_ms, Some(663));
+        assert_eq!(enriched.exit_code, Some(0));
+        assert_eq!(enriched.stdout.as_deref(), Some("did things\n"));
+        let summary = &hook_activity_rows(&state)[1].activity;
+        assert_eq!(summary.command.as_deref(), Some("run-stop.sh"));
+        assert_eq!(summary.duration_ms, Some(1509));
     }
 }
