@@ -267,6 +267,9 @@ impl AigApp {
         if self.show_new_chat {
             self.new_chat_dialog(ctx);
         }
+        if self.state.close_confirm.is_some() {
+            self.close_confirm_dialog(ctx);
+        }
         self.palette_window(ctx);
         self.compare_dialog(ctx);
 
@@ -381,6 +384,11 @@ impl AigApp {
                     chat.unseen_turns = 0;
                 }
                 chat_ui::show_chat(ui, &self.theme, chat, &self.state.message_filter);
+                // The in-view ⏏ button detached this chat — leave the
+                // central area this frame.
+                if chat.detached {
+                    self.state.active_chat = None;
+                }
                 return;
             }
         }
@@ -717,6 +725,46 @@ impl AigApp {
         }
     }
 
+    /// Closing a chat that is still running asks what to do with the CLI
+    /// process: keep it running detached in the background (re-openable
+    /// from the background strip / tray), or stop it for good. Roadmap 26.
+    fn close_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.state.close_confirm else {
+            return;
+        };
+        let Some(chat) = self.state.chats.get(idx) else {
+            self.state.close_confirm = None;
+            return;
+        };
+        let title = chat.title.clone();
+        let mut open = true;
+        egui::Window::new("Close running chat")
+            .open(&mut open)
+            .min_width(420.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(format!("“{title}” is still running."));
+                ui.label("Detach it to keep the CLI process going in the background — the transcript keeps growing and you can re-open it from the background strip.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Detach (keep running)").clicked() {
+                        self.state.close_confirm = None;
+                        self.state.detach_chat(idx);
+                    }
+                    if ui.button("Stop & close").clicked() {
+                        self.state.close_confirm = None;
+                        self.state.close_chat(idx);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.state.close_confirm = None;
+                    }
+                });
+            });
+        if !open {
+            self.state.close_confirm = None;
+        }
+    }
+
     fn new_chat_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.show_new_chat;
         let mut close_requested = false;
@@ -893,6 +941,8 @@ impl AigApp {
 fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
     let mut close_session: Option<usize> = None;
     let mut close_chat: Option<usize> = None;
+    let mut reattach: Option<usize> = None;
+    let mut stop_detached: Option<usize> = None;
 
     ui.horizontal_wrapped(|ui| {
         for (i, s) in state.open_sessions.iter().enumerate() {
@@ -923,6 +973,11 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             ui.add_space(4.0);
         }
         for (i, c) in state.chats.iter().enumerate() {
+            // Detached chats have no tab; they live in the background
+            // strip (and the tray) until re-opened or stopped.
+            if c.detached {
+                continue;
+            }
             let selected = state.active_chat == Some(i);
             if ui
                 .selectable_label(
@@ -955,19 +1010,68 @@ fn tab_bar(ui: &mut egui::Ui, theme: &Theme, state: &mut AigState) {
             }
             ui.add_space(4.0);
         }
+        // Background strip: detached sessions (roadmap 26). Click opens
+        // the tab back; × stops the driver and closes for good.
+        let detached: Vec<usize> = state
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.detached)
+            .map(|(i, _)| i)
+            .collect();
+        if !detached.is_empty() {
+            ui.separator();
+            ui.label(RichText::new("background").small().color(theme.text_faint));
+            for i in detached {
+                let c = &state.chats[i];
+                let mut label = format!(
+                    "{} {}",
+                    if c.busy { "●" } else { "○" },
+                    truncate(&c.title, 24)
+                );
+                if c.needs_attention {
+                    label.push_str(" ●");
+                }
+                if ui
+                    .selectable_label(false, RichText::new(label).small())
+                    .on_hover_text(if c.busy {
+                        "running in the background — click to open"
+                    } else {
+                        "finished in the background — click to open"
+                    })
+                    .clicked()
+                {
+                    reattach = Some(i);
+                }
+                if ui
+                    .small_button(RichText::new("×").color(theme.text_faint))
+                    .on_hover_text("stop & close")
+                    .clicked()
+                {
+                    stop_detached = Some(i);
+                }
+                ui.add_space(4.0);
+            }
+        }
     });
 
     if let Some(i) = close_session {
         state.close_session(i);
     }
     if let Some(i) = close_chat {
-        if let Some(c) = state.chats.get_mut(i) {
-            c.stop();
+        // A still-running chat is a destructive close: ask whether to
+        // detach it (keep running in the background) or stop the CLI.
+        if state.chats.get(i).is_some_and(|c| c.busy) {
+            state.close_confirm = Some(i);
+        } else {
+            state.close_chat(i);
         }
-        state.chats.remove(i);
-        if state.active_chat == Some(i) {
-            state.active_chat = None;
-        }
+    }
+    if let Some(i) = reattach {
+        state.reattach_chat(i);
+    }
+    if let Some(i) = stop_detached {
+        state.close_chat(i);
     }
 }
 
@@ -1299,7 +1403,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
         // Every decorative glyph used anywhere in the UI (verified against
         // the bundled fonts' coverage).
-        const ICONS: &str = "▸▾✓●○⏳⑂↵↻↓×•→◫…★☆";
+        const ICONS: &str = "▸▾✓●○⏳⑂↵↻↓×•→◫…★☆⏏";
         ctx.fonts_mut(|f| {
             assert!(
                 f.has_glyphs(&egui::FontId::proportional(14.0), ICONS),

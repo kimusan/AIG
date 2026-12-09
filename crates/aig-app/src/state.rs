@@ -241,6 +241,10 @@ pub struct AigState {
     /// The multi-project dashboard is showing in the central area (it is
     /// just another central view; opening any session or chat closes it).
     pub dashboard_open: bool,
+    /// A live chat the user is closing while it still runs: the close
+    /// confirmation modal ("detach / stop / cancel") is open for it.
+    /// Index into `chats`.
+    pub close_confirm: Option<usize>,
 }
 
 impl AigState {
@@ -333,10 +337,14 @@ impl AigState {
     pub fn open_session(&mut self, summary: aig_core::SessionSummary) {
         // A live chat for this session owns the conversation — switch to
         // it rather than opening a second, duplicate view of the same
-        // transcript.
+        // transcript. Detached (background) chats come back as a tab.
         if let Some(ci) = self.live_chat_for(&summary.session_id) {
-            self.active_chat = Some(ci);
-            self.active_session = None;
+            if self.chats.get(ci).is_some_and(|c| c.detached) {
+                self.reattach_chat(ci);
+            } else {
+                self.active_chat = Some(ci);
+                self.active_session = None;
+            }
             self.split = None;
             self.dashboard_open = false;
             return;
@@ -356,8 +364,12 @@ impl AigState {
         // Same live-chat guard as open_session: no duplicate views of a
         // conversation that is running live.
         if let Some(ci) = self.live_chat_for(&summary.session_id) {
-            self.active_chat = Some(ci);
-            self.active_session = None;
+            if self.chats.get(ci).is_some_and(|c| c.detached) {
+                self.reattach_chat(ci);
+            } else {
+                self.active_chat = Some(ci);
+                self.active_session = None;
+            }
             self.split = None;
             self.dashboard_open = false;
             return;
@@ -379,6 +391,47 @@ impl AigState {
         self.chats
             .iter()
             .position(|c| c.session_id.as_deref() == Some(session_id))
+    }
+
+    /// Move a running chat to the background: it loses its tab but keeps
+    /// its driver alive, the transcript keeps growing, and attention
+    /// badges still fire (background strip + tray). Roadmap 26.
+    pub fn detach_chat(&mut self, idx: usize) {
+        if let Some(c) = self.chats.get_mut(idx) {
+            c.detached = true;
+        }
+        if self.active_chat == Some(idx) {
+            self.active_chat = None;
+        }
+    }
+
+    /// Bring a background chat back as a tab and focus it.
+    pub fn reattach_chat(&mut self, idx: usize) {
+        if let Some(c) = self.chats.get_mut(idx) {
+            c.detached = false;
+            c.needs_attention = false;
+            c.unseen_turns = 0;
+        }
+        self.active_chat = Some(idx);
+        self.active_session = None;
+        self.dashboard_open = false;
+    }
+
+    /// Stop a chat's driver and remove it, keeping indices coherent.
+    pub fn close_chat(&mut self, idx: usize) {
+        if self.chats.len() <= idx {
+            return;
+        }
+        self.chats[idx].stop();
+        self.chats.remove(idx);
+        self.active_chat =
+            self.active_chat
+                .filter(|&a| a != idx)
+                .map(|a| if a > idx { a - 1 } else { a });
+        self.close_confirm =
+            self.close_confirm
+                .filter(|&c| c != idx)
+                .map(|c| if c > idx { c - 1 } else { c });
     }
 
     /// Ensure a session is open, returning its index. Does not change the
@@ -1015,6 +1068,88 @@ mod tests {
 
         state.chats[0].stop();
         fs::remove_dir_all(&home).ok();
+    }
+
+    /// Detached chats (roadmap 26): detaching keeps the driver-backed chat
+    /// running in the background (no tab, no active view), opening the
+    /// session again reattaches it as a tab, and an explicit close is the
+    /// only thing that stops the driver. Close keeps indices coherent.
+    #[cfg(unix)]
+    #[test]
+    fn detached_chats_keep_running_and_reattach() {
+        let home = fixture_home();
+        let summary = {
+            let mut state = AigState {
+                paths: ClaudePaths::with_home(&home),
+                ..Default::default()
+            };
+            state.refresh();
+            state.index.projects[0].sessions[0].clone()
+        };
+
+        // A stand-in that ignores the CLI arguments and reads stdin until
+        // it closes — unlike /bin/cat (which exits on the unknown
+        // --options), this stays Running so detach/stop is observable.
+        let script_dir = std::env::temp_dir().join(format!("aig-detach-{}", std::process::id()));
+        fs::create_dir_all(&script_dir).unwrap();
+        let script = script_dir.join("standin");
+        fs::write(&script, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let opts = aig_ipc::DriverOptions {
+            claude_path: Some(script.clone()),
+            ..Default::default()
+        };
+        let mut chat = crate::chat::ChatTab::start(opts, "live · one".into()).unwrap();
+        chat.session_id = Some("s1".into());
+        chat.busy = true;
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        state.chats.push(chat);
+        state.chats.push(
+            crate::chat::ChatTab::start(
+                aig_ipc::DriverOptions {
+                    claude_path: Some(script.clone()),
+                    ..Default::default()
+                },
+                "live · two".into(),
+            )
+            .unwrap(),
+        );
+        state.active_chat = Some(0);
+
+        // Detach: still in the state, driver alive, but no active view.
+        state.detach_chat(0);
+        assert_eq!(state.active_chat, None, "detached chat is not a view");
+        assert!(state.chats[0].detached);
+        assert_eq!(
+            state.chats[0].driver.state(),
+            aig_ipc::DriverState::Running,
+            "detaching must not stop the CLI"
+        );
+
+        // Opening the session the detached chat owns reattaches it.
+        state.open_session(summary);
+        assert!(!state.chats[0].detached, "open_session reattaches");
+        assert_eq!(state.active_chat, Some(0));
+
+        // Closing is index-coherent: the tab after the closed one shifts.
+        state.detach_chat(1);
+        state.close_chat(1);
+        assert_eq!(state.chats.len(), 1);
+        assert_eq!(state.active_chat, Some(0));
+
+        state.chats[0].stop();
+        state.chats.clear();
+        fs::remove_dir_all(&home).ok();
+        fs::remove_dir_all(&script_dir).ok();
     }
 
     #[test]

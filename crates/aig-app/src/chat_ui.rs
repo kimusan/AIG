@@ -617,6 +617,15 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab, filter: &
                 {
                     chat.annotations_open = !chat.annotations_open;
                 }
+                if ui
+                    .small_button("⏏")
+                    .on_hover_text(
+                        "detach — keep this session running in the background without a tab",
+                    )
+                    .clicked()
+                {
+                    chat.detached = true;
+                }
                 // The project path can be longer than a narrow window;
                 // truncate to the remaining space, full path on hover.
                 let cwd = chat

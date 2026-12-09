@@ -57,6 +57,10 @@ pub struct ChatTab {
     /// Tool call awaiting an allow/deny decision; the CLI blocks until it
     /// is answered.
     pub pending_permission: Option<PendingPermission>,
+    /// Detached: keeps running in the background without a tab (roadmap
+    /// 26). Monitored from the background strip and the tray; the
+    /// transcript keeps growing.
+    pub detached: bool,
 }
 
 impl ChatTab {
@@ -88,6 +92,7 @@ impl ChatTab {
             annotations_persisted: None,
             annotations_open: false,
             pending_permission: None,
+            detached: false,
         })
     }
 
