@@ -728,7 +728,9 @@ impl AigApp {
             }
             if let Some(text) = session.resume_request.take() {
                 session.history.record(&text);
-                resume = Some((session.summary.clone(), text));
+                let attachments = std::mem::take(&mut session.attachments);
+                session.attach_error = None;
+                resume = Some((session.summary.clone(), text, attachments));
             }
         }
         // Fold toggles happened while rendering (show_session mutates the
@@ -744,9 +746,9 @@ impl AigApp {
             self.compare_origin = Some(idx);
             self.show_compare_dialog = true;
         }
-        if let Some((summary, text)) = resume {
+        if let Some((summary, text, attachments)) = resume {
             self.state.split = None; // the resumed chat becomes the view
-            if self.start_resume(&summary, &text).is_ok() {
+            if self.start_resume(&summary, &text, attachments).is_ok() {
                 // claude --resume appends to the SAME transcript and the
                 // live chat (seeded with its history) now owns the
                 // conversation; the replay tab would only duplicate every
@@ -766,6 +768,7 @@ impl AigApp {
         &mut self,
         summary: &aig_core::SessionSummary,
         text: &str,
+        attachments: Vec<aig_ipc::ImageAttachment>,
     ) -> Result<(), String> {
         let cwd = summary.project_path.clone().filter(|p| p.is_dir());
         let Some(cwd) = cwd else {
@@ -784,7 +787,7 @@ impl AigApp {
         };
         let title = format!("↻ {}", truncate(&summary.title, 24));
         let seed = aig_core::sessions::load_transcript(&summary.file_path);
-        self.spawn_chat(opts, title, Some(text.to_string()))?;
+        self.spawn_chat(opts, title, Some(text.to_string()), attachments)?;
         if let Some(chat) = self.state.chats.last_mut() {
             chat.entries = seed;
         }
@@ -890,7 +893,7 @@ impl AigApp {
             ..Default::default()
         };
         let title = format!("⑂ {}", truncate(&summary.title, 24));
-        if let Err(e) = self.spawn_chat(opts, title, None) {
+        if let Err(e) = self.spawn_chat(opts, title, None, Vec::new()) {
             self.state.status = self.state.t().fork_failed(&e);
         }
     }
@@ -1160,7 +1163,7 @@ impl AigApp {
             permission_prompt_tool: Some("stdio".into()),
             ..Default::default()
         };
-        if let Err(e) = self.spawn_chat(opts, "live · new".to_string(), None) {
+        if let Err(e) = self.spawn_chat(opts, "live · new".to_string(), None, Vec::new()) {
             self.state.status = self.state.t().start_failed(&e.to_string());
         }
     }
@@ -1173,11 +1176,15 @@ impl AigApp {
         opts: aig_ipc::DriverOptions,
         title: String,
         first_prompt: Option<String>,
+        first_attachments: Vec<aig_ipc::ImageAttachment>,
     ) -> Result<(), String> {
         match crate::chat::ChatTab::start(opts, title) {
             Ok(mut tab) => {
                 if let Some(text) = first_prompt {
                     tab.input = text;
+                    // Images staged in the replay composer ride along
+                    // (roadmap 10).
+                    tab.attachments = first_attachments;
                     tab.send();
                 }
                 self.state.push_chat(tab);
@@ -1614,8 +1621,13 @@ mod tests {
             include_partial: true,
             ..Default::default()
         };
-        app.spawn_chat(opts, "↻ test session".into(), Some("hello again".into()))
-            .expect("spawn_chat failed");
+        app.spawn_chat(
+            opts,
+            "↻ test session".into(),
+            Some("hello again".into()),
+            Vec::new(),
+        )
+        .expect("spawn_chat failed");
 
         assert_eq!(app.state.chats.len(), 1, "resume did not start a chat");
         assert_eq!(app.state.active_chat, Some(0));

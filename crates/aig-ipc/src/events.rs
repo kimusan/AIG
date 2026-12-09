@@ -166,11 +166,56 @@ pub fn line_to_events(line: &str) -> Vec<AppEvent> {
 }
 
 /// Build the user-turn stdin line for the driver.
+/// An image attached to a user turn (roadmap 10): the API media type,
+/// base64-encoded bytes, and the original file name (display only —
+/// never sent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageAttachment {
+    pub media_type: String,
+    pub data_b64: String,
+    pub name: String,
+}
+
 pub fn user_turn_line(text: &str) -> String {
     let mut obj = serde_json::Map::new();
     let mut msg = serde_json::Map::new();
     msg.insert("role".into(), Value::String("user".into()));
     msg.insert("content".into(), Value::String(text.into()));
+    obj.insert("type".into(), Value::String("user".into()));
+    obj.insert("message".into(), Value::Object(msg));
+    Value::Object(obj).to_string()
+}
+
+/// A user turn with attached images (roadmap 10): the message content
+/// becomes a block array — a text block first (when there is text),
+/// then one base64 image block per attachment, matching the Anthropic
+/// API image source shape. Without images this is exactly
+/// [`user_turn_line`].
+pub fn user_turn_line_with_images(text: &str, images: &[ImageAttachment]) -> String {
+    if images.is_empty() {
+        return user_turn_line(text);
+    }
+    let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
+    if !text.is_empty() {
+        let mut b = serde_json::Map::new();
+        b.insert("type".into(), Value::String("text".into()));
+        b.insert("text".into(), Value::String(text.into()));
+        blocks.push(Value::Object(b));
+    }
+    for img in images {
+        let mut source = serde_json::Map::new();
+        source.insert("type".into(), Value::String("base64".into()));
+        source.insert("media_type".into(), Value::String(img.media_type.clone()));
+        source.insert("data".into(), Value::String(img.data_b64.clone()));
+        let mut b = serde_json::Map::new();
+        b.insert("type".into(), Value::String("image".into()));
+        b.insert("source".into(), Value::Object(source));
+        blocks.push(Value::Object(b));
+    }
+    let mut obj = serde_json::Map::new();
+    let mut msg = serde_json::Map::new();
+    msg.insert("role".into(), Value::String("user".into()));
+    msg.insert("content".into(), Value::Array(blocks));
     obj.insert("type".into(), Value::String("user".into()));
     obj.insert("message".into(), Value::Object(msg));
     Value::Object(obj).to_string()
@@ -278,6 +323,50 @@ mod tests {
         assert_eq!(v["type"], "user");
         assert_eq!(v["message"]["role"], "user");
         assert_eq!(v["message"]["content"], "hello");
+    }
+
+    /// Image turns go out as a content block array (text first, then
+    /// base64 image sources); without images the plain string shape is
+    /// kept bit-for-bit.
+    #[test]
+    fn user_turn_image_blocks_shape() {
+        let img = ImageAttachment {
+            media_type: "image/png".into(),
+            data_b64: "aGk=".into(),
+            name: "dot.png".into(),
+        };
+        let s = user_turn_line_with_images("look", &[img]);
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["type"], "user");
+        let content = &v["message"]["content"];
+        assert!(content.is_array(), "content must be a block array");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "look");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "aGk=");
+        // The file name is display-only: never on the wire.
+        assert!(s.find("dot.png").is_none());
+
+        // No text, only images: no empty text block.
+        let s = user_turn_line_with_images(
+            "",
+            &[ImageAttachment {
+                media_type: "image/jpeg".into(),
+                data_b64: "aGk=".into(),
+                name: "x.jpg".into(),
+            }],
+        );
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["message"]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(v["message"]["content"][0]["type"], "image");
+
+        // No images: identical to the plain turn.
+        assert_eq!(
+            user_turn_line_with_images("hello", &[]),
+            user_turn_line("hello")
+        );
     }
 
     /// A `can_use_tool` control request parses into a PermissionRequest

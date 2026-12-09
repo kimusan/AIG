@@ -38,6 +38,13 @@ pub fn show_session(
         // --resume, same session id — the transcript keeps growing) and
         // delivers the typed prompt; Shift+Enter adds a line.
         let mut send_clicked = false;
+        attachment_row(
+            ui,
+            theme,
+            t,
+            &mut session.attachments,
+            session.attach_error.as_deref(),
+        );
         let input_id = egui::Id::new("session_composer").with(&session.summary.session_id);
         let output = egui::TextEdit::multiline(&mut session.composer_input)
             .id(input_id)
@@ -102,6 +109,11 @@ pub fn show_session(
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            // Image attach (roadmap 10): staged as chips above the input
+            // and carried into the live chat on resume.
+            if ui.button("📎").on_hover_text(t.attach_image).clicked() {
+                prompt_attach(&mut session.attachments, &mut session.attach_error, t);
+            }
             if ui
                 .button(t.resume_btn)
                 .on_hover_text(t.resume_hover)
@@ -120,7 +132,10 @@ pub fn show_session(
                 .truncate(),
             );
         });
-        if send_clicked && !session.composer_input.trim().is_empty() {
+        // Resume fires on text, staged images, or both (roadmap 10).
+        if send_clicked
+            && (!session.composer_input.trim().is_empty() || !session.attachments.is_empty())
+        {
             session.resume_request = Some(session.composer_input.trim().to_string());
             session.composer_input.clear();
         }
@@ -695,6 +710,13 @@ pub fn show_chat(
             // controls live BELOW it, so appearing and disappearing
             // (running state changes) never resizes the input field.
             let input_id = egui::Id::new("chat_input").with(chat.panel_key());
+            attachment_row(
+                ui,
+                theme,
+                t,
+                &mut chat.attachments,
+                chat.attach_error.as_deref(),
+            );
             let output = egui::TextEdit::multiline(&mut chat.input)
                 .id(input_id)
                 .hint_text(t.msg_hint)
@@ -758,6 +780,11 @@ pub fn show_chat(
             }
             ui.add_space(2.0);
             ui.horizontal(|ui| {
+                // Image attach (roadmap 10): staged as chips above the
+                // input, sent as base64 blocks with the next turn.
+                if ui.button("📎").on_hover_text(t.attach_image).clicked() {
+                    prompt_attach(&mut chat.attachments, &mut chat.attach_error, t);
+                }
                 let send = egui::Button::new(
                     egui::RichText::new(if chat.busy { t.running } else { t.send }).strong(),
                 );
@@ -926,6 +953,65 @@ pub fn show_chat(
                 });
             }
         });
+}
+
+/// Attachment chips (roadmap 10): one removable chip per staged image
+/// plus the last attach error. Renders nothing when the strip is empty,
+/// so the composer layout only grows when images are staged.
+fn attachment_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    t: &'static crate::i18n::Strings,
+    attachments: &mut Vec<aig_ipc::ImageAttachment>,
+    attach_error: Option<&str>,
+) {
+    if attachments.is_empty() && attach_error.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let mut remove = None;
+        for (i, a) in attachments.iter().enumerate() {
+            let chip = egui::Button::new(egui::RichText::new(format!("🖼 {} ×", a.name)).small());
+            if ui.add(chip).on_hover_text(t.remove_attachment).clicked() {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove {
+            attachments.remove(i);
+        }
+        if let Some(err) = attach_error {
+            ui.label(egui::RichText::new(err).small().color(theme.warning));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// Open the image picker and stage the chosen files (roadmap 10).
+/// Failures (wrong type, over the size cap, unreadable) surface as a
+/// localized warning under the chips instead of failing the whole pick.
+fn prompt_attach(
+    attachments: &mut Vec<aig_ipc::ImageAttachment>,
+    attach_error: &mut Option<String>,
+    t: &'static crate::i18n::Strings,
+) {
+    let Some(paths) = rfd::FileDialog::new()
+        .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
+        .pick_files()
+    else {
+        return;
+    };
+    for p in paths {
+        match crate::chat::encode_image(&p) {
+            Ok(img) => attachments.push(img),
+            Err(e) => {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string());
+                *attach_error = Some(t.attach_error(&name, &e));
+            }
+        }
+    }
 }
 
 /// Move a TextEdit's caret (char cursor) to `pos`, after autocomplete
@@ -1766,7 +1852,7 @@ mod tests {
         let mut chat = ChatTab::start(opts, "layout-test".into()).unwrap();
         for _ in 0..200 {
             chat.entries
-                .push(user_entry("a long line of conversation text"));
+                .push(user_entry("a long line of conversation text", &[]));
         }
         // Let the cat stand-in exit and drain its events so the composer
         // content (incl. the error banner) is stable before we render —
@@ -2137,6 +2223,8 @@ mod meta_render_tests {
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
             ac: Default::default(),
+            attachments: Vec::new(),
+            attach_error: None,
             resume_request: None,
             bookmarks: Default::default(),
             notes: String::new(),

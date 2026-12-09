@@ -143,7 +143,7 @@ enum AppEvent {
 7. Preferences window — the **Ecosystem Inspector** (§8)
 8. Themes: dark + light builtin, live switch, hot-reloadable custom theme files
 9. Token usage + cost per turn/session (from `result` events), context-window meter in status bar
-10. `@`-file mentions, slash-command autocomplete, image attach
+10. `@`-file mentions, slash-command autocomplete, image attach — **done**: typing `/` at the start of either composer (live chat, session resume) pops up the ecosystem's slash commands (name + description); typing `@` anywhere pops up file-mention completion against the chat's cwd (BFS walk, alphabetical, skips dot-entries/dependency/build dirs, capped at 1500 entries, prefix-ranked, max 10 rows, scanned once per trigger). The popup renders above the composer, wins Up/Down/Enter/Tab/Escape over send and history recall, and Enter on an already-complete token falls through to send. A 📎 button stages images (png/jpeg/gif/webp, 5 MiB API cap, localized errors) as removable 🖼 chips; on send the turn goes out as a block-array user message (text + base64 image sources) and the images render optimistically inline. The session-resume composer carries its staged images into the live chat.
 11. Keyboard-first navigation, ⌘K palette
 
 **Tier 1 — Power features**

@@ -1,8 +1,8 @@
 //! Live chat tab: owns a driver handle and an in-memory transcript built
 //! from AppEvents (identical model to replayed sessions).
 
-use aig_core::{MessageKind, TranscriptContent, TranscriptEntry, UserContent};
-use aig_ipc::{AppEvent, Driver, DriverHandle, DriverOptions, PermissionDecision};
+use aig_core::{ContentBlock, MessageKind, TranscriptContent, TranscriptEntry, UserContent};
+use aig_ipc::{AppEvent, Driver, DriverHandle, DriverOptions, ImageAttachment, PermissionDecision};
 
 use crate::input_history::InputHistory;
 
@@ -47,6 +47,12 @@ pub struct ChatTab {
     pub history: InputHistory,
     /// Composer autocomplete (roadmap 10): slash commands + @-mentions.
     pub ac: crate::autocomplete::AcState,
+    /// Images staged for the next turn (roadmap 10): base64-encoded,
+    /// shown as removable chips until the turn is sent.
+    pub attachments: Vec<ImageAttachment>,
+    /// Last image-attach failure, shown under the composer until the
+    /// next successful action.
+    pub attach_error: Option<String>,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
     /// Bookmarked entry uuids (★ gutter toggle), shared with the replay
@@ -93,6 +99,8 @@ impl ChatTab {
             unseen_turns: 0,
             history,
             ac: Default::default(),
+            attachments: Vec::new(),
+            attach_error: None,
             folded: Default::default(),
             bookmarks: Default::default(),
             notes: String::new(),
@@ -217,14 +225,20 @@ impl ChatTab {
         // Multiline composer: Enter inserts a newline before we intercept
         // it, so trim the buffer (leading/trailing blank lines too).
         let text = std::mem::take(&mut self.input).trim().to_string();
-        if text.is_empty() {
+        let attachments = std::mem::take(&mut self.attachments);
+        if text.is_empty() && attachments.is_empty() {
             return;
         }
-        // Optimistically show the user turn.
-        self.entries.push(user_entry(&text));
+        self.attach_error = None;
+        // Optimistically show the user turn (images render inline).
+        self.entries.push(user_entry(&text, &attachments));
         self.busy = true;
         self.history.record(&text);
-        self.driver.send_user_turn(&text);
+        if attachments.is_empty() {
+            self.driver.send_user_turn(&text);
+        } else {
+            self.driver.send_user_turn_with_images(&text, &attachments);
+        }
     }
 
     pub fn stop(&mut self) {
@@ -258,9 +272,24 @@ impl ChatTab {
 }
 
 /// Build a local user-turn TranscriptEntry for optimistic rendering.
-pub fn user_entry(text: &str) -> TranscriptEntry {
+/// With attached images (roadmap 10) the content is a block array so
+/// they render inline like any other user image.
+pub fn user_entry(text: &str, images: &[ImageAttachment]) -> TranscriptEntry {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let content = if images.is_empty() {
+        TranscriptContent::User(UserContent::Text(text.to_string()))
+    } else {
+        let mut blocks: Vec<ContentBlock> = Vec::with_capacity(images.len() + 1);
+        if !text.is_empty() {
+            blocks.push(ContentBlock::Text(text.to_string()));
+        }
+        blocks.extend(images.iter().map(|img| ContentBlock::Image {
+            media_type: img.media_type.clone(),
+            data_b64: img.data_b64.clone(),
+        }));
+        TranscriptContent::User(UserContent::Blocks(blocks))
+    };
     TranscriptEntry {
         kind: MessageKind::User,
         uuid: format!("local-{}", COUNTER.fetch_add(1, Ordering::Relaxed)),
@@ -272,9 +301,53 @@ pub fn user_entry(text: &str) -> TranscriptEntry {
         version: None,
         is_sidechain: false,
         model_or_usertype: Some("external".into()),
-        content: Some(TranscriptContent::User(UserContent::Text(text.to_string()))),
+        content: Some(content),
         raw: serde_json::Value::Null,
     }
+}
+
+/// Why an image couldn't be attached (roadmap 10); the UI localizes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachError {
+    /// Over the 5 MiB API limit.
+    TooLarge,
+    /// Not one of png/jpeg/gif/webp.
+    Unsupported,
+    /// The file couldn't be read (the message carries the io error).
+    Unreadable(String),
+}
+
+/// Load and base64-encode an image for attaching (roadmap 10). Only
+/// the types the API accepts are allowed, capped at its 5 MiB limit.
+pub fn encode_image(path: &std::path::Path) -> Result<ImageAttachment, AttachError> {
+    use base64::Engine as _;
+    const MAX_BYTES: u64 = 5 * 1024 * 1024;
+    let media_type = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Err(AttachError::Unsupported),
+    };
+    let meta = std::fs::metadata(path).map_err(|e| AttachError::Unreadable(e.to_string()))?;
+    if meta.len() > MAX_BYTES {
+        return Err(AttachError::TooLarge);
+    }
+    let bytes = std::fs::read(path).map_err(|e| AttachError::Unreadable(e.to_string()))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    Ok(ImageAttachment {
+        media_type: media_type.into(),
+        data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        name,
+    })
 }
 
 #[cfg(test)]
@@ -439,6 +512,175 @@ mod tests {
         // No-op resolve: nothing pending, nothing panics.
         chat.resolve_permission(true);
         assert!(chat.pending_permission.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// encode_image: happy path (png), unsupported extension, size cap,
+    /// unreadable file.
+    #[test]
+    fn encode_image_paths_and_limits() {
+        let dir = std::env::temp_dir().join(format!("aig-img-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let png = dir.join("dot.png");
+        std::fs::write(&png, [0x89, 0x50, 0x4E, 0x47]).unwrap();
+        let img = encode_image(&png).unwrap();
+        assert_eq!(img.media_type, "image/png");
+        assert_eq!(img.name, "dot.png");
+        assert!(!img.data_b64.is_empty());
+        // Round-trips to the original bytes.
+        use base64::Engine as _;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&img.data_b64)
+                .unwrap(),
+            vec![0x89, 0x50, 0x4E, 0x47]
+        );
+
+        // Extension case-insensitive, jpeg folded.
+        let jpg = dir.join("PHOTO.JPG");
+        std::fs::write(&jpg, [0xFF, 0xD8]).unwrap();
+        assert_eq!(encode_image(&jpg).unwrap().media_type, "image/jpeg");
+        let webp = dir.join("a.webp");
+        std::fs::write(&webp, [0x0]).unwrap();
+        assert_eq!(encode_image(&webp).unwrap().media_type, "image/webp");
+
+        // Unsupported type.
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, b"hi").unwrap();
+        assert_eq!(encode_image(&txt), Err(AttachError::Unsupported));
+        assert_eq!(
+            encode_image(&dir.join("noext")),
+            Err(AttachError::Unsupported)
+        );
+
+        // Over the 5 MiB API cap.
+        let big = dir.join("big.png");
+        let too_big = vec![0u8; 5 * 1024 * 1024 + 1];
+        std::fs::write(&big, &too_big).unwrap();
+        assert_eq!(encode_image(&big), Err(AttachError::TooLarge));
+        // Exactly at the cap is fine.
+        let max = dir.join("max.png");
+        std::fs::write(&max, vec![0u8; 5 * 1024 * 1024]).unwrap();
+        assert!(encode_image(&max).is_ok());
+
+        // Unreadable.
+        assert!(matches!(
+            encode_image(&dir.join("missing.png")),
+            Err(AttachError::Unreadable(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// user_entry with staged images produces a block-array user turn
+    /// (text first, then the images) that renders inline.
+    #[test]
+    fn user_entry_with_images_builds_blocks() {
+        let e = user_entry("look", &[]);
+        assert!(matches!(
+            e.content,
+            Some(TranscriptContent::User(UserContent::Text(_)))
+        ));
+        let e = user_entry(
+            "look",
+            &[ImageAttachment {
+                media_type: "image/png".into(),
+                data_b64: "aGk=".into(),
+                name: "dot.png".into(),
+            }],
+        );
+        let Some(TranscriptContent::User(UserContent::Blocks(bs))) = e.content else {
+            panic!("images must produce a block array");
+        };
+        assert_eq!(bs.len(), 2);
+        assert!(matches!(&bs[0], ContentBlock::Text(t) if t == "look"));
+        assert!(
+            matches!(&bs[1], ContentBlock::Image { media_type, data_b64 }
+            if media_type == "image/png" && data_b64 == "aGk=")
+        );
+        // Images without text: no empty text block.
+        let e = user_entry(
+            "",
+            &[ImageAttachment {
+                media_type: "image/png".into(),
+                data_b64: "aGk=".into(),
+                name: "dot.png".into(),
+            }],
+        );
+        let Some(TranscriptContent::User(UserContent::Blocks(bs))) = e.content else {
+            panic!("images must produce a block array");
+        };
+        assert_eq!(bs.len(), 1);
+        assert!(matches!(bs[0], ContentBlock::Image { .. }));
+    }
+
+    /// Sending with staged attachments writes a block-array user turn to
+    /// the CLI's stdin and shows the images optimistically.
+    #[cfg(unix)] // needs a unix shell script stand-in for claude
+    #[test]
+    fn send_with_images_writes_block_array() {
+        let dir =
+            std::env::temp_dir().join(format!("aig-imgsend-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let capture = dir.join("turn.json");
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"img-test\",\"model\":\"m\"}}'\n\
+             read -r line\n\
+             printf '%s' \"$line\" > {capture}\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0.0,\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}},\"duration_ms\":1.0}}'\n",
+            capture = capture.display(),
+        );
+        let script_path = dir.join("claude-standin.sh");
+        std::fs::write(&script_path, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = DriverOptions {
+            claude_path: Some(script_path),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "img-chat".into()).unwrap();
+        chat.input = "look at this".into();
+        chat.attachments.push(ImageAttachment {
+            media_type: "image/png".into(),
+            data_b64: "aGk=".into(),
+            name: "dot.png".into(),
+        });
+        chat.send();
+        assert!(chat.busy);
+        assert!(chat.attachments.is_empty(), "staged images are consumed");
+        // Optimistic entry: block array with text + image.
+        let last = chat.entries.last().expect("optimistic user entry");
+        assert!(matches!(
+            last.content,
+            Some(TranscriptContent::User(UserContent::Blocks(_)))
+        ));
+
+        // The CLI saw a block-array turn on stdin.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let v = loop {
+            if let Ok(text) = std::fs::read_to_string(&capture) {
+                if !text.is_empty() {
+                    break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stand-in never received the turn"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(v["type"], "user");
+        let content = &v["message"]["content"];
+        assert!(content.is_array());
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "look at this");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "aGk=");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

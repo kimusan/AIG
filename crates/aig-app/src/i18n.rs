@@ -166,6 +166,8 @@ pub struct Strings {
     pub resume_btn: &'static str,
     pub resume_hover: &'static str,
     pub enter_to_send: &'static str,
+    pub attach_image: &'static str,
+    pub remove_attachment: &'static str,
     pub fold_all: &'static str,
     pub fold_all_hint: &'static str,
     pub unfold_all: &'static str,
@@ -378,6 +380,31 @@ impl Strings {
                 format!("{session_id} 세션을 재개할 수 없음: 프로젝트 폴더를 찾을 수 없습니다")
             }
             _ => format!("cannot resume {session_id}: project folder not found"),
+        }
+    }
+
+    /// Why an attached image was rejected (roadmap 10).
+    pub fn attach_error(&self, name: &str, err: &crate::chat::AttachError) -> String {
+        use crate::chat::AttachError;
+        match self.lang {
+            Lang::Ko => match err {
+                AttachError::TooLarge => {
+                    format!("{name}: 이미지가 너무 큽니다 (최대 5 MiB)")
+                }
+                AttachError::Unsupported => {
+                    format!("{name}: 지원하지 않는 이미지 형식입니다 (png/jpeg/gif/webp)")
+                }
+                AttachError::Unreadable(e) => {
+                    format!("{name}: 이미지를 읽을 수 없습니다 — {e}")
+                }
+            },
+            _ => match err {
+                AttachError::TooLarge => format!("{name}: image too large (max 5 MiB)"),
+                AttachError::Unsupported => {
+                    format!("{name}: unsupported image type (png/jpeg/gif/webp)")
+                }
+                AttachError::Unreadable(e) => format!("{name}: could not read image — {e}"),
+            },
         }
     }
 
@@ -868,6 +895,8 @@ pub static EN: Strings = Strings {
     resume_btn: "Resume ↵",
     resume_hover: "Continue this conversation live: claude --resume appends to this\nsession, then your prompt is sent. Use ⑂ Fork instead to keep\nthe original session untouched.",
     enter_to_send: "Enter to send · Shift+Enter for a new line",
+    attach_image: "Attach images",
+    remove_attachment: "Remove",
     fold_all: "Fold all",
     fold_all_hint: "Collapse every tool run and thinking block",
     unfold_all: "Unfold all",
@@ -1125,6 +1154,8 @@ pub static KO: Strings = Strings {
     resume_btn: "이어서 진행 ↵",
     resume_hover: "이 대화를 실시간으로 계속합니다: claude --resume가 이 세션에\n이어 붙은 뒤 프롬프트가 전송됩니다. 원본을 그대로 두려면\n⑂ 포크를 사용하세요.",
     enter_to_send: "Enter로 전송 · Shift+Enter로 줄바꿈",
+    attach_image: "이미지 첨부",
+    remove_attachment: "제거",
     fold_all: "모두 접기",
     fold_all_hint: "모든 도구 실행과 사고 블록을 접습니다",
     unfold_all: "모두 펼치기",

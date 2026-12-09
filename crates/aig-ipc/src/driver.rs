@@ -129,6 +129,17 @@ impl DriverHandle {
         });
     }
 
+    /// A user turn with attached images (roadmap 10): content goes out
+    /// as a block array instead of a plain string.
+    pub fn send_user_turn_with_images(
+        &self,
+        text: &str,
+        images: &[crate::events::ImageAttachment],
+    ) {
+        let line = crate::events::user_turn_line_with_images(text, images);
+        self.send_line(line);
+    }
+
     /// Answer a permission request on the CLI's stdin (fire-and-forget on
     /// the runtime, like user turns).
     pub fn send_permission_response(

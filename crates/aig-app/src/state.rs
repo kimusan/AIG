@@ -45,6 +45,11 @@ pub struct OpenSession {
     pub composer_input: String,
     /// Composer autocomplete (roadmap 10): slash commands + @-mentions.
     pub ac: crate::autocomplete::AcState,
+    /// Images staged in the composer (roadmap 10): carried into the
+    /// live chat when the session is resumed.
+    pub attachments: Vec<aig_ipc::ImageAttachment>,
+    /// Last image-attach failure, shown under the composer.
+    pub attach_error: Option<String>,
     /// Set when the user sends from the session composer; the app layer
     /// resumes the session live and delivers the text.
     pub resume_request: Option<String>,
@@ -724,6 +729,8 @@ impl AigState {
             tool_cursor: None,
             composer_input: String::new(),
             ac: Default::default(),
+            attachments: Vec::new(),
+            attach_error: None,
             resume_request: None,
         });
         self.open_sessions.len() - 1
