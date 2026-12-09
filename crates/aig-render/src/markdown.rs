@@ -7,6 +7,7 @@
 
 use egui::{RichText, TextStyle};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::sync::{Arc, Mutex};
 
 use crate::code::code_block;
 use crate::theme::Theme;
@@ -21,20 +22,95 @@ fn parser_options() -> Options {
 
 /// Render markdown into the current ui.
 pub fn markdown(ui: &mut egui::Ui, theme: &Theme, md: &str) {
-    let mut parser = Parser::new_ext(md, parser_options());
-    let events: Vec<Event> = parser.by_ref().collect();
+    let events = cached_events(md);
     render_events(ui, theme, &events, &mut Vec::new(), None);
 }
 
 /// Render markdown where the final paragraph is allowed to be "open"
 /// (streaming). `open_tail` text is appended verbatim as plain text.
 pub fn markdown_open(ui: &mut egui::Ui, theme: &Theme, md: &str, open_tail: &str) {
-    let mut parser = Parser::new_ext(md, parser_options());
-    let events: Vec<Event> = parser.by_ref().collect();
+    let events = cached_events(md);
     render_events(ui, theme, &events, &mut Vec::new(), None);
     if !open_tail.is_empty() {
         ui.label(RichText::new(open_tail).color(theme.text));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Parsed-event cache (§9 "cached MarkdownLayout"): messages that are
+// still on screen must not be re-parsed every frame. egui's internal
+// galley cache already avoids re-shaping identical text; this removes
+// the remaining per-frame cost — the pulldown-cmark parse pass.
+// ---------------------------------------------------------------------------
+
+/// Cache bounds: entries beyond these are evicted, least-recently-used
+/// first (a hit refreshes an entry's position).
+const PARSE_CACHE_MAX_ENTRIES: usize = 512;
+const PARSE_CACHE_MAX_BYTES: usize = 4 << 20;
+
+struct ParseCacheEntry {
+    hash: u64,
+    bytes: usize,
+    events: Arc<Vec<Event<'static>>>,
+}
+
+static PARSE_CACHE: Mutex<Vec<ParseCacheEntry>> = Mutex::new(Vec::new());
+
+/// Parse `md` once, then serve it from the cache while it stays on
+/// screen. Keyed by a 64-bit content hash — collisions are ~2⁻⁶⁴ and
+/// the worst case is one message rendering wrong until eviction.
+fn cached_events(md: &str) -> Arc<Vec<Event<'static>>> {
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        md.hash(&mut h);
+        h.finish()
+    };
+    if let Ok(mut cache) = PARSE_CACHE.lock() {
+        if let Some(pos) = cache.iter().position(|e| e.hash == hash) {
+            // LRU: refresh to the back.
+            let entry = cache.remove(pos);
+            cache.push(entry);
+            return cache.last().expect("just pushed").events.clone();
+        }
+    }
+    let events: Vec<Event<'static>> = Parser::new_ext(md, parser_options())
+        .map(|e| e.into_static())
+        .collect();
+    let arc = Arc::new(events);
+    if let Ok(mut cache) = PARSE_CACHE.lock() {
+        // A racing thread may have inserted the same content; keep one.
+        if cache.iter().any(|e| e.hash == hash) {
+            return arc;
+        }
+        let bytes = md.len();
+        cache.push(ParseCacheEntry {
+            hash,
+            bytes,
+            events: arc.clone(),
+        });
+        let mut total: usize = cache.iter().map(|e| e.bytes).sum();
+        while (total > PARSE_CACHE_MAX_BYTES || cache.len() > PARSE_CACHE_MAX_ENTRIES)
+            && cache.len() > 1
+        {
+            let evicted = cache.remove(0);
+            total -= evicted.bytes;
+        }
+    }
+    arc
+}
+
+/// Cache size in (entries, source bytes) — tests assert reuse/eviction.
+#[cfg(test)]
+pub fn parse_cache_stats() -> (usize, usize) {
+    let cache = PARSE_CACHE.lock().expect("parse cache");
+    (cache.len(), cache.iter().map(|e| e.bytes).sum::<usize>())
+}
+
+/// Tests share the global cache; clear between cases.
+#[cfg(test)]
+pub fn parse_cache_clear() {
+    PARSE_CACHE.lock().expect("parse cache").clear();
 }
 
 #[derive(Clone, Copy, Default)]
@@ -438,6 +514,8 @@ fn collect_cells(events: &[Event], mut j: usize) -> (Vec<String>, usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     #[test]
     fn parser_smoke() {
         use pulldown_cmark::{Options, Parser};
@@ -490,5 +568,48 @@ mod tests {
         }
         let merged = super::collect_text_run(&events, &mut i);
         assert_eq!(merged, "a & b");
+    }
+
+    /// The parse cache (§9): identical content is parsed once and served
+    /// from the cache (same Arc), different content gets its own entry,
+    /// a hit refreshes LRU position so the touched entry survives while
+    /// an untouched one is evicted, and the entry bound holds.
+    #[test]
+    fn parse_cache_reuses_and_evicts() {
+        super::parse_cache_clear();
+
+        const A: &str = "# heading\n\nparagraph one\n";
+        const B: &str = "* list\n";
+        let a = super::cached_events(A);
+        let a2 = super::cached_events(A);
+        assert!(Arc::ptr_eq(&a, &a2), "same content → same Arc");
+        let b = super::cached_events(B);
+        assert_eq!(super::parse_cache_stats().0, 2);
+
+        // Refresh `a` (LRU position moves to the back), then flood with
+        // unique entries up to the bound.
+        let _ = super::cached_events(A);
+        let filler = "x".repeat(50);
+        for i in 0..super::PARSE_CACHE_MAX_ENTRIES - 2 {
+            let _ = super::cached_events(&format!("{i} {filler}"));
+        }
+        assert_eq!(super::parse_cache_stats().0, super::PARSE_CACHE_MAX_ENTRIES);
+
+        // One more unique entry forces exactly one eviction — the
+        // least-recently-used entry, `b`. The refreshed `a` survives.
+        let _ = super::cached_events("```rust\nfn x() {}\n```\n");
+        let (entries, bytes) = super::parse_cache_stats();
+        assert_eq!(entries, super::PARSE_CACHE_MAX_ENTRIES, "entry bound");
+        assert!(bytes <= super::PARSE_CACHE_MAX_BYTES, "byte bound");
+        assert!(
+            Arc::ptr_eq(&a, &super::cached_events(A)),
+            "refreshed entry survives LRU eviction"
+        );
+        assert!(
+            !Arc::ptr_eq(&b, &super::cached_events(B)),
+            "untouched entry was evicted (fresh parse, same content)"
+        );
+
+        super::parse_cache_clear();
     }
 }
