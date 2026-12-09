@@ -11,9 +11,17 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use crate::code::code_block;
 use crate::theme::Theme;
 
+/// Options for transcript markdown: everything pulldown-cmark offers
+/// except smart punctuation — transcript text must render verbatim
+/// ("You're" stays "You're"; the typographic `’` rewrite also splits
+/// text runs, which inserts label spacing inside words).
+fn parser_options() -> Options {
+    Options::all() & !Options::ENABLE_SMART_PUNCTUATION
+}
+
 /// Render markdown into the current ui.
 pub fn markdown(ui: &mut egui::Ui, theme: &Theme, md: &str) {
-    let mut parser = Parser::new_ext(md, Options::all());
+    let mut parser = Parser::new_ext(md, parser_options());
     let events: Vec<Event> = parser.by_ref().collect();
     render_events(ui, theme, &events, &mut Vec::new(), None);
 }
@@ -21,7 +29,7 @@ pub fn markdown(ui: &mut egui::Ui, theme: &Theme, md: &str) {
 /// Render markdown where the final paragraph is allowed to be "open"
 /// (streaming). `open_tail` text is appended verbatim as plain text.
 pub fn markdown_open(ui: &mut egui::Ui, theme: &Theme, md: &str, open_tail: &str) {
-    let mut parser = Parser::new_ext(md, Options::all());
+    let mut parser = Parser::new_ext(md, parser_options());
     let events: Vec<Event> = parser.by_ref().collect();
     render_events(ui, theme, &events, &mut Vec::new(), None);
     if !open_tail.is_empty() {
@@ -53,13 +61,16 @@ fn render_events(
             Event::End(_) => {
                 i += 1;
             }
-            Event::Text(t) => {
+            Event::Text(_) => {
+                // Adjacent Text events merge into one label: pulldown-cmark
+                // splits runs (entities, …) and one label per run would put
+                // widget spacing inside words ("You ' re").
+                let text = collect_text_run(events, &mut i);
                 ui.label(styled_text(
                     theme,
-                    t,
+                    &text,
                     styles.last().copied().unwrap_or_default(),
                 ));
-                i += 1;
             }
             Event::Code(t) => {
                 ui.label(
@@ -253,13 +264,16 @@ fn collect_inline(
                 i = collect_inline(ui, theme, events, i + 1, TagEnd::Emphasis, styles);
                 styles.pop();
             }
-            Event::Text(t) => {
+            Event::Text(_) => {
+                // Adjacent Text events merge into one label: pulldown-cmark
+                // splits runs (entities, …) and one label per run would put
+                // widget spacing inside words ("You ' re").
+                let text = collect_text_run(events, &mut i);
                 ui.label(styled_text(
                     theme,
-                    t,
+                    &text,
                     styles.last().copied().unwrap_or_default(),
                 ));
-                i += 1;
             }
             Event::Code(t) => {
                 ui.label(
@@ -281,6 +295,23 @@ fn collect_inline(
         }
     }
     i
+}
+
+/// Concatenate the Text events starting at `*i` into one string,
+/// advancing `*i` past them. Style context can only change at Start/End
+/// events, which stop the run — everything merged here shares one style.
+fn collect_text_run(events: &[Event], i: &mut usize) -> String {
+    let mut text = String::new();
+    while *i < events.len() {
+        match &events[*i] {
+            Event::Text(t) => {
+                text.push_str(t.as_ref());
+                *i += 1;
+            }
+            _ => break,
+        }
+    }
+    text
 }
 
 fn styled_text(theme: &Theme, text: &str, style: InlineStyle) -> RichText {
@@ -413,5 +444,51 @@ mod tests {
         let md = "# Hi\n\nSome **bold** text.\n\n```rust\nfn main() {}\n```\n";
         let events: Vec<_> = Parser::new_ext(md, Options::all()).collect();
         assert!(events.len() > 5);
+    }
+
+    /// "You're" must survive rendering verbatim: no smart-punctuation
+    /// rewrite to a typographic apostrophe (which also splits the text
+    /// into separate events, inserting label spacing inside the word),
+    /// and entity-splits must coalesce back into one run.
+    #[test]
+    fn apostrophes_stay_verbatim_and_runs_coalesce() {
+        use pulldown_cmark::{Event, Parser};
+        let opts = super::parser_options();
+
+        let events: Vec<_> = Parser::new_ext("You're welcome.", opts).collect();
+        let texts: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text(t) => Some(t.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["You're welcome."],
+            "a plain sentence must be a single text run"
+        );
+
+        // The old failure mode: smart punctuation emits "You", "’", "re".
+        let smart: Vec<_> = Parser::new_ext("You're welcome.", pulldown_cmark::Options::all())
+            .filter_map(|e| match e {
+                Event::Text(t) => Some(t.into_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            smart.iter().any(|t| t.contains('\u{2019}')),
+            "sanity: Options::all() really is the culprit"
+        );
+
+        // Entities split runs too; collect_text_run must merge them.
+        let events: Vec<_> = Parser::new_ext("a &amp; b", opts).collect();
+        let mut i = 0;
+        // Skip to the first Text event.
+        while i < events.len() && !matches!(events[i], Event::Text(_)) {
+            i += 1;
+        }
+        let merged = super::collect_text_run(&events, &mut i);
+        assert_eq!(merged, "a & b");
     }
 }
