@@ -6,4 +6,4 @@ pub mod diff;
 pub mod markdown;
 pub mod theme;
 
-pub use theme::{Theme, ThemePreference, BUILTIN_THEMES};
+pub use theme::{parse_color, Theme, ThemePreference, BUILTIN_THEMES};

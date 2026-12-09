@@ -4,9 +4,9 @@ use egui::{Color32, Vec2};
 
 /// Full color/spacing token set for the app. All UI colors come from here —
 /// no hardcoded colors in widgets.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
-    pub name: &'static str,
+    pub name: String,
     pub dark: bool,
 
     // panels
@@ -171,7 +171,7 @@ impl ThemePreference {
     pub fn theme(&self) -> Theme {
         match self {
             ThemePreference::Dark => Theme {
-                name: "Midnight",
+                name: "Midnight".into(),
                 dark: true,
                 bg: c(0x181818),
                 panel: c(0x202020),
@@ -196,7 +196,7 @@ impl ThemePreference {
                 radius: 6.0,
             },
             ThemePreference::Light => Theme {
-                name: "Daylight",
+                name: "Daylight".into(),
                 dark: false,
                 bg: c(0xffffff),
                 panel: c(0xf5f5f4),
@@ -221,7 +221,7 @@ impl ThemePreference {
                 radius: 6.0,
             },
             ThemePreference::SolarizedDark => Theme {
-                name: "Solarized Dark",
+                name: "Solarized Dark".into(),
                 dark: true,
                 bg: c(0x002b36),
                 panel: c(0x073642),
@@ -246,7 +246,7 @@ impl ThemePreference {
                 radius: 4.0,
             },
             ThemePreference::SolarizedLight => Theme {
-                name: "Solarized Light",
+                name: "Solarized Light".into(),
                 dark: false,
                 bg: c(0xfdf6e3),
                 panel: c(0xeee8d5),
@@ -271,7 +271,7 @@ impl ThemePreference {
                 radius: 4.0,
             },
             ThemePreference::GruvboxDark => Theme {
-                name: "Gruvbox Dark",
+                name: "Gruvbox Dark".into(),
                 dark: true,
                 bg: c(0x282828),
                 panel: c(0x32302f),
@@ -296,7 +296,7 @@ impl ThemePreference {
                 radius: 4.0,
             },
             ThemePreference::TokyoNight => Theme {
-                name: "Tokyo Night",
+                name: "Tokyo Night".into(),
                 dark: true,
                 bg: c(0x1a1b26),
                 panel: c(0x24283b),
@@ -321,7 +321,7 @@ impl ThemePreference {
                 radius: 6.0,
             },
             ThemePreference::Nord => Theme {
-                name: "Nord",
+                name: "Nord".into(),
                 dark: true,
                 bg: c(0x2e3440),
                 panel: c(0x3b4252),
@@ -346,7 +346,7 @@ impl ThemePreference {
                 radius: 6.0,
             },
             ThemePreference::HighContrast => Theme {
-                name: "High Contrast",
+                name: "High Contrast".into(),
                 dark: true,
                 bg: c(0x000000),
                 panel: c(0x0a0a0a),
@@ -380,6 +380,151 @@ fn c(rgb: u32) -> Color32 {
         ((rgb >> 8) & 0xff) as u8,
         (rgb & 0xff) as u8,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Custom themes (§9): flat TOML files in `<config dir>/themes/*.toml`
+// ---------------------------------------------------------------------------
+
+/// Serialize the theme as a flat TOML file. Colors are `#rrggbb`; the
+/// format is deliberately a plain `key = value` table so it can be
+/// hand-edited (and hand-parsed — see [`Theme::from_toml`]) without a
+/// TOML dependency in the binary.
+impl Theme {
+    pub fn to_toml(&self) -> String {
+        let mut s = String::from(
+            "# AIG custom theme. Colors are \"#rrggbb\"; set dark = false\n\
+             # for light themes. Unknown keys are ignored, missing keys\n\
+             # fall back to the Midnight defaults.\n",
+        );
+        let color =
+            |k: &str, v: &Color32| format!("{k} = \"#{:02x}{:02x}{:02x}\"\n", v.r(), v.g(), v.b());
+        s.push_str(&format!("name = {:?}\n", self.name));
+        s.push_str(&format!("dark = {}\n", self.dark));
+        for (k, v) in [
+            ("bg", self.bg),
+            ("panel", self.panel),
+            ("sidebar", self.sidebar),
+            ("border", self.border),
+            ("text", self.text),
+            ("text_dim", self.text_dim),
+            ("text_faint", self.text_faint),
+            ("accent", self.accent),
+            ("accent_dim", self.accent_dim),
+            ("user_bubble", self.user_bubble),
+            ("assistant_bubble", self.assistant_bubble),
+            ("tool_card", self.tool_card),
+            ("tool_error", self.tool_error),
+            ("thinking", self.thinking),
+            ("code_bg", self.code_bg),
+            ("code_text", self.code_text),
+            ("success", self.success),
+            ("warning", self.warning),
+            ("live", self.live),
+        ] {
+            s.push_str(&color(k, &v));
+        }
+        s.push_str(&format!("spacing_x = {}\n", self.spacing.x));
+        s.push_str(&format!("spacing_y = {}\n", self.spacing.y));
+        s.push_str(&format!("radius = {}\n", self.radius));
+        s
+    }
+
+    /// Parse a custom theme file. Minimal by design: `key = value`
+    /// lines only (comments `#…` and blank lines skipped, strings may be
+    /// quoted). Missing keys keep the Midnight defaults, unknown keys
+    /// are ignored, so a file written by an older/newer AIG still loads.
+    pub fn from_toml(text: &str, file_stem: &str) -> Theme {
+        let mut th = ThemePreference::Dark.theme();
+        th.name = file_stem.to_string();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let mut value = value.trim();
+            // Strip trailing comments outside quotes (values here are
+            // simple: a quote pair or a bare token).
+            if !value.starts_with('"') {
+                if let Some(i) = value.find('#') {
+                    value = value[..i].trim();
+                }
+            }
+            let unquoted = || {
+                value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or(value)
+            };
+            match key {
+                "name" => th.name = unquoted().to_string(),
+                "dark" => th.dark = value == "true",
+                "spacing_x" => {
+                    if let Ok(v) = value.parse::<f32>() {
+                        th.spacing.x = v;
+                    }
+                }
+                "spacing_y" => {
+                    if let Ok(v) = value.parse::<f32>() {
+                        th.spacing.y = v;
+                    }
+                }
+                "radius" => {
+                    if let Ok(v) = value.parse::<f32>() {
+                        th.radius = v;
+                    }
+                }
+                _ => {
+                    if let Some(v) = parse_color(unquoted()) {
+                        match key {
+                            "bg" => th.bg = v,
+                            "panel" => th.panel = v,
+                            "sidebar" => th.sidebar = v,
+                            "border" => th.border = v,
+                            "text" => th.text = v,
+                            "text_dim" => th.text_dim = v,
+                            "text_faint" => th.text_faint = v,
+                            "accent" => th.accent = v,
+                            "accent_dim" => th.accent_dim = v,
+                            "user_bubble" => th.user_bubble = v,
+                            "assistant_bubble" => th.assistant_bubble = v,
+                            "tool_card" => th.tool_card = v,
+                            "tool_error" => th.tool_error = v,
+                            "thinking" => th.thinking = v,
+                            "code_bg" => th.code_bg = v,
+                            "code_text" => th.code_text = v,
+                            "success" => th.success = v,
+                            "warning" => th.warning = v,
+                            "live" => th.live = v,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        th
+    }
+}
+
+/// `#rrggbb`, `0xrrggbb` or bare `rrggbb` → Color32.
+pub fn parse_color(s: &str) -> Option<Color32> {
+    let hex = s
+        .strip_prefix('#')
+        .or_else(|| s.strip_prefix("0x"))
+        .unwrap_or(s);
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color32::from_rgb(
+        ((v >> 16) & 0xff) as u8,
+        ((v >> 8) & 0xff) as u8,
+        (v & 0xff) as u8,
+    ))
 }
 
 #[cfg(test)]
@@ -475,5 +620,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Custom themes (§9): to_toml → from_toml round-trips every field;
+    /// parsing is lenient — comments, unknown keys, and partial files
+    /// keep the Midnight fallbacks; color formats are flexible.
+    #[test]
+    fn theme_toml_round_trip() {
+        let base = ThemePreference::GruvboxDark.theme();
+        let toml = base.to_toml();
+        let parsed = Theme::from_toml(&toml, "file-stem");
+        assert_eq!(parsed, base, "full round trip");
+        // `name` from the file wins over the file stem.
+        assert_eq!(parsed.name, base.name);
+
+        // Partial file: only what it sets differs from Midnight.
+        let partial = Theme::from_toml(
+            "# comment line\n\naccent = \"0x268bd2\"\ndark = false\nradius = 9.5\nunknown_key = \"x\"\n",
+            "my-theme",
+        );
+        let midnight = ThemePreference::Dark.theme();
+        assert_eq!(partial.name, "my-theme");
+        assert!(!partial.dark);
+        assert_eq!(partial.accent, parse_color("268bd2").unwrap());
+        assert_eq!(partial.radius, 9.5);
+        assert_eq!(partial.bg, midnight.bg, "unset keys keep defaults");
+
+        // Unparseable values keep defaults rather than failing the file.
+        let bad = Theme::from_toml("bg = \"nope\"\nradius = abc\n", "x");
+        assert_eq!(bad.bg, midnight.bg);
+        assert_eq!(bad.radius, midnight.radius);
     }
 }

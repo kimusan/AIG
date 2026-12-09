@@ -214,6 +214,13 @@ pub struct Strings {
     pub theme_hint: &'static str,
     pub dark_label: &'static str,
     pub light_label: &'static str,
+    pub custom_themes: &'static str,
+    pub custom_themes_hint: &'static str,
+    pub no_custom_themes: &'static str,
+    pub export_theme: &'static str,
+    pub export_theme_hint: &'static str,
+    pub open_themes_folder: &'static str,
+    pub open_themes_folder_hint: &'static str,
     pub app_section: &'static str,
     pub desktop_notifications: &'static str,
     pub desktop_notifications_hint: &'static str,
@@ -596,6 +603,13 @@ impl Strings {
         }
     }
 
+    pub fn save_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("저장할 수 없음: {err}"),
+            _ => format!("could not save: {err}"),
+        }
+    }
+
     pub fn ping_ok(&self, reply: &str, secs: f32) -> String {
         match self.lang {
             Lang::Ko => format!("✓ {reply} · {secs:.1}초"),
@@ -881,6 +895,13 @@ pub static EN: Strings = Strings {
     theme_hint: "Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.",
     dark_label: "dark",
     light_label: "light",
+    custom_themes: "Custom themes",
+    custom_themes_hint: "TOML files in this folder appear here; edits hot-reload while AIG runs.",
+    no_custom_themes: "No custom themes yet — export the current one as a starting point.",
+    export_theme: "Export current theme…",
+    export_theme_hint: "Save the active theme as an editable TOML file in the themes folder",
+    open_themes_folder: "Open themes folder",
+    open_themes_folder_hint: "Create (if needed) and open the folder AIG watches for custom theme files",
     app_section: "Application",
     desktop_notifications: "Desktop notifications",
     desktop_notifications_hint: "Show an OS notification when a turn finishes or a watched \
@@ -1125,6 +1146,13 @@ pub static KO: Strings = Strings {
     theme_hint: "테마는 즉시 적용됩니다. 팔레트(Ctrl+K)에도 다크/라이트 전환이 있습니다.",
     dark_label: "다크",
     light_label: "라이트",
+    custom_themes: "사용자 지정 테마",
+    custom_themes_hint: "이 폴더의 TOML 파일이 여기에 나타나며, AIG 실행 중 편집한 내용이 즉시 반영됩니다.",
+    no_custom_themes: "아직 사용자 지정 테마가 없습니다 — 현재 테마를 내보내 시작점으로 삼아 보세요.",
+    export_theme: "현재 테마 내보내기…",
+    export_theme_hint: "현재 테마를 편집 가능한 TOML 파일로 테마 폴더에 저장합니다",
+    open_themes_folder: "테마 폴더 열기",
+    open_themes_folder_hint: "사용자 지정 테마 파일을 감시하는 폴더를 만들고(필요 시) 엽니다",
     app_section: "애플리케이션",
     desktop_notifications: "데스크톱 알림",
     desktop_notifications_hint: "AIG 창이 포커스되지 않은 동안 턴이 끝나거나 주시 중인 \

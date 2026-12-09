@@ -234,6 +234,18 @@ pub struct PermissionsUi {
     pub save_error: Option<String>,
 }
 
+/// One custom theme file (§9): the parsed theme plus provenance for the
+/// hot-reload scan.
+#[derive(Debug, Clone)]
+pub struct CustomTheme {
+    /// Display name (the file's `name` key, falling back to the file
+    /// stem); also the selection key in the config.
+    pub name: String,
+    pub file: std::path::PathBuf,
+    pub mtime: Option<std::time::SystemTime>,
+    pub theme: aig_render::Theme,
+}
+
 #[derive(Default)]
 pub struct AigState {
     pub paths: ClaudePaths,
@@ -246,6 +258,12 @@ pub struct AigState {
     pub chats: Vec<ChatTab>,
     pub active_chat: Option<usize>,
     pub theme_pref: ThemePreference,
+    /// Custom themes (§9): `themes/*.toml` in AIG's config dir,
+    /// rescanned on a slow cadence so edits hot-reload.
+    pub custom_themes: Vec<CustomTheme>,
+    /// Selected custom theme by name; None = the builtin `theme_pref`.
+    /// Cleared by the scan when the file disappears.
+    pub selected_custom_theme: Option<String>,
     pub show_prefs: bool,
     pub prefs_tab: usize,
     pub status: String,
@@ -346,6 +364,116 @@ impl AigState {
     /// relabels the whole app the next frame.
     pub fn t(&self) -> &'static crate::i18n::Strings {
         self.lang.strings()
+    }
+
+    /// The directory AIG watches for custom theme files (§9):
+    /// `<user config dir>/themes`. Created on demand by the caller.
+    pub fn themes_dir() -> Option<std::path::PathBuf> {
+        crate::app_config::AppConfig::config_dir().map(|d| d.join("themes"))
+    }
+
+    /// (Re)scan the themes dir: parse every `*.toml`, remember mtimes,
+    /// drop a selection whose file vanished. Lenient by design — a
+    /// broken file is skipped rather than failing the whole scan.
+    pub fn scan_custom_themes(&mut self) {
+        let Some(dir) = Self::themes_dir() else {
+            return;
+        };
+        self.custom_themes = Self::scan_dir(&dir);
+        if let Some(sel) = &self.selected_custom_theme {
+            if !self.custom_themes.iter().any(|c| &c.name == sel) {
+                self.selected_custom_theme = None;
+            }
+        }
+    }
+
+    /// Pure core of [`Self::scan_custom_themes`] (tests pass a temp
+    /// dir): parse `*.toml` files sorted by display name.
+    pub fn scan_dir(dir: &std::path::Path) -> Vec<CustomTheme> {
+        let mut scanned: Vec<CustomTheme> = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return scanned;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("toml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let theme = aig_render::Theme::from_toml(&text, &stem);
+            scanned.push(CustomTheme {
+                name: theme.name.clone(),
+                mtime,
+                theme,
+                file: path,
+            });
+        }
+        scanned.sort_by(|a, b| a.name.cmp(&b.name));
+        scanned
+    }
+
+    /// The theme to paint with: the selected custom theme if it still
+    /// exists, else the builtin preference.
+    pub fn selected_theme(&self) -> aig_render::Theme {
+        if let Some(name) = &self.selected_custom_theme {
+            if let Some(c) = self.custom_themes.iter().find(|c| &c.name == name) {
+                return c.theme.clone();
+            }
+        }
+        self.theme_pref.theme()
+    }
+
+    /// True when the themes dir differs from the known entries (a
+    /// file's mtime moved, or the set of files changed). Cheap:
+    /// metadata only, no parsing — the run loop calls this at most
+    /// every 2s for the §9 hot reload.
+    pub fn themes_dir_changed(&self) -> bool {
+        let Some(dir) = Self::themes_dir() else {
+            return false;
+        };
+        Self::dir_changed(&dir, &self.custom_themes)
+    }
+
+    /// Pure core of [`Self::themes_dir_changed`].
+    pub fn dir_changed(dir: &std::path::Path, known: &[CustomTheme]) -> bool {
+        let mut current: Vec<(String, Option<std::time::SystemTime>)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("toml") {
+                    continue;
+                }
+                current.push((
+                    path.file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
+                ));
+            }
+        }
+        current.sort();
+        let known: Vec<_> = known
+            .iter()
+            .map(|c| {
+                (
+                    c.file
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    c.mtime,
+                )
+            })
+            .collect();
+        // No files and no known entries: nothing to reload (the dir may
+        // not even exist yet).
+        current != known
     }
 
     pub fn new() -> Self {
@@ -1648,5 +1776,70 @@ mod tests {
         assert!(docs >= 1, "its entry is indexed");
 
         fs::remove_dir_all(&home).ok();
+    }
+
+    /// Custom themes (§9): scanning a themes dir, selection resolution
+    /// and fallback, and the mtime-based change detection that drives
+    /// hot reload.
+    #[test]
+    fn custom_themes_scan_select_and_hot_reload() {
+        let dir =
+            std::env::temp_dir().join(format!("aig-themes-{}-{}", std::process::id(), line!()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("zeta.toml"),
+            "name = \"Zeta\"\naccent = \"#268bd2\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("alpha.toml"), "name = \"Alpha\"\ndark = false\n").unwrap();
+        // Not a theme file: ignored.
+        fs::write(dir.join("notes.txt"), "hello").unwrap();
+
+        let mut state = AigState {
+            custom_themes: AigState::scan_dir(&dir),
+            ..Default::default()
+        };
+        // Sorted by display name, non-TOML skipped.
+        assert_eq!(
+            state
+                .custom_themes
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "Zeta"]
+        );
+
+        // Selection resolves to the custom theme…
+        state.selected_custom_theme = Some("Zeta".into());
+        let th = state.selected_theme();
+        assert_eq!(th.name, "Zeta");
+        assert_eq!(th.accent, aig_render::parse_color("268bd2").unwrap());
+        // …falls back to the builtin when the name is unknown…
+        state.selected_custom_theme = Some("gone".into());
+        assert_eq!(state.selected_theme().name, state.theme_pref.theme().name);
+        // …and to the builtin with no selection at all.
+        state.selected_custom_theme = None;
+        assert_eq!(state.selected_theme(), state.theme_pref.theme());
+
+        // No change since the scan.
+        assert!(!AigState::dir_changed(&dir, &state.custom_themes));
+
+        // Edit a file (different mtime, and the same on coarse clocks:
+        // different size) → change detected; rescan picks it up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            dir.join("alpha.toml"),
+            "name = \"Alpha\"\ndark = false\nbg = \"#ffffff\"\n",
+        )
+        .unwrap();
+        assert!(AigState::dir_changed(&dir, &state.custom_themes));
+        state.custom_themes = AigState::scan_dir(&dir);
+        assert!(!AigState::dir_changed(&dir, &state.custom_themes));
+        assert_eq!(
+            state.custom_themes[0].theme.bg,
+            aig_render::parse_color("ffffff").unwrap()
+        );
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

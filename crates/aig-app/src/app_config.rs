@@ -35,6 +35,9 @@ pub struct AppConfig {
     /// `version` or GitHub-style `tag_name` field). Empty = AIG check
     /// stays off even when `check_updates` is on.
     pub update_url: String,
+    /// Selected custom theme by name (§9, `themes/*.toml`); None = the
+    /// builtin `theme`. Falls back to the builtin when the file is gone.
+    pub custom_theme: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -50,6 +53,7 @@ impl Default for AppConfig {
             lang: crate::i18n::Lang::detect(),
             check_updates: false,
             update_url: String::new(),
+            custom_theme: None,
         }
     }
 }
@@ -150,6 +154,10 @@ impl AppConfig {
                 .and_then(|s| s.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            custom_theme: v
+                .get("customTheme")
+                .and_then(|s| s.as_str())
+                .map(str::to_string),
         }
     }
 
@@ -168,6 +176,7 @@ impl AppConfig {
             "lang": self.lang.key(),
             "checkUpdates": self.check_updates,
             "updateUrl": self.update_url,
+            "customTheme": self.custom_theme,
         })
         .to_string();
         let tmp = path.with_extension("json.tmp");
@@ -241,6 +250,7 @@ mod tests {
             lang: crate::i18n::Lang::Ko,
             check_updates: true,
             update_url: "https://example.invalid/releases/latest".into(),
+            custom_theme: Some("my-theme".into()),
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(

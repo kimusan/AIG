@@ -35,6 +35,9 @@ pub struct AigApp {
     /// A tray "Quit" (or the second close while hidden) is in flight;
     /// the next close request must not be cancelled again.
     quitting: bool,
+    /// When the custom-themes dir was last checked for changes (§9 hot
+    /// reload); the metadata check runs at most every 2s.
+    theme_scan_at: Option<std::time::Instant>,
 }
 
 impl AigApp {
@@ -58,13 +61,17 @@ impl AigApp {
         state.lang = app_config.lang;
         state.check_updates = app_config.check_updates;
         state.update_url = app_config.update_url.clone();
+        // Custom themes (§9): scan before resolving so a persisted
+        // selection restores on the very first frame.
+        state.selected_custom_theme = app_config.custom_theme.clone();
+        state.scan_custom_themes();
         // Opt-in startup update check (roadmap 31); run() spawns it.
         state.update_check_pending = app_config.check_updates;
         cc.egui_ctx.set_zoom_factor(app_config.zoom);
         state.message_filter = crate::chat_ui::MessageFilter::from_keys(
             app_config.hidden_message_types.iter().map(String::as_str),
         );
-        let theme = state.theme_pref.theme();
+        let theme = state.selected_theme();
         theme.apply(&cc.egui_ctx);
 
         // CLI version detection off the UI thread.
@@ -102,11 +109,8 @@ impl AigApp {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         }
-    }
-
-    fn current_theme_pref(&self) -> ThemePreference {
-        self.state.theme_pref
     }
 
     /// Publish the background-session snapshot to the tray and apply any
@@ -402,15 +406,34 @@ impl AigApp {
             self.state.show_prefs = !self.state.show_prefs;
         }
 
-        let theme = self.current_theme_pref().theme();
-        if theme.name != self.theme.name {
+        // Custom themes (§9): hot reload. A metadata-only check on a slow
+        // cadence (a handful of small files — far cheaper than a watcher
+        // thread, and just as responsive to an editor's save).
+        if self
+            .theme_scan_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+            && self.state.themes_dir_changed()
+        {
+            self.state.scan_custom_themes();
+        }
+        self.theme_scan_at = Some(std::time::Instant::now());
+
+        // Persist theme choices when either half of the selection moves
+        // (a custom theme can visually equal the builtin it started
+        // from, so change detection alone is not enough).
+        if self.app_config.theme != self.state.theme_pref
+            || self.app_config.custom_theme != self.state.selected_custom_theme
+        {
+            self.app_config.theme = self.state.theme_pref;
+            self.app_config.custom_theme = self.state.selected_custom_theme.clone();
+            let _ = self.app_config.save();
+        }
+
+        // Full Theme equality: a hot-reloaded custom theme with the same
+        // name but edited colors still reapplies.
+        let theme = self.state.selected_theme();
+        if theme != self.theme {
             theme.apply(ctx);
-            // Persist the new theme; best-effort (a read-only config dir
-            // must not break the app).
-            if self.app_config.theme != self.state.theme_pref {
-                self.app_config.theme = self.state.theme_pref;
-                let _ = self.app_config.save();
-            }
         }
         self.theme = theme;
 
@@ -1490,6 +1513,7 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         };
         app.state.chats.push(chat);
         app.state.active_chat = Some(0);
@@ -1548,6 +1572,7 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         };
         // /bin/cat ignores --resume and exits at once: the spawn succeeds,
         // the prompt is written to its stdin, nothing crashes.
@@ -1623,6 +1648,7 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         };
         app.state.refresh();
         let summary = app.state.index.projects[0].sessions[0].clone();
@@ -1740,6 +1766,7 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         };
         app.state.chats.push(chat);
         app.state.active_chat = None; // background chat → welcome view
@@ -1842,6 +1869,7 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            theme_scan_at: None,
         };
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());

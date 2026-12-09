@@ -114,6 +114,139 @@ fn theme_tab(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             .clicked();
         if clicked {
             state.theme_pref = *pref;
+            // Picking a builtin leaves custom-theme mode.
+            state.selected_custom_theme = None;
+        }
+        ui.add_space(4.0);
+    }
+
+    // Custom themes (§9): TOML files in the config dir's themes folder,
+    // hot-reloaded by the run-loop scan.
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(t.custom_themes)
+            .small()
+            .strong()
+            .color(theme.text_dim),
+    );
+    ui.horizontal(|ui| {
+        if let Some(dir) = AigState::themes_dir() {
+            ui.label(
+                RichText::new(dir.display().to_string())
+                    .small()
+                    .color(theme.text_faint),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let open = ui
+                .small_button(t.open_themes_folder)
+                .on_hover_text(t.open_themes_folder_hint);
+            crate::app::a11y_name(&open, t.open_themes_folder_hint);
+            if open.clicked() {
+                if let Some(dir) = AigState::themes_dir() {
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        state.status = t.save_failed(&e.to_string());
+                    } else if let Err(e) = crate::app::open_in_system(&dir) {
+                        state.status = t.open_failed(&e);
+                    }
+                }
+            }
+            let export = ui
+                .small_button(t.export_theme)
+                .on_hover_text(t.export_theme_hint);
+            crate::app::a11y_name(&export, t.export_theme_hint);
+            if export.clicked() {
+                if let Some(dir) = AigState::themes_dir() {
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        state.status = t.save_failed(&e.to_string());
+                    } else if let Some(path) = rfd::FileDialog::new()
+                        .set_title(t.export_theme)
+                        .set_directory(&dir)
+                        .set_file_name("my-theme.toml")
+                        .save_file()
+                    {
+                        let toml_text = theme.to_toml();
+                        match std::fs::write(&path, &toml_text) {
+                            Ok(()) => {
+                                // Select what was just exported (its
+                                // `name` key may differ from the stem).
+                                if let Some(stem) =
+                                    path.file_stem().map(|s| s.to_string_lossy().into_owned())
+                                {
+                                    let parsed = aig_render::Theme::from_toml(&toml_text, &stem);
+                                    state.selected_custom_theme = Some(parsed.name);
+                                }
+                                state.scan_custom_themes();
+                            }
+                            Err(e) => state.status = t.save_failed(&e.to_string()),
+                        }
+                    }
+                }
+            }
+        });
+    });
+    ui.label(
+        RichText::new(t.custom_themes_hint)
+            .small()
+            .color(theme.text_faint),
+    );
+    ui.add_space(4.0);
+    let customs = state.custom_themes.clone();
+    if customs.is_empty() {
+        ui.label(
+            RichText::new(t.no_custom_themes)
+                .small()
+                .color(theme.text_dim),
+        );
+    }
+    for ct in &customs {
+        let th = &ct.theme;
+        let selected = state.selected_custom_theme.as_deref() == Some(th.name.as_str());
+        let clicked = egui::Frame::new()
+            .fill(if selected {
+                theme.panel
+            } else {
+                theme.tool_card
+            })
+            .stroke(if selected {
+                egui::Stroke::new(2.0_f32, theme.accent)
+            } else {
+                egui::Stroke::new(1.0_f32, theme.border)
+            })
+            .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    // The whole row is clickable; the radio is just visual.
+                    let _ = ui.radio(selected, "");
+                    ui.strong(&th.name);
+                    // Mini preview: panel, text, accent, bubble colors.
+                    for (color, h) in [
+                        (th.bg, 22.0),
+                        (th.sidebar, 22.0),
+                        (th.user_bubble, 22.0),
+                        (th.assistant_bubble, 22.0),
+                        (th.accent, 22.0),
+                        (th.success, 22.0),
+                    ] {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::new(h, 14.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, egui::CornerRadius::same(3), color);
+                    }
+                    if th.dark {
+                        ui.label(RichText::new(t.dark_label).small().color(theme.text_faint));
+                    } else {
+                        ui.label(RichText::new(t.light_label).small().color(theme.text_faint));
+                    }
+                });
+            })
+            .response
+            .interact(egui::Sense::click())
+            .clicked();
+        if clicked {
+            state.selected_custom_theme = Some(th.name.clone());
         }
         ui.add_space(4.0);
     }
