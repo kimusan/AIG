@@ -70,10 +70,15 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             {
                 send_clicked = true;
             }
-            ui.label(
-                egui::RichText::new("Enter to send · Shift+Enter for a new line")
-                    .small()
-                    .color(theme.text_faint),
+            // Hint truncates in narrow windows rather than widening the
+            // composer row (labels don't wrap inside a horizontal).
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Enter to send · Shift+Enter for a new line")
+                        .small()
+                        .color(theme.text_faint),
+                )
+                .truncate(),
             );
         });
         if send_clicked && !session.composer_input.trim().is_empty() {
@@ -94,9 +99,11 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
         .show_inside(ui, |ui| minimap(ui, theme, session));
 
     // Toolbar: laid out FIRST in the remaining space (top-down), so the
-    // fold/export/fork/compare buttons always get their space.
+    // fold/export/fork/compare buttons always get their space. Wrapped, so
+    // a window narrower than the buttons flows them onto another row
+    // instead of forcing the whole view wider than the window.
     let mut export_clicked = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .button("Fold all")
             .on_hover_text("Collapse every tool run and thinking block")
@@ -157,10 +164,15 @@ pub fn show_session(ui: &mut egui::Ui, theme: &Theme, session: &mut OpenSession)
             .iter()
             .filter(|e| matches!(e.kind, MessageKind::User | MessageKind::Assistant))
             .count();
-        ui.weak(format!(
-            "{messages} messages · {}",
-            session.summary.file_path.display()
-        ));
+        ui.weak(format!("{messages} messages"));
+        // The transcript path can be far longer than a narrow window; it
+        // must never widen the toolbar (and with it the whole session
+        // view) — truncate to the remaining space, full path on hover.
+        let path = session.summary.file_path.display().to_string();
+        ui.add(
+            egui::Label::new(egui::RichText::new(path.clone()).color(theme.text_faint)).truncate(),
+        )
+        .on_hover_text(path);
     });
     ui.separator();
     if export_clicked {
@@ -382,13 +394,19 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
             ui.add_space(4.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.weak(format!(
-                    "in {}",
-                    chat.cwd
-                        .as_ref()
-                        .map(|c| c.display().to_string())
-                        .unwrap_or_else(|| "?".into())
-                ));
+                // The project path can be longer than a narrow window;
+                // truncate to the remaining space, full path on hover.
+                let cwd = chat
+                    .cwd
+                    .as_ref()
+                    .map(|c| c.display().to_string())
+                    .unwrap_or_else(|| "?".into());
+                ui.weak("in");
+                ui.add(
+                    egui::Label::new(egui::RichText::new(cwd.clone()).color(theme.text_faint))
+                        .truncate(),
+                )
+                .on_hover_text(cwd);
                 if let Some(m) = &chat.model {
                     ui.weak(format!("· {m}"));
                 }
@@ -498,11 +516,16 @@ pub fn show_chat(ui: &mut egui::Ui, theme: &Theme, chat: &mut ChatTab) {
                 );
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&p.tool_name).strong().color(theme.text));
-                    ui.label(
-                        egui::RichText::new(permission_summary(&p.tool_name, &p.input))
-                            .monospace()
-                            .small()
-                            .color(theme.text_dim),
+                    // Summary truncates in narrow windows rather than widening
+                    // the card (labels don't wrap inside a horizontal).
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(permission_summary(&p.tool_name, &p.input))
+                                .monospace()
+                                .small()
+                                .color(theme.text_dim),
+                        )
+                        .truncate(),
                     );
                 });
                 if !p.suggestions.is_empty() {
@@ -1007,14 +1030,20 @@ fn collapsible_inner(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let arrow = if is_folded { "▸" } else { "▾" };
-                if ui
-                    .button(
-                        egui::RichText::new(format!("{arrow} {title}"))
-                            .small()
-                            .color(theme.text_dim),
-                    )
-                    .clicked()
-                {
+                let full = format!("{arrow} {title}");
+                // The header must never widen the card (narrow windows):
+                // truncate to the available width, full title on hover.
+                let budget = ui.available_width() - ui.style().spacing.button_padding.x * 2.0;
+                let label = truncate_to_width(ui, &full, budget.max(0.0));
+                let mut btn = ui.button(
+                    egui::RichText::new(label.clone())
+                        .small()
+                        .color(theme.text_dim),
+                );
+                if label != full {
+                    btn = btn.on_hover_text(&full);
+                }
+                if btn.clicked() {
                     toggle_fold(folded, id);
                     is_folded = !folded.contains(id);
                 }
@@ -1023,6 +1052,32 @@ fn collapsible_inner(
                 body(ui);
             }
         });
+}
+
+/// Truncate `s` (measured in the small text style) to fit `max_width`,
+/// appending an ellipsis when anything was cut. Measured with the real
+/// font, so mixed-width content is handled exactly.
+fn truncate_to_width(ui: &egui::Ui, s: &str, max_width: f32) -> String {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width = |t: &str| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(t.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    if width(s) <= max_width {
+        return s.to_string();
+    }
+    let mut kept = s.to_string();
+    while !kept.is_empty() {
+        kept.pop();
+        let candidate = format!("{kept}…");
+        if width(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    "…".into()
 }
 
 /// Flip the fold state of one collapsible (in the set = opened).
@@ -1416,6 +1471,52 @@ mod meta_render_tests {
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
             resume_request: None,
+        }
+    }
+
+    /// The session view must follow the window width: none of its rows
+    /// (toolbar with the transcript path, tool-card headers, composer)
+    /// may widen the layout when the window is narrower than their
+    /// natural content — long text truncates into its box instead.
+    #[test]
+    fn session_view_follows_window_width() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let long = "/home/kschulz/StudioProjects/AIG/very/deeply/nested/directory/structure/with/a/long/name/session-file-uuid-here.jsonl";
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"a rather long user question that goes on and on about some topic or another and keeps going past the edge"},"uuid":"u1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"let me think about this problem at some length because thinking blocks can also be very long indeed"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/home/kschulz/StudioProjects/AIG/some/quite/deeply/nested/path/src/lib.rs"}}]},"uuid":"a1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"fn main() { println!(\"a long line of output code that would be very wide if not wrapped or scrolled: 1111111111111111111111111111111111\"); }"}]},"uuid":"u2"}"#,
+            r#"{"type":"system","subtype":"stop_hook_summary","hookCount":2,"uuid":"h1","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+        ];
+        let mut session = session_with(&lines);
+        session.summary.file_path = long.into();
+
+        // Far narrower than the toolbar + path; 3 frames let the composer
+        // panel converge (egui panel semantics).
+        for width in [300.0, 200.0] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+            let mut overflow = 0.0;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let avail = ui.max_rect();
+                        show_session(ui, &theme, &mut session);
+                        overflow = ui.min_rect().right() - avail.right();
+                    });
+                });
+            }
+            assert!(
+                overflow < 1.0,
+                "session content overflows a {width}px window by {overflow:.1}px"
+            );
         }
     }
 
