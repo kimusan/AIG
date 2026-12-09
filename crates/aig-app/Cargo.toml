@@ -34,3 +34,8 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "0.28"
+
+[dev-dependencies]
+# Only used by tests: verifying the bundled Korean font actually covers
+# Hangul (egui renders tofu otherwise). Already in the tree via egui.
+ttf-parser = "0.25"

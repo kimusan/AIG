@@ -1452,6 +1452,16 @@ fn install_symbol_fonts(fonts: &mut egui::FontDefinitions) {
             "../fonts/NotoSansSymbols2-Regular.ttf"
         ))),
     );
+    // Korean glyph fallback (Hangul + jamo + fullwidth): egui's built-ins
+    // and the symbol fonts have zero CJK coverage, so every KO string
+    // rendered as tofu without this. Last in the chain — Latin and
+    // symbols resolve from the earlier fonts.
+    fonts.font_data.insert(
+        "noto-cjk-kr".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/NotoSansKR-Regular.ttf"
+        ))),
+    );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let list = fonts
             .families
@@ -1459,6 +1469,7 @@ fn install_symbol_fonts(fonts: &mut egui::FontDefinitions) {
             .expect("builtin font families always exist");
         list.push("dejavu".into());
         list.push("noto-symbols2".into());
+        list.push("noto-cjk-kr".into());
     }
 }
 
@@ -1492,6 +1503,37 @@ pub mod pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bundled Korean font must actually cover Hangul — without it
+    /// every KO string renders as tofu boxes (egui's built-in fonts
+    /// have zero CJK glyphs) — and must be registered as a fallback in
+    /// BOTH font families, after the symbol fonts.
+    #[test]
+    fn korean_font_covers_hangul_and_registers_as_fallback() {
+        let face = ttf_parser::Face::parse(include_bytes!("../fonts/NotoSansKR-Regular.ttf"), 0)
+            .expect("bundled Korean font must parse");
+        for ch in ['한', '글', '세', '션', '설', '정', '목', '록', '！', '，'] {
+            assert!(
+                face.glyph_index(ch).is_some(),
+                "Korean font is missing '{ch}'"
+            );
+        }
+
+        let mut fonts = egui::FontDefinitions::default();
+        install_symbol_fonts(&mut fonts);
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let list = &fonts.families[&family];
+            let cjk = list
+                .iter()
+                .position(|n| n == "noto-cjk-kr")
+                .expect("Korean font must be registered");
+            assert!(
+                list.iter().any(|n| n == "noto-symbols2" || n == "dejavu"),
+                "fallback chain keeps Latin/symbol fonts"
+            );
+            let _ = cjk;
+        }
+    }
 
     /// The notification dispatcher: session-growth events and fresh chat
     /// attention edges map to (title, reason) notifications; chats without

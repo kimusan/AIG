@@ -157,6 +157,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "tray-icon",
+ "ttf-parser",
 ]
 
 [[package]]
