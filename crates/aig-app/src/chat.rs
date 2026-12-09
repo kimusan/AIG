@@ -45,6 +45,8 @@ pub struct ChatTab {
     pub unseen_turns: u32,
     /// Up/Down prompt recall (CLI per-project history + prompts sent here).
     pub history: InputHistory,
+    /// Composer autocomplete (roadmap 10): slash commands + @-mentions.
+    pub ac: crate::autocomplete::AcState,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
     /// Bookmarked entry uuids (★ gutter toggle), shared with the replay
@@ -90,6 +92,7 @@ impl ChatTab {
             attention_reason: None,
             unseen_turns: 0,
             history,
+            ac: Default::default(),
             folded: Default::default(),
             bookmarks: Default::default(),
             notes: String::new(),

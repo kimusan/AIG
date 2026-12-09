@@ -20,6 +20,7 @@ pub fn show_session(
     session: &mut OpenSession,
     filter: &MessageFilter,
     t: &'static crate::i18n::Strings,
+    ac_ctx: &crate::autocomplete::AcCtx,
 ) {
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
@@ -42,15 +43,51 @@ pub fn show_session(
             .id(input_id)
             .hint_text(t.resume_hint)
             .desired_rows(4)
-            .desired_width(ui.available_width());
-        let resp = ui.add(output);
+            .desired_width(ui.available_width())
+            .show(ui);
+        let resp = output.response;
+
+        // Autocomplete (roadmap 10), as in the live composer: the popup
+        // wins Up/Down/Enter/Tab/Escape over send and history recall.
+        let cursor = output.cursor_range.map(|r| r.primary.index);
+        session.ac.update(&session.composer_input, cursor, *ac_ctx);
+        let mut apply = None;
+        if resp.has_focus() {
+            match session
+                .ac
+                .handle_keys(ui, &session.composer_input, cursor.unwrap_or(0))
+            {
+                crate::autocomplete::AcAction::Accept => {
+                    apply = Some(session.ac.selected);
+                }
+                crate::autocomplete::AcAction::Dismiss => {
+                    session.ac.update(&session.composer_input, None, *ac_ctx);
+                }
+                crate::autocomplete::AcAction::None => {}
+            }
+        }
+        if let (Some(i), Some(caret)) = (apply, cursor) {
+            let (new_input, new_caret) = session.ac.apply_at(&session.composer_input, caret, i);
+            session.composer_input = new_input;
+            set_textedit_caret(ui.ctx(), input_id, new_caret);
+            session.ac.update(&session.composer_input, None, *ac_ctx);
+        }
+        if let Some(i) = crate::autocomplete::popup(&resp, &session.ac, theme) {
+            if let Some(caret) = cursor {
+                let (new_input, new_caret) = session.ac.apply_at(&session.composer_input, caret, i);
+                session.composer_input = new_input;
+                set_textedit_caret(ui.ctx(), input_id, new_caret);
+            }
+            session.ac.update(&session.composer_input, None, *ac_ctx);
+        }
+
         let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-        if resp.has_focus() && enter_to_send {
+        if resp.has_focus() && enter_to_send && !session.ac.is_open() {
             send_clicked = true;
             resp.request_focus();
         }
         // Prompt recall, as in the chat composer.
-        if resp.has_focus() {
+        if resp.has_focus() && !session.ac.is_open() {
             if resp.changed() {
                 session.history.stop_browsing();
             }
@@ -594,6 +631,7 @@ pub fn show_chat(
     chat: &mut ChatTab,
     filter: &MessageFilter,
     t: &'static crate::i18n::Strings,
+    ac_ctx: &crate::autocomplete::AcCtx,
 ) {
     // The composer lives in a nested bottom panel: unlike a ctx-level
     // panel (whose height can lag one frame behind), show_inside reserves
@@ -661,17 +699,51 @@ pub fn show_chat(
                 .id(input_id)
                 .hint_text(t.msg_hint)
                 .desired_rows(4)
-                .desired_width(ui.available_width());
-            let resp = ui.add(output);
+                .desired_width(ui.available_width())
+                .show(ui);
+            let resp = output.response;
+
+            // Autocomplete (roadmap 10): keys first — the popup wins
+            // Up/Down/Enter/Tab/Escape over send and history recall.
+            let cursor = output.cursor_range.map(|r| r.primary.index);
+            chat.ac.update(&chat.input, cursor, *ac_ctx);
+            let mut apply = None;
+            if resp.has_focus() {
+                match chat.ac.handle_keys(ui, &chat.input, cursor.unwrap_or(0)) {
+                    crate::autocomplete::AcAction::Accept => {
+                        apply = Some(chat.ac.selected);
+                    }
+                    crate::autocomplete::AcAction::Dismiss => {
+                        chat.ac.update(&chat.input, None, *ac_ctx);
+                    }
+                    crate::autocomplete::AcAction::None => {}
+                }
+            }
+            if let (Some(i), Some(caret)) = (apply, cursor) {
+                let (new_input, new_caret) = chat.ac.apply_at(&chat.input, caret, i);
+                chat.input = new_input;
+                set_textedit_caret(ui.ctx(), input_id, new_caret);
+                chat.ac.update(&chat.input, None, *ac_ctx);
+            }
+            // Popup after the input; a click applies like Enter.
+            if let Some(i) = crate::autocomplete::popup(&resp, &chat.ac, theme) {
+                if let Some(caret) = cursor {
+                    let (new_input, new_caret) = chat.ac.apply_at(&chat.input, caret, i);
+                    chat.input = new_input;
+                    set_textedit_caret(ui.ctx(), input_id, new_caret);
+                }
+                chat.ac.update(&chat.input, None, *ac_ctx);
+            }
+
             let enter_to_send = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-            if resp.has_focus() && enter_to_send {
+            if resp.has_focus() && enter_to_send && !chat.ac.is_open() {
                 chat.send();
                 resp.request_focus();
             }
             // Prompt recall: Up steps through history when the buffer
             // is empty or already browsing; Down steps back toward the
             // live draft; editing a recalled prompt leaves browse mode.
-            if resp.has_focus() {
+            if resp.has_focus() && !chat.ac.is_open() {
                 if resp.changed() {
                     chat.history.stop_browsing();
                 }
@@ -854,6 +926,21 @@ pub fn show_chat(
                 });
             }
         });
+}
+
+/// Move a TextEdit's caret (char cursor) to `pos`, after autocomplete
+/// applied text behind it. Loads the persisted TextEdit state, so it
+/// must be the same Id the TextEdit was built with.
+fn set_textedit_caret(ctx: &egui::Context, id: egui::Id, pos: usize) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+        let ccursor = egui::text::CCursor::new(pos);
+        state
+            .cursor
+            .set_char_range(Some(egui::text_selection::CCursorRange::two(
+                ccursor, ccursor,
+            )));
+        state.store(ctx, id);
+    }
 }
 
 fn markdown_open_tail(ui: &mut egui::Ui, theme: &Theme, text: &str) {
@@ -1653,6 +1740,11 @@ fn strip_fence(content: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Empty autocomplete context: most tests don't exercise the popup.
+    static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+        commands: &[],
+        cwd: None,
+    };
     use super::*;
     use crate::chat::{user_entry, ChatTab};
     use aig_ipc::DriverOptions;
@@ -1719,6 +1811,7 @@ mod tests {
                         &mut chat,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             });
@@ -1815,6 +1908,7 @@ mod tests {
                         &mut chat,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             });
@@ -1840,6 +1934,7 @@ mod tests {
                     &mut chat,
                     &MessageFilter::default(),
                     &crate::i18n::EN,
+                    &NO_AC,
                 );
             });
         });
@@ -1880,6 +1975,7 @@ mod tests {
                             chat,
                             &MessageFilter::default(),
                             &crate::i18n::EN,
+                            &NO_AC,
                         );
                     });
                 });
@@ -2000,6 +2096,12 @@ mod meta_render_tests {
     use super::*;
     use crate::state::OpenSession;
 
+    /// Empty autocomplete context: these tests don't exercise the popup.
+    static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+        commands: &[],
+        cwd: None,
+    };
+
     fn session_with(lines: &[&str]) -> OpenSession {
         let bytes: Vec<u8> = lines
             .iter()
@@ -2034,6 +2136,7 @@ mod meta_render_tests {
             tool_cursor: None,
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),
+            ac: Default::default(),
             resume_request: None,
             bookmarks: Default::default(),
             notes: String::new(),
@@ -2082,6 +2185,7 @@ mod meta_render_tests {
                             &mut session,
                             &MessageFilter::default(),
                             &crate::i18n::EN,
+                            &NO_AC,
                         );
                         overflow = ui.min_rect().right() - avail.right();
                     });
@@ -2136,6 +2240,7 @@ mod meta_render_tests {
                         &mut session,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             });
@@ -2194,6 +2299,7 @@ mod meta_render_tests {
                         &mut session,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             });
@@ -2413,6 +2519,7 @@ mod meta_render_tests {
                         session,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             })
@@ -2474,6 +2581,7 @@ mod meta_render_tests {
                         session,
                         &MessageFilter::default(),
                         &crate::i18n::EN,
+                        &NO_AC,
                     );
                 });
             });
@@ -2538,6 +2646,7 @@ mod meta_render_tests {
                     &mut session,
                     &MessageFilter::default(),
                     &crate::i18n::EN,
+                    &NO_AC,
                 );
             });
         });
@@ -2656,7 +2765,7 @@ mod meta_render_tests {
                 };
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        show_session(ui, &theme, &mut session, &filter, &crate::i18n::EN);
+                        show_session(ui, &theme, &mut session, &filter, &crate::i18n::EN, &NO_AC);
                     });
                 });
             }

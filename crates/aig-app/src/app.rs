@@ -639,7 +639,16 @@ impl AigApp {
                     chat.attention_reason = None;
                     chat.unseen_turns = 0;
                 }
-                chat_ui::show_chat(ui, &self.theme, chat, &self.state.message_filter, t);
+                let cwd = chat.cwd.clone();
+                let ac_ctx = Self::ac_ctx(&self.state.ecosystem, cwd.as_deref());
+                chat_ui::show_chat(
+                    ui,
+                    &self.theme,
+                    chat,
+                    &self.state.message_filter,
+                    t,
+                    &ac_ctx,
+                );
                 // The in-view ⏏ button detached this chat — leave the
                 // central area this frame.
                 if chat.detached {
@@ -672,6 +681,20 @@ impl AigApp {
         self.welcome(ui);
     }
 
+    /// Composer autocomplete context (roadmap 10): the ecosystem's
+    /// slash commands plus the cwd @-mentions resolve against. The cwd
+    /// is cloned out of the (mutably borrowed) view target so the
+    /// context can coexist with it.
+    fn ac_ctx<'a>(
+        ecosystem: &'a aig_core::Ecosystem,
+        cwd: Option<&'a std::path::Path>,
+    ) -> crate::autocomplete::AcCtx<'a> {
+        crate::autocomplete::AcCtx {
+            commands: &ecosystem.commands,
+            cwd,
+        }
+    }
+
     /// Render one session view and consume its toolbar requests
     /// (fork / compare / composer). Used by both single and split layouts.
     fn session_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
@@ -685,7 +708,16 @@ impl AigApp {
             if ui.input(|i| i.focused) {
                 session.needs_attention = false;
             }
-            chat_ui::show_session(ui, &self.theme, session, &self.state.message_filter, t);
+            let cwd = session.summary.project_path.clone();
+            let ac_ctx = Self::ac_ctx(&self.state.ecosystem, cwd.as_deref());
+            chat_ui::show_session(
+                ui,
+                &self.theme,
+                session,
+                &self.state.message_filter,
+                t,
+                &ac_ctx,
+            );
             if session.fork_requested {
                 session.fork_requested = false;
                 fork = Some(session.summary.clone());

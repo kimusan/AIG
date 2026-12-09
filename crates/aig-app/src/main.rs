@@ -8,6 +8,7 @@
 mod annotation_store;
 mod app;
 mod app_config;
+mod autocomplete;
 mod chat;
 mod chat_ui;
 mod dashboard;

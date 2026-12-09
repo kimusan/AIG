@@ -43,6 +43,8 @@ pub struct OpenSession {
     pub history: crate::input_history::InputHistory,
     /// Draft text in the session composer.
     pub composer_input: String,
+    /// Composer autocomplete (roadmap 10): slash commands + @-mentions.
+    pub ac: crate::autocomplete::AcState,
     /// Set when the user sends from the session composer; the app layer
     /// resumes the session live and delivers the text.
     pub resume_request: Option<String>,
@@ -721,6 +723,7 @@ impl AigState {
             jump_pending: false,
             tool_cursor: None,
             composer_input: String::new(),
+            ac: Default::default(),
             resume_request: None,
         });
         self.open_sessions.len() - 1
