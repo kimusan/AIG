@@ -2072,6 +2072,7 @@ fn compact_json(v: &serde_json::Value) -> String {
 }
 
 /// What a mutating tool call carries, for rich rendering.
+#[derive(Debug)]
 enum EditPayload {
     /// old -> new text, plus a syntax language guess.
     Diff {
@@ -2083,35 +2084,42 @@ enum EditPayload {
     Content { content: String, lang: String },
 }
 
+/// Both backends' mutating tools funnel through here: claude names its
+/// tools `Edit`/`Write` with snake_case keys, opencode `edit`/`write`
+/// with camelCase (verified live: `state.input = {path, oldString,
+/// newString}`) — matching is case-insensitive and tries both key
+/// spellings.
 fn edit_payload(name: &str, input: &serde_json::Value) -> Option<EditPayload> {
     let file_lang = || {
-        input
-            .get("file_path")
-            .and_then(|v| v.as_str())
+        ["file_path", "filePath", "path"]
+            .iter()
+            .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
             .and_then(|p| p.rsplit('.').next())
             .unwrap_or("")
             .to_string()
     };
-    let str_field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(String::from);
-    match name {
-        "Edit" | "NotebookEdit" => {
-            let old = str_field("old_string")
-                .or_else(|| str_field("old_source"))
-                .unwrap_or_default();
-            let new = str_field("new_string")
-                .or_else(|| str_field("new_source"))
-                .unwrap_or_default();
-            (!old.is_empty() || !new.is_empty()).then(|| EditPayload::Diff {
-                old,
-                new,
-                lang: file_lang(),
-            })
-        }
-        "Write" => str_field("content").map(|content| EditPayload::Content {
+    let str_field = |ks: &[&str]| {
+        ks.iter()
+            .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
+            .map(String::from)
+    };
+    if name.eq_ignore_ascii_case("edit") || name.eq_ignore_ascii_case("notebookedit") {
+        let old =
+            str_field(&["old_string", "oldString", "oldText", "old_source"]).unwrap_or_default();
+        let new =
+            str_field(&["new_string", "newString", "newText", "new_source"]).unwrap_or_default();
+        (!old.is_empty() || !new.is_empty()).then(|| EditPayload::Diff {
+            old,
+            new,
+            lang: file_lang(),
+        })
+    } else if name.eq_ignore_ascii_case("write") {
+        str_field(&["content"]).map(|content| EditPayload::Content {
             content,
             lang: file_lang(),
-        }),
-        _ => None,
+        })
+    } else {
+        None
     }
 }
 
@@ -2163,6 +2171,60 @@ mod tests {
     use crate::chat::{user_entry, ChatTab};
     use aig_ipc::DriverOptions;
     use std::path::PathBuf;
+
+    /// Both backends' mutating tools produce diff payloads: claude's
+    /// `Edit` (snake_case keys) and opencode's `edit` (camelCase keys,
+    /// verified against the live service) must both reach the diff
+    /// viewer, and `write` must produce whole-file content.
+    #[test]
+    fn edit_payload_accepts_both_backends() {
+        // claude: Edit with old_string/new_string + file_path.
+        let claude = serde_json::json!({
+            "file_path": "/x/main.rs", "old_string": "beta", "new_string": "BETA"
+        });
+        match edit_payload("Edit", &claude) {
+            Some(EditPayload::Diff { old, new, lang }) => {
+                assert_eq!(old, "beta");
+                assert_eq!(new, "BETA");
+                assert_eq!(lang, "rs");
+            }
+            other => panic!("claude Edit must be a diff: {other:?}"),
+        }
+
+        // opencode: lowercase `edit` with path/oldString/newString.
+        let oc = serde_json::json!({
+            "path": "sample.txt", "oldString": "beta", "newString": "BETA"
+        });
+        match edit_payload("edit", &oc) {
+            Some(EditPayload::Diff { old, new, lang }) => {
+                assert_eq!(old, "beta");
+                assert_eq!(new, "BETA");
+                assert_eq!(lang, "txt");
+            }
+            other => panic!("opencode edit must be a diff: {other:?}"),
+        }
+
+        // write: whole-file content, both spellings of the path key.
+        let w = serde_json::json!({"filePath": "/x/a.py", "content": "print(1)"});
+        match edit_payload("write", &w) {
+            Some(EditPayload::Content { content, lang }) => {
+                assert_eq!(content, "print(1)");
+                assert_eq!(lang, "py");
+            }
+            other => panic!("write must be content: {other:?}"),
+        }
+        assert!(matches!(
+            edit_payload(
+                "Write",
+                &serde_json::json!({"file_path": "/x/a.py", "content": "x"})
+            ),
+            Some(EditPayload::Content { .. })
+        ));
+
+        // Non-mutating tools and empty edits stay generic cards.
+        assert!(edit_payload("read", &serde_json::json!({"path": "/x"})).is_none());
+        assert!(edit_payload("edit", &serde_json::json!({"path": "/x"})).is_none());
+    }
 
     /// Regression test for the invisible-composer bug: the transcript
     /// ScrollArea (auto_shrink(false)) must not consume the space the

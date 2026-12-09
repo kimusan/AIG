@@ -149,11 +149,11 @@ mod tests {
                 {"type": "reasoning", "text": "thinking…"},
                 {"type": "text", "text": "answer"},
                 {"type": "tool", "id": "call_1", "name": "edit", "executed": true,
-                 "state": {"status": "completed", "input": {"path": "/x"},
+                 "state": {"status": "completed",
+                           "input": {"path": "sample.txt", "oldString": "beta", "newString": "BETA"},
                            "content": [{"type": "text", "text": "done"}]}},
                 {"type": "mystery-part", "x": 1}
-            ]},
-            {"id": "m3", "type": "synthetic", "time": {"created": 3000}, "text": "<system-reminder>…"},
+            ]},            {"id": "m3", "type": "synthetic", "time": {"created": 3000}, "text": "<system-reminder>…"},
             {"id": "m4", "type": "idle", "time": {"created": 4000}, "outcome": "succeeded"}
         ]))
         .unwrap();
@@ -175,6 +175,15 @@ mod tests {
         assert!(matches!(
             &blocks[2],
             aig_core::ContentBlock::ToolUse { id, name, .. } if id == "call_1" && name == "edit"
+        ));
+        // The edit input survives intact (§15.4 step 4): the diff
+        // viewer reads oldString/newString/path straight from it.
+        assert!(matches!(
+            &blocks[2],
+            aig_core::ContentBlock::ToolUse { input, .. }
+                if input["oldString"] == "beta"
+                    && input["newString"] == "BETA"
+                    && input["path"] == "sample.txt"
         ));
         // The completed tool part carries its result; it pairs with the
         // ToolUse block via tool_use_id like claude's separate
