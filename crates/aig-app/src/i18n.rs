@@ -229,8 +229,22 @@ pub struct Strings {
     pub deny: &'static str,
     pub deny_hint: &'static str,
     // --- preferences (ecosystem inspector) ---
-    /// Tab names, by index; tests and `prefs_tab` rely on the order.
+    /// Top-level section names, by index; `prefs_section` relies on
+    /// the order: General, Claude, opencode, Theme, About.
+    pub prefs_sections: &'static [&'static str],
+    /// Claude ecosystem subtab names, by index; `prefs_tab` (within
+    /// the Claude section) relies on the order.
     pub prefs_tabs: &'static [&'static str],
+    /// opencode ecosystem subtab names, by index (within the opencode
+    /// section): Agents, Commands, MCP, Plugins, Config.
+    pub oc_tabs: &'static [&'static str],
+    /// Empty-state notes for the opencode ecosystem tabs.
+    pub oc_no_agents: &'static str,
+    pub oc_no_commands: &'static str,
+    pub oc_no_mcp: &'static str,
+    pub oc_no_plugins: &'static str,
+    /// opencode Config tab note: how the provenance chain reads.
+    pub oc_config_hint: &'static str,
     pub prefs_title: &'static str,
     pub theme_hint: &'static str,
     pub dark_label: &'static str,
@@ -1029,10 +1043,17 @@ pub static EN: Strings = Strings {
     allow_hint: "Run the tool with its original input",
     deny: "Deny",
     deny_hint: "Refuse the call; claude sees \"User declined\"",
+    prefs_sections: &["General", "Claude", "opencode", "Theme", "About"],
     prefs_tabs: &[
-        "General", "Models", "Skills", "MCP", "Plugins", "Commands", "Subagents", "Hooks",
-        "Permissions", "Settings", "Theme", "About",
+        "Models", "Skills", "MCP", "Plugins", "Commands", "Subagents", "Hooks", "Permissions",
+        "Settings",
     ],
+    oc_tabs: &["Agents", "Commands", "MCP", "Plugins", "Config"],
+    oc_no_agents: "No agents configured",
+    oc_no_commands: "No commands configured",
+    oc_no_mcp: "No MCP servers configured",
+    oc_no_plugins: "No plugins loaded",
+    oc_config_hint: "opencode resolves its configuration from these files and directories, outermost layer first. Documents show their parsed contents.",
     prefs_title: "Preferences — Ecosystem Inspector",
     theme_hint: "Themes apply instantly. The palette (Ctrl+K) also has a dark/light toggle.",
     dark_label: "dark",
@@ -1302,10 +1323,16 @@ pub static KO: Strings = Strings {
     allow_hint: "원래 입력으로 도구를 실행",
     deny: "거부",
     deny_hint: "호출을 거부 — claude는 \"User declined\"를 받습니다",
+    prefs_sections: &["일반", "Claude", "opencode", "테마", "정보"],
     prefs_tabs: &[
-        "일반", "모델", "스킬", "MCP", "플러그인", "명령", "서브에이전트", "훅",
-        "권한", "설정", "테마", "정보",
+        "모델", "스킬", "MCP", "플러그인", "명령", "서브에이전트", "훅", "권한", "설정",
     ],
+    oc_tabs: &["에이전트", "명령", "MCP", "플러그인", "설정"],
+    oc_no_agents: "구성된 에이전트가 없습니다",
+    oc_no_commands: "구성된 명령이 없습니다",
+    oc_no_mcp: "구성된 MCP 서버가 없습니다",
+    oc_no_plugins: "로드된 플러그인이 없습니다",
+    oc_config_hint: "opencode는 이 파일들과 디렉터리에서 설정을 해석하며, 바깥 계층이 먼저 적용됩니다. 문서 항목은 파싱된 내용을 보여줍니다.",
     prefs_title: "환경설정 — 생태계 인스펙터",
     theme_hint: "테마는 즉시 적용됩니다. 팔레트(Ctrl+K)에도 다크/라이트 전환이 있습니다.",
     dark_label: "다크",
@@ -1490,7 +1517,9 @@ mod tests {
     /// would break saved filters / tab selection.
     #[test]
     fn indexed_lists_have_identical_lengths() {
+        assert_eq!(EN.prefs_sections.len(), KO.prefs_sections.len());
         assert_eq!(EN.prefs_tabs.len(), KO.prefs_tabs.len());
+        assert_eq!(EN.oc_tabs.len(), KO.oc_tabs.len());
         assert_eq!(EN.date_presets.len(), KO.date_presets.len());
         assert_eq!(
             EN.date_presets.len(),
@@ -1499,7 +1528,9 @@ mod tests {
         );
         // The prefs tests locate tabs by EN name.
         assert!(EN.prefs_tabs.contains(&"Settings"));
-        assert!(EN.prefs_tabs.contains(&"Theme"));
+        assert!(EN.prefs_sections.contains(&"Theme"));
+        assert_eq!(EN.prefs_sections.len(), 5, "state::prefs_section order");
+        assert_eq!(EN.oc_tabs.len(), 5, "opencode section subtab order");
     }
 
     /// Locale detection: Korean locales (any ko_* variant, any case)

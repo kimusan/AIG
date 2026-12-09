@@ -258,3 +258,67 @@ pub fn spawn_create(ctx: egui::Context, directory: String) {
         ctx.request_repaint();
     });
 }
+
+// ---------------------------------------------------------------------------
+// Ecosystem fetch (§15 step 3): the catalogues behind the opencode
+// section of Preferences, gathered in one background pass.
+// ---------------------------------------------------------------------------
+
+static ECO: Mutex<Option<Result<crate::state::OcEcosystem, String>>> = Mutex::new(None);
+static ECO_SET: AtomicBool = AtomicBool::new(false);
+
+/// The finished ecosystem fetch (None until the background thread
+/// reports). Fetched once per view of the opencode section.
+pub fn take_ecosystem() -> Option<Result<crate::state::OcEcosystem, String>> {
+    if !ECO_SET.load(Ordering::Acquire) {
+        return None;
+    }
+    if let Ok(mut g) = ECO.lock() {
+        ECO_SET.store(false, Ordering::Release);
+        return g.take();
+    }
+    None
+}
+
+/// Fetch the five ecosystem catalogues on a background thread and
+/// report via [`take_ecosystem`]. Each catalogue degrades
+/// independently: a broken endpoint empties just its tab instead of
+/// failing the whole fetch — but if every single one failed (service
+/// unreachable), that surfaces as an error rather than five
+/// suspiciously-empty tabs.
+pub fn spawn_ecosystem(ctx: egui::Context) {
+    fn soft<T: Default>(r: Result<Vec<T>, String>) -> Vec<T> {
+        r.unwrap_or_default()
+    }
+    std::thread::spawn(move || {
+        let results = (
+            aig_opencode::agents(),
+            aig_opencode::commands(),
+            aig_opencode::mcp_servers(),
+            aig_opencode::plugins(),
+            aig_opencode::config_layers(),
+        );
+        let (a, c, m, p, g) = &results;
+        let result = if a.is_err() && c.is_err() && m.is_err() && p.is_err() && g.is_err() {
+            Err(a
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| "every opencode catalogue failed".into()))
+        } else {
+            let (a, c, m, p, g) = results;
+            Ok(crate::state::OcEcosystem {
+                agents: soft(a),
+                commands: soft(c),
+                mcp: soft(m),
+                plugins: soft(p),
+                config: soft(g),
+            })
+        };
+        if let Ok(mut slot) = ECO.lock() {
+            *slot = Some(result);
+            ECO_SET.store(true, Ordering::Release);
+        }
+        ctx.request_repaint();
+    });
+}

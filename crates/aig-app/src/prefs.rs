@@ -22,34 +22,79 @@ pub fn show(state: &mut AigState, ctx: &egui::Context, theme: &Theme) {
             // max_offset of [0, 0] every frame, resetting the vertical scroll
             // (the Settings tab appeared unscrollable).
             egui::ScrollArea::horizontal()
-                .id_salt("prefs_tab_strip")
+                .id_salt("prefs_section_strip")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (i, tab) in t.prefs_tabs.iter().enumerate() {
+                        for (i, name) in t.prefs_sections.iter().enumerate() {
                             if ui
-                                .selectable_label(state.prefs_tab == i, RichText::new(*tab).small())
+                                .selectable_label(
+                                    state.prefs_section == i,
+                                    RichText::new(*name).small(),
+                                )
                                 .clicked()
                             {
-                                state.prefs_tab = i;
+                                if state.prefs_section != i {
+                                    // Subtab indices are per-section.
+                                    state.prefs_tab = 0;
+                                }
+                                state.prefs_section = i;
+                                // Entering the opencode section refreshes
+                                // its catalogues immediately.
+                                if i == 2 {
+                                    state.oc_eco_last = None;
+                                }
                             }
                         }
                     });
                 });
+            // Second-level tabs for the ecosystem sections (General,
+            // Theme and About stand alone). Same id-salt discipline.
+            let subtabs: &[&str] = match state.prefs_section {
+                1 => t.prefs_tabs,
+                2 => t.oc_tabs,
+                _ => &[],
+            };
+            if !subtabs.is_empty() {
+                ui.separator();
+                egui::ScrollArea::horizontal()
+                    .id_salt("prefs_subtab_strip")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if state.prefs_tab >= subtabs.len() {
+                                state.prefs_tab = 0;
+                            }
+                            for (i, tab) in subtabs.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        state.prefs_tab == i,
+                                        RichText::new(*tab).small(),
+                                    )
+                                    .clicked()
+                                {
+                                    state.prefs_tab = i;
+                                }
+                            }
+                        });
+                    });
+            }
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("prefs_tab_content")
-                .show(ui, |ui| match state.prefs_tab {
+                .show(ui, |ui| match state.prefs_section {
                     0 => general(state, ui, theme, ctx),
-                    1 => models(state, ui, theme),
-                    2 => skills(state, ui, theme),
-                    3 => mcp(state, ui, theme),
-                    4 => plugins(state, ui, theme),
-                    5 => commands(state, ui, theme),
-                    6 => subagents(state, ui, theme),
-                    7 => hooks(state, ui, theme),
-                    8 => permissions(state, ui, theme),
-                    9 => settings(state, ui, theme),
-                    10 => theme_tab(state, ui, theme),
+                    1 => match state.prefs_tab {
+                        0 => models(state, ui, theme),
+                        1 => skills(state, ui, theme),
+                        2 => mcp(state, ui, theme),
+                        3 => plugins(state, ui, theme),
+                        4 => commands(state, ui, theme),
+                        5 => subagents(state, ui, theme),
+                        6 => hooks(state, ui, theme),
+                        7 => permissions(state, ui, theme),
+                        _ => settings(state, ui, theme),
+                    },
+                    2 => oc_section(state, ui, theme),
+                    3 => theme_tab(state, ui, theme),
                     _ => about(state, ui, theme),
                 });
             // egui sizes even a fixed-size window to its content
@@ -1792,6 +1837,237 @@ fn settings_editor_ui(
     outcome
 }
 
+// --- opencode section (§15 step 3) ------------------------------------------
+
+/// The opencode section dispatcher: refresh the catalogues when stale
+/// (10 s while the section is viewed; entering it forces a refresh),
+/// then render the selected subtab from the shared OcEcosystem data.
+fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let stale = state
+        .oc_eco_last
+        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
+    if stale {
+        state.oc_eco_pending = true;
+    }
+    let t = state.t();
+    if let Some(err) = &state.oc_eco_error {
+        ui.label(RichText::new(t.oc_error(err)).small().color(theme.warning));
+        ui.add_space(4.0);
+    }
+    match state.prefs_tab {
+        0 => oc_agents(state, ui, theme),
+        1 => oc_commands(state, ui, theme),
+        2 => oc_mcp(state, ui, theme),
+        3 => oc_plugins(state, ui, theme),
+        _ => oc_config(state, ui, theme),
+    }
+}
+
+/// Agents: the named personas with their model and their permission
+/// rules (allow/ask/deny per action+resource, colored like the
+/// claude Permissions tab).
+fn oc_agents(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    let agents = state.oc_eco.agents.clone();
+    if agents.is_empty() {
+        return empty(theme, ui, t.oc_no_agents);
+    }
+    for a in &agents {
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(a.name.clone().unwrap_or_else(|| a.id.clone()));
+                if let Some(mode) = &a.mode {
+                    ui.label(RichText::new(mode).small().color(theme.text_dim));
+                }
+                if let Some(model) = a.model.as_ref().and_then(|m| m.id.clone()) {
+                    ui.label(
+                        RichText::new(format!("· {model}"))
+                            .small()
+                            .monospace()
+                            .color(theme.text_dim),
+                    );
+                }
+            });
+            if let Some(d) = &a.description {
+                ui.label(RichText::new(d).small().color(theme.text_dim));
+            }
+            if !a.permissions.is_empty() {
+                ui.add_space(2.0);
+                for p in &a.permissions {
+                    let field = |k: &str| {
+                        p.get(k)
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("?")
+                            .to_string()
+                    };
+                    let effect = field("effect");
+                    let color = match effect.as_str() {
+                        "allow" => theme.success,
+                        "deny" => theme.tool_error,
+                        _ => theme.warning,
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {} → {}",
+                            field("action"),
+                            field("resource"),
+                            effect
+                        ))
+                        .monospace()
+                        .small()
+                        .color(color),
+                    );
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Commands: name and one-line description, mirroring the claude
+/// Commands tab.
+fn oc_commands(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    let commands = state.oc_eco.commands.clone();
+    if commands.is_empty() {
+        return empty(theme, ui, t.oc_no_commands);
+    }
+    for c in &commands {
+        card(theme, ui, |ui| {
+            ui.strong(&c.name);
+            if let Some(d) = &c.description {
+                ui.label(RichText::new(d).small().color(theme.text_dim));
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// MCP servers as the service sees them: name plus connection status,
+/// colored (connected / failed / waiting).
+fn oc_mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    let servers = state.oc_eco.mcp.clone();
+    if servers.is_empty() {
+        return empty(theme, ui, t.oc_no_mcp);
+    }
+    for s in &servers {
+        let status = s.status_str();
+        let color = if status.contains("connected") {
+            theme.success
+        } else if status.contains("failed") || status.contains("error") {
+            theme.tool_error
+        } else {
+            theme.warning
+        };
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(&s.name);
+                if let Some(title) = &s.title {
+                    ui.label(RichText::new(title).small().color(theme.text_dim));
+                }
+                ui.label(RichText::new(status.clone()).small().color(color));
+            });
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Plugins: id, where it came from (builtin/package), load state.
+fn oc_plugins(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    let plugins = state.oc_eco.plugins.clone();
+    if plugins.is_empty() {
+        return empty(theme, ui, t.oc_no_plugins);
+    }
+    for p in &plugins {
+        let status = p.status();
+        let color = if status == "active" {
+            theme.success
+        } else if status == "failed" {
+            theme.tool_error
+        } else {
+            theme.warning
+        };
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(p.id.clone().unwrap_or_else(|| "?".into()));
+                ui.label(
+                    RichText::new(format!("· {}", p.source_kind()))
+                        .small()
+                        .color(theme.text_dim),
+                );
+                ui.label(RichText::new(status.to_string()).small().color(color));
+            });
+            if let Some(err) = p.state.as_ref().and_then(|s| s.get("error")) {
+                ui.label(
+                    RichText::new(err.to_string())
+                        .small()
+                        .color(theme.tool_error),
+                );
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Config provenance: the files and directories opencode resolves its
+/// configuration from, outermost first; document layers expose their
+/// parsed contents.
+fn oc_config(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
+    let t = state.t();
+    ui.label(
+        RichText::new(t.oc_config_hint)
+            .small()
+            .color(theme.text_faint),
+    );
+    ui.add_space(6.0);
+    let layers = state.oc_eco.config.clone();
+    if layers.is_empty() {
+        return empty(theme, ui, t.oc_no_plugins);
+    }
+    for (i, layer) in layers.iter().enumerate() {
+        card(theme, ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("#{}", i + 1))
+                        .small()
+                        .color(theme.text_faint),
+                );
+                ui.label(
+                    RichText::new(layer.kind.clone())
+                        .small()
+                        .strong()
+                        .color(theme.accent),
+                );
+                if let Some(path) = &layer.path {
+                    ui.label(
+                        RichText::new(path.clone())
+                            .monospace()
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                }
+            });
+            if let Some(info) = &layer.info {
+                let pretty = serde_json::to_string_pretty(info).unwrap_or_default();
+                egui::CollapsingHeader::new(RichText::new("JSON").small().color(theme.text_dim))
+                    .id_salt(format!("oc-config-{i}"))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(pretty)
+                                .monospace()
+                                .small()
+                                .color(theme.text_dim),
+                        );
+                    });
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
 fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let t = state.t();
     card(theme, ui, |ui| {
@@ -1924,37 +2200,57 @@ mod tests {
                 .expect("prefs window has no area state")
         };
 
-        let tabs = crate::i18n::EN.prefs_tabs;
-        let mut sizes: Vec<egui::Rect> = Vec::new();
-        for tab in 0..tabs.len() {
+        let sections = crate::i18n::EN.prefs_sections;
+        let claude_tabs = crate::i18n::EN.prefs_tabs;
+        let oc_tabs = crate::i18n::EN.oc_tabs;
+        let mut sizes: Vec<(usize, usize, egui::Rect)> = Vec::new();
+        // (section, subtab) for every viewable combination.
+        let mut views: Vec<(usize, usize)> = vec![(0, 0), (3, 0), (4, 0)];
+        for tab in 0..claude_tabs.len() {
+            views.push((1, tab));
+        }
+        for tab in 0..oc_tabs.len() {
+            views.push((2, tab));
+        }
+        for &(section, tab) in &views {
+            state.prefs_section = section;
             state.prefs_tab = tab;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 show(&mut state, ctx, &theme);
             });
-            sizes.push(window_rect(&ctx));
-            assert!(state.show_prefs, "window closed itself on tab {tab}");
+            sizes.push((section, tab, window_rect(&ctx)));
+            assert!(
+                state.show_prefs,
+                "window closed itself on section {section} tab {tab}"
+            );
         }
 
-        // Run one extra frame on each tab to let auto-size settle, then all
-        // rects must still be identical.
-        for tab in 0..tabs.len() {
+        // Run one extra frame on each view to let auto-size settle, then
+        // all rects must still be identical.
+        for &(section, tab) in &views {
+            state.prefs_section = section;
             state.prefs_tab = tab;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 show(&mut state, ctx, &theme);
             });
             assert_eq!(
                 window_rect(&ctx),
-                sizes[tab],
-                "prefs window resized on tab {tab} ({})",
-                tabs[tab]
+                sizes
+                    .iter()
+                    .find(|(s, t, _)| *s == section && *t == tab)
+                    .map(|(_, _, r)| *r)
+                    .expect("view was rendered above"),
+                "prefs window resized on section {section} tab {tab}"
             );
         }
+        let _ = sections;
 
-        // Theme tab is present and selectable themes don't panic when chosen.
-        state.prefs_tab = tabs
+        // Theme section renders and selectable themes don't panic.
+        state.prefs_section = sections
             .iter()
             .position(|name| *name == "Theme")
-            .expect("Theme tab missing from the EN table");
+            .expect("Theme section missing from the EN table");
+        state.prefs_tab = 0;
         for pref in aig_render::BUILTIN_THEMES {
             state.theme_pref = *pref;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -2189,6 +2485,11 @@ mod scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
+        state.prefs_section = crate::i18n::EN
+            .prefs_sections
+            .iter()
+            .position(|name| *name == "Claude")
+            .expect("Claude section missing from the EN table");
         state.prefs_tab = crate::i18n::EN
             .prefs_tabs
             .iter()
@@ -2297,6 +2598,11 @@ mod window_scroll_tests {
             );
         }
         state.config.settings = serde_json::Value::Object(json);
+        state.prefs_section = crate::i18n::EN
+            .prefs_sections
+            .iter()
+            .position(|name| *name == "Claude")
+            .expect("Claude section missing from the EN table");
         state.prefs_tab = crate::i18n::EN
             .prefs_tabs
             .iter()

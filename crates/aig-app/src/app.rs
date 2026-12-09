@@ -242,6 +242,15 @@ impl AigApp {
         if let Some(result) = crate::opencode_ui::take() {
             self.state.apply_opencode_scan(result);
         }
+        // opencode ecosystem (§15 step 3): fetched once per view of the
+        // opencode section in Preferences.
+        if self.state.oc_eco_pending {
+            self.state.oc_eco_pending = false;
+            crate::opencode_ui::spawn_ecosystem(ctx.clone());
+        }
+        if let Some(result) = crate::opencode_ui::take_ecosystem() {
+            self.state.apply_oc_ecosystem(result);
+        }
         // opencode live chat: prompts out, polled turns in.
         self.oc_live_tick(ctx);
 

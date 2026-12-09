@@ -284,3 +284,34 @@ pub fn permission_reply(session_id: &str, request_id: &str, decision: &str) -> R
     )
     .map(|_| ())
 }
+
+// ---------------------------------------------------------------------------
+// Ecosystem inspection (§15 step 3): the read-only catalogues behind
+// the opencode section of Preferences.
+// ---------------------------------------------------------------------------
+
+/// All agent definitions (`GET /api/agent`).
+pub fn agents() -> Result<Vec<crate::model::OcAgent>, String> {
+    api("get", "/api/agent", None).map(crate::model::parse_wrapped_list)
+}
+
+/// All user-defined commands (`GET /api/command`).
+pub fn commands() -> Result<Vec<crate::model::OcCommand>, String> {
+    api("get", "/api/command", None).map(crate::model::parse_wrapped_list)
+}
+
+/// All MCP servers and their connection status (`GET /api/mcp`).
+pub fn mcp_servers() -> Result<Vec<crate::model::OcMcpServer>, String> {
+    api("get", "/api/mcp", None).map(crate::model::parse_wrapped_list)
+}
+
+/// All loaded plugins (`GET /api/plugin`).
+pub fn plugins() -> Result<Vec<crate::model::OcPlugin>, String> {
+    api("get", "/api/plugin", None).map(crate::model::parse_wrapped_list)
+}
+
+/// The config provenance chain (`GET /api/config`): parsed documents
+/// and directories, outermost layer first.
+pub fn config_layers() -> Result<Vec<crate::model::OcConfigLayer>, String> {
+    api("get", "/api/config", None).map(crate::model::parse_wrapped_list)
+}

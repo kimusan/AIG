@@ -26,12 +26,15 @@ pub mod convert;
 pub mod model;
 
 pub use client::{
-    api, available, create_session, delete_session, interrupt, latest_messages, list_projects,
-    list_sessions, messages, permission_reply, permission_requests, prompt, service_url,
-    session_info,
+    agents, api, available, commands, config_layers, create_session, delete_session, interrupt,
+    latest_messages, list_projects, list_sessions, mcp_servers, messages, permission_reply,
+    permission_requests, plugins, prompt, service_url, session_info,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
-pub use model::{OcMessage, OcModel, OcPermissionRequest, OcProject, OcSession, OcTime, OcTokens};
+pub use model::{
+    OcAgent, OcCommand, OcConfigLayer, OcMcpServer, OcMessage, OcModel, OcPermissionRequest,
+    OcPlugin, OcProject, OcSession, OcTime, OcTokens,
+};
 
 #[cfg(test)]
 mod tests {
@@ -264,6 +267,62 @@ mod tests {
         assert_eq!(merge_tail(&[], &fetched).unwrap().len(), 3);
     }
 
+    /// The ecosystem catalogues (§15 step 3) parse from the wrapped
+    /// list bodies and the bare config array, tolerating unknown
+    /// fields, and the plugin/mcp helpers dig their status tags out.
+    #[test]
+    fn ecosystem_catalogues_parse() {
+        let agents: Vec<OcAgent> = model::parse_wrapped_list(json!({
+            "location": {"directory": "/x"},
+            "data": [{
+                "id": "build", "name": "Build", "mode": "primary", "hidden": false,
+                "description": "default agent",
+                "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+            }]
+        }));
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].id, "build");
+        assert_eq!(agents[0].mode.as_deref(), Some("primary"));
+        assert_eq!(agents[0].permissions.len(), 1);
+
+        // Bare arrays parse too (older/alternative shapes).
+        let cmds: Vec<OcCommand> = model::parse_wrapped_list(json!([
+            {"name": "review", "description": "review changes"}
+        ]));
+        assert_eq!(cmds[0].name, "review");
+
+        let plugins: Vec<OcPlugin> = model::parse_wrapped_list(json!({
+            "data": [{
+                "id": "opencode.tool.input.repair",
+                "source": {"type": "builtin"},
+                "state": {"status": "active"}
+            }]
+        }));
+        assert_eq!(plugins[0].source_kind(), "builtin");
+        assert_eq!(plugins[0].status(), "active");
+
+        // Status objects are tagged (verified against the OpenAPI):
+        // the helper digs the tag out, strings pass through.
+        let servers: Vec<OcMcpServer> = model::parse_wrapped_list(json!({
+            "data": [
+                {"name": "gh", "status": {"type": "connected"}},
+                {"name": "flat", "status": "pending"}
+            ]
+        }));
+        assert_eq!(servers[0].status_str(), "connected");
+        assert_eq!(servers[1].status_str(), "pending");
+
+        // Config provenance: a mix of documents and directories.
+        let layers: Vec<OcConfigLayer> = model::parse_wrapped_list(json!([
+            {"type": "document", "path": "/a/opencode.json", "info": {"model": "x/y"}},
+            {"type": "directory", "path": "/a"}
+        ]));
+        assert_eq!(layers[0].kind, "document");
+        assert_eq!(layers[0].info.as_ref().unwrap()["model"], "x/y");
+        assert_eq!(layers[1].kind, "directory");
+        assert!(layers[1].info.is_none());
+    }
+
     /// Manual smoke test against the real background service
     /// (`cargo test -p aig-opencode -- --ignored`): listing, grouping
     /// and message conversion must produce sane shared-model data from
@@ -286,6 +345,23 @@ mod tests {
         for w in ts.windows(2) {
             assert!(w[0] <= w[1], "messages must load oldest-first");
         }
+
+        // The ecosystem catalogues (§15 step 3) must all answer, even
+        // if some are legitimately empty on this install.
+        for catalogue in [
+            agents().map(|v| (v.len(), "agents")),
+            commands().map(|v| (v.len(), "commands")),
+            mcp_servers().map(|v| (v.len(), "mcp")),
+            plugins().map(|v| (v.len(), "plugins")),
+            config_layers().map(|v| (v.len(), "config")),
+        ] {
+            let (n, name) = catalogue.expect("ecosystem catalogue failed");
+            eprintln!("live_service_smoke: {name}: {n} entries");
+        }
+        assert!(
+            !config_layers().unwrap().is_empty(),
+            "config provenance is never empty on a working service"
+        );
     }
 
     /// Manual live-chat cycle against the real background service

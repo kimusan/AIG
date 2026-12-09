@@ -125,6 +125,118 @@ pub struct OcPermissionRequest {
     pub message: Option<String>,
 }
 
+/// An agent definition (`GET /api/agent`): the named personas with
+/// their models, system prompts and permission rules.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcAgent {
+    pub id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// "primary" | "subagent" | "all".
+    pub mode: Option<String>,
+    pub model: Option<OcModel>,
+    /// Raw permission rules: [{action, resource, effect}, …].
+    pub permissions: Vec<Value>,
+    pub hidden: bool,
+}
+
+/// A user-defined command (`GET /api/command`).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcCommand {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// One MCP server as the service sees it (`GET /api/mcp`): name and
+/// connection status (the status is a tagged object; kept raw).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcMcpServer {
+    pub name: String,
+    pub title: Option<String>,
+    pub status: Option<Value>,
+}
+
+/// One loaded plugin (`GET /api/plugin`).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcPlugin {
+    pub id: Option<String>,
+    /// Raw source descriptor: {type: "builtin"} | {type: "package", …}.
+    pub source: Option<Value>,
+    /// Raw state: {status: "active"} | {status: "failed", error}, ….
+    pub state: Option<Value>,
+}
+
+impl OcPlugin {
+    /// "builtin", "package", … from the source descriptor.
+    pub fn source_kind(&self) -> &str {
+        self.source
+            .as_ref()
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    }
+
+    /// "active", "failed", … from the state object.
+    pub fn status(&self) -> &str {
+        self.state
+            .as_ref()
+            .and_then(|s| s.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    }
+}
+
+impl OcMcpServer {
+    /// "connected", "pending", "disabled", "failed", "needs_auth" —
+    /// the status objects are tagged; this digs the tag out, falling
+    /// back to the raw JSON for unknown shapes.
+    pub fn status_str(&self) -> String {
+        match &self.status {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v
+                .get("type")
+                .or_else(|| v.get("_tag"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string()),
+            None => "?".into(),
+        }
+    }
+}
+
+/// One layer of the config provenance chain (`GET /api/config`): a
+/// parsed document (with its contents) or a bare directory.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcConfigLayer {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Absolute path of the file/directory.
+    pub path: Option<String>,
+    /// The parsed document contents ("document" layers only).
+    pub info: Option<Value>,
+}
+
+/// Parse one page of the wrapped ecosystem list bodies
+/// (`{location, data: [...]}`) used by /api/agent, /api/command,
+/// /api/mcp and /api/plugin. Tolerant of a bare array too.
+pub fn parse_wrapped_list<T: for<'de> Deserialize<'de>>(body: Value) -> Vec<T> {
+    let items = body
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| body.as_array().cloned())
+        .unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+        .collect()
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcMessage {

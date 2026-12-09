@@ -49,6 +49,20 @@ pub struct OcPermCard {
     pub message: Option<String>,
 }
 
+/// The opencode ecosystem catalogues (§15 step 3): everything the
+/// opencode section of Preferences shows, gathered by one background
+/// scan. "Could not start `opencode`" (nothing installed/running) is
+/// indistinguishable from empty catalogues by design — the tabs just
+/// render their empty states.
+#[derive(Default)]
+pub struct OcEcosystem {
+    pub agents: Vec<aig_opencode::OcAgent>,
+    pub commands: Vec<aig_opencode::OcCommand>,
+    pub mcp: Vec<aig_opencode::OcMcpServer>,
+    pub plugins: Vec<aig_opencode::OcPlugin>,
+    pub config: Vec<aig_opencode::OcConfigLayer>,
+}
+
 /// The user's answer to a permission card; "always" also saves the
 /// rules the service suggested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +355,11 @@ pub struct AigState {
     /// Cleared by the scan when the file disappears.
     pub selected_custom_theme: Option<String>,
     pub show_prefs: bool,
+    /// Preferences top-level section (§15 step 3): 0=General,
+    /// 1=Claude, 2=opencode, 3=Theme, 4=About (EN.prefs_sections order).
+    pub prefs_section: usize,
+    /// The subtab within the current section (Claude → prefs_tabs,
+    /// opencode → oc_tabs); reset when the section changes.
     pub prefs_tab: usize,
     /// Session pending the delete-confirmation dialog (sidebar
     /// right-click / session menu → "Delete session…").
@@ -360,6 +379,18 @@ pub struct AigState {
     /// The update loop needs to spawn the background opencode scan
     /// (set by every refresh; the app layer owns the egui Context).
     pub opencode_scan_pending: bool,
+    /// opencode ecosystem catalogues (§15 step 3) for the opencode
+    /// section of Preferences, fetched in one background scan.
+    pub oc_eco: OcEcosystem,
+    /// Why the last ecosystem fetch failed (None = fine, or opencode
+    /// not installed/running — that case renders as empty tabs).
+    pub oc_eco_error: Option<String>,
+    /// The opencode section is being viewed; the update loop spawns the
+    /// fetch (it owns the egui Context).
+    pub oc_eco_pending: bool,
+    /// When the ecosystem catalogues were last applied; the section
+    /// refetches when this is older than 10 s.
+    pub oc_eco_last: Option<std::time::Instant>,
     pub claude_version: Option<String>,
     pub claude_found: bool,
     /// Opt-in update check on startup (roadmap 31); persisted in
@@ -678,6 +709,27 @@ impl AigState {
             }
         }
         self.recompute_index_status();
+    }
+
+    /// Apply a finished background opencode ecosystem fetch (from
+    /// [`crate::opencode_ui`]). "Could not start `opencode`" is quiet
+    /// (nothing installed): the tabs render empty rather than erroring.
+    pub fn apply_oc_ecosystem(&mut self, result: Result<OcEcosystem, String>) {
+        match result {
+            Ok(eco) => {
+                self.oc_eco = eco;
+                self.oc_eco_error = None;
+            }
+            Err(e) if e.contains("could not start") => {
+                self.oc_eco = OcEcosystem::default();
+                self.oc_eco_error = None;
+            }
+            Err(e) => {
+                self.oc_eco = OcEcosystem::default();
+                self.oc_eco_error = Some(e);
+            }
+        }
+        self.oc_eco_last = Some(std::time::Instant::now());
     }
 
     pub fn active_project_path(&self) -> Option<PathBuf> {
@@ -1436,6 +1488,42 @@ mod tests {
         assert!(state.opencode_projects.is_empty());
         assert_eq!(state.opencode_error.as_deref(), Some("service exploded"));
         assert_eq!(state.index_status, "1 sessions across 1 projects");
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// The opencode ecosystem fetch lands in the prefs data, with
+    /// "could not start" quiet (nothing installed → empty tabs, not an
+    /// error) and real failures surfacing as the section's error note
+    /// (§15 step 3).
+    #[test]
+    fn oc_ecosystem_applies_to_prefs_data() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.apply_oc_ecosystem(Ok(OcEcosystem {
+            agents: vec![aig_opencode::OcAgent {
+                id: "build".into(),
+                name: Some("Build".into()),
+                mode: Some("primary".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        assert_eq!(state.oc_eco.agents.len(), 1);
+        assert!(state.oc_eco_error.is_none());
+        assert!(state.oc_eco_last.is_some(), "fetch timestamp recorded");
+
+        // Real failure: error note, catalogues cleared.
+        state.apply_oc_ecosystem(Err("service exploded".into()));
+        assert!(state.oc_eco.agents.is_empty());
+        assert_eq!(state.oc_eco_error.as_deref(), Some("service exploded"));
+
+        // "opencode not installed" is quiet by design.
+        state.apply_oc_ecosystem(Err("could not start `opencode`".into()));
+        assert!(state.oc_eco_error.is_none());
 
         fs::remove_dir_all(&home).ok();
     }
