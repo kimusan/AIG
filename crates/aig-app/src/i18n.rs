@@ -303,6 +303,11 @@ pub struct Strings {
     pub reset_draft: &'static str,
     pub unchanged: &'static str,
     pub settings_merged_note: &'static str,
+    pub settings_provenance: &'static str,
+    pub settings_provenance_hint: &'static str,
+    pub scope_user: &'static str,
+    pub scope_project: &'static str,
+    pub scope_local: &'static str,
     pub edit_user_settings: &'static str,
     pub must_be_json_object: &'static str,
     pub claude_cli_found: &'static str,
@@ -608,6 +613,21 @@ impl Strings {
         match self.lang {
             Lang::Ko => format!("저장할 수 없음: {err}"),
             _ => format!("could not save: {err}"),
+        }
+    }
+
+    pub fn overrides(&self, what: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("{what} 대체"),
+            _ => format!("overrides {what}"),
+        }
+    }
+
+    pub fn scope_label(&self, scope: aig_core::SettingsScope) -> &'static str {
+        match scope {
+            aig_core::SettingsScope::Local => self.scope_local,
+            aig_core::SettingsScope::Project => self.scope_project,
+            aig_core::SettingsScope::User => self.scope_user,
         }
     }
 
@@ -994,6 +1014,11 @@ pub static EN: Strings = Strings {
     reset_draft: "Reset draft",
     unchanged: "unchanged",
     settings_merged_note: "Merged effective settings (user + project + local).",
+    settings_provenance: "Where each setting comes from",
+    settings_provenance_hint: "Per key of the merged tree: the effective file first; files it overrides follow.",
+    scope_user: "user settings",
+    scope_project: "project settings",
+    scope_local: "project-local settings",
     edit_user_settings: "Edit user settings…",
     must_be_json_object: "settings must be a JSON object",
     claude_cli_found: "claude CLI: found",
@@ -1244,6 +1269,11 @@ pub static KO: Strings = Strings {
     reset_draft: "초안 초기화",
     unchanged: "변경 없음",
     settings_merged_note: "병합된 실효 설정 (사용자 + 프로젝트 + 로컬).",
+    settings_provenance: "각 설정의 출처",
+    settings_provenance_hint: "병합 트리의 각 키별: 실제 적용되는 파일이 먼저, 그것이 대체하는 파일이 이어집니다.",
+    scope_user: "사용자 설정",
+    scope_project: "프로젝트 설정",
+    scope_local: "프로젝트 로컬 설정",
     edit_user_settings: "사용자 설정 편집…",
     must_be_json_object: "설정은 JSON 객체여야 합니다",
     claude_cli_found: "claude CLI: 있음",

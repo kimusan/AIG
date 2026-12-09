@@ -1534,6 +1534,57 @@ fn settings(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let text = serde_json::to_string_pretty(&state.config.settings).unwrap_or_else(|_| "{}".into());
     aig_render::code::code_block(ui, theme, &text, "json", false);
 
+    // Provenance (§8): per key, which file wins and what it overrides.
+    if !state.config.settings_sources.is_empty() {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(t.settings_provenance)
+                .small()
+                .strong()
+                .color(theme.text_dim),
+        );
+        ui.label(
+            RichText::new(t.settings_provenance_hint)
+                .small()
+                .color(theme.text_faint),
+        );
+        ui.add_space(2.0);
+        for (path, scopes) in &state.config.settings_sources {
+            let Some(effective) = scopes.first() else {
+                continue;
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(path)
+                        .monospace()
+                        .small()
+                        .color(theme.text_dim),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if scopes.len() > 1 {
+                        let overridden: Vec<&str> =
+                            scopes[1..].iter().map(|s| t.scope_label(*s)).collect();
+                        ui.label(
+                            RichText::new(t.overrides(&overridden.join(", ")))
+                                .small()
+                                .color(theme.text_faint),
+                        );
+                    }
+                    let color = match effective {
+                        aig_core::SettingsScope::Local => theme.warning,
+                        aig_core::SettingsScope::Project => theme.accent,
+                        aig_core::SettingsScope::User => theme.text_dim,
+                    };
+                    ui.label(
+                        RichText::new(t.scope_label(*effective))
+                            .small()
+                            .color(color),
+                    );
+                });
+            });
+        }
+    }
+
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui.button(t.edit_user_settings).clicked() {

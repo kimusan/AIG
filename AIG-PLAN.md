@@ -181,7 +181,7 @@ Tabs, all **read-only unless explicitly an editor**:
 5. **Slash commands** — built-in + custom, with argument hints parsed from frontmatter.
 6. **Subagents** — from `~/.claude/agents/` + project + plugins.
 7. **Hooks** — event, matcher, command, fire log — **done**: configured hooks from merged settings, plus the fire log — hook runs recorded in open sessions and live chats (`system/subtype:*hook*`, `attachment/type:*hook*`), newest first, capped at 20. Rows are enriched with what the CLI actually records: hook event, duration in ms, exit code, and a folded "Details" section with the exact command and captured stdout/stderr (trimmed to 600 chars).
-8. **Settings** — structured tree of merged effective settings with provenance ("this value comes from project local settings"), plus the validated editor.
+8. **Settings** — structured tree of merged effective settings with provenance ("this value comes from project local settings"), plus the validated editor. — **provenance done**: below the merged JSON, a per-key table — dot-joined paths (`permissions.allow`) with the effective file (project-local amber / project accent / user dim) and what it overrides (`overrides user settings`); the map is built in the same load pass from the three source files, precedence-ordered, absent keys omitted.
 9. **About** — CLI version detected (`claude --version`), GUI version, data dir locations, cache management (index rebuild) — **done**: search-index stats (sessions · documents indexed) plus a "Rebuild index" button that discards the index and re-reads every transcript from scratch on the worker thread (the trailing Stats reply clears the in-flight state); stats are asked for lazily on first view.
 
 ## 9. Rendering & Theming Details

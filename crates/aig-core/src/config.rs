@@ -55,6 +55,10 @@ pub struct ModelInfo {
 pub struct ConfigSnapshot {
     /// Raw merged settings (user + project + local), user-deep.
     pub settings: Value,
+    /// Dot-joined key path → scopes that define it, in precedence
+    /// order (project-local, project, user): the first entry is the
+    /// effective source, the rest are overridden.
+    pub settings_sources: BTreeMap<String, Vec<SettingsScope>>,
     /// Raw `~/.claude.json` state (projects, mcpServers, history).
     pub state: Value,
     /// Resolved model at user/project scope.
@@ -63,6 +67,35 @@ pub struct ConfigSnapshot {
     pub global_mcp: BTreeMap<String, Value>,
     /// Per-project prompt history from state (project path -> list).
     pub history: BTreeMap<String, Vec<String>>,
+}
+
+/// Which settings file a key came from. Order is precedence: later
+/// scopes in [`ConfigSnapshot::settings_sources`] are overridden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SettingsScope {
+    /// `.claude/settings.local.json` in the project.
+    Local,
+    /// `.claude/settings.json` in the project.
+    Project,
+    /// `~/.claude/settings.json`.
+    User,
+}
+
+/// Flatten a JSON object into dot-joined key paths (`permissions.allow`),
+/// recursing into nested objects (arrays are leaves).
+fn flatten_paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
+    let Some(obj) = v.as_object() else { return };
+    for (k, val) in obj {
+        let path = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        out.push(path.clone());
+        if val.is_object() {
+            flatten_paths(val, &path, out);
+        }
+    }
 }
 
 impl ConfigSnapshot {
@@ -78,6 +111,23 @@ impl ConfigSnapshot {
             None => (Value::Null, Value::Null),
         };
         let state = read_json(&paths.state_file).unwrap_or(Value::Null);
+
+        // --- settings provenance (§8): which file defines each key ---
+        // Scopes are inserted in precedence order, so each entry lists
+        // the effective source first and the overridden ones after.
+        // Computed before the merge consumes the source values.
+        let mut settings_sources: BTreeMap<String, Vec<SettingsScope>> = BTreeMap::new();
+        for (v, scope) in [
+            (&proj_local, SettingsScope::Local),
+            (&proj_settings, SettingsScope::Project),
+            (&user_settings, SettingsScope::User),
+        ] {
+            let mut paths = Vec::new();
+            flatten_paths(v, "", &mut paths);
+            for p in paths {
+                settings_sources.entry(p).or_default().push(scope);
+            }
+        }
 
         let settings = deep_merge(
             user_settings,
@@ -149,6 +199,7 @@ impl ConfigSnapshot {
 
         ConfigSnapshot {
             settings,
+            settings_sources,
             state,
             model,
             global_mcp,
@@ -470,6 +521,65 @@ mod tests {
         let base = serde_json::json!({"a": 1});
         let over = serde_json::json!({"a": null});
         assert_eq!(deep_merge(base, over)["a"], 1);
+    }
+
+    /// Settings provenance (§8): each key maps to the files defining
+    /// it, effective source first; nested keys flatten to dot paths;
+    /// keys absent from all files don't appear at all.
+    #[test]
+    fn settings_sources_track_precedence() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aig-prov-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = ClaudePaths::with_home(&tmp);
+        std::fs::create_dir_all(paths.user_settings().parent().unwrap()).unwrap();
+        std::fs::write(
+            paths.user_settings(),
+            r#"{"model": "sonnet", "permissions": {"allow": ["Bash"], "deny": []}, "onlyUser": true}"#,
+        )
+        .unwrap();
+        let proj = tmp.join("proj");
+        std::fs::create_dir_all(proj.join(".claude")).unwrap();
+        std::fs::write(
+            proj.join(".claude/settings.json"),
+            r#"{"model": "opus", "permissions": {"allow": ["Read"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join(".claude/settings.local.json"),
+            r#"{"onlyLocal": 1}"#,
+        )
+        .unwrap();
+
+        let snap = ConfigSnapshot::load(&paths, Some(&proj));
+        let s = &snap.settings_sources;
+        // Overridden key: project wins, user follows.
+        assert_eq!(
+            s.get("model"),
+            Some(&vec![SettingsScope::Project, SettingsScope::User])
+        );
+        // Nested paths flatten; per-scope lists reflect who defines what.
+        assert_eq!(
+            s.get("permissions.allow"),
+            Some(&vec![SettingsScope::Project, SettingsScope::User])
+        );
+        assert_eq!(s.get("permissions.deny"), Some(&vec![SettingsScope::User]));
+        assert_eq!(s.get("onlyLocal"), Some(&vec![SettingsScope::Local]));
+        assert_eq!(s.get("onlyUser"), Some(&vec![SettingsScope::User]));
+        assert!(!s.contains_key("nope"), "absent keys don't appear");
+
+        // Without a project dir, only the user file contributes.
+        let snap = ConfigSnapshot::load(&paths, None);
+        assert_eq!(
+            snap.settings_sources.get("model"),
+            Some(&vec![SettingsScope::User])
+        );
+
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
