@@ -176,7 +176,7 @@ Tabs, all **read-only unless explicitly an editor**:
 
 1. **Models** — effective model per scope (user/project), how it was resolved (setting vs env vs default), custom endpoints (base URL, masked token presence), Bedrock/Vertex status, small-fast model, with a "test" that spawns a one-line `claude -p` ping showing latency — **done** (Test button on a background thread, 60s hard deadline since cold CLI starts can take tens of seconds; shows ✓ reply · Ns or the trimmed stderr on failure).
 2. **Skills** — cards: name, description, source (user / project / plugin X), frontmatter metadata, "open SKILL.md", and an inline markdown preview of the skill body.
-3. **MCP servers** — name, transport (stdio/HTTP/SSE), command/URL, source (user/project/`.mcp.json`), **live connection status** (from init event / `claude mcp list`), tool list per server, enable state.
+3. **MCP servers** — name, transport (stdio/HTTP/SSE), command/URL, source (user/project/`.mcp.json`), **live connection status** (from init event / `claude mcp list`), tool list per server, enable state — **status done**: per-card chips (✓ Connected / ✗ failed / ⏸ pending approval / Not checked) from a user-initiated "Check connections" button that runs `claude mcp list` on a background thread (120s deadline — it actually starts every server, so it is never automatic), plus the init-message status for GUI-started sessions. Tool lists and enable toggles remain future work.
 4. **Plugins** — installed plugins, version, marketplace origin, what they contribute (commands/skills/agents/hooks), enabled toggles reflecting the CLI's own registry.
 5. **Slash commands** — built-in + custom, with argument hints parsed from frontmatter.
 6. **Subagents** — from `~/.claude/agents/` + project + plugins.

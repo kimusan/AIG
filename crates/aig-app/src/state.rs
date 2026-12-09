@@ -170,6 +170,27 @@ pub enum PingOutcome {
     Err(String),
 }
 
+/// Live connection status for one MCP server, parsed from
+/// `claude mcp list` output (§8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpStatus {
+    Connected,
+    /// Detail after the ✗ marker (CLI text, e.g. "Failed to connect").
+    Failed(String),
+    /// ⏸ Pending approval (`.mcp.json` server not approved yet).
+    PendingApproval,
+    /// Listed but not health-checked (untrusted folder / disabled).
+    NotChecked,
+}
+
+/// What a finished `claude mcp list` run produced.
+#[derive(Debug, Default)]
+pub struct McpCheckResult {
+    pub statuses: std::collections::BTreeMap<String, McpStatus>,
+    /// Set when the CLI is missing or the command itself failed.
+    pub error: Option<String>,
+}
+
 /// Draft state for the Models tab.
 #[derive(Default)]
 pub struct ModelsUi {
@@ -179,6 +200,19 @@ pub struct ModelsUi {
     pub ping_running: bool,
     /// Last finished ping, kept until the next one starts.
     pub ping_result: Option<PingOutcome>,
+}
+
+/// Draft state for the MCP tab (§8 live connection status).
+#[derive(Default)]
+pub struct McpUi {
+    /// "Check connections" clicked; `run()` spawns the background thread.
+    pub check_pending: bool,
+    /// `claude mcp list` is running on the background thread.
+    pub check_running: bool,
+    /// Server name → latest known status.
+    pub statuses: std::collections::BTreeMap<String, McpStatus>,
+    /// Last check-level failure (CLI missing / command failed).
+    pub error: Option<String>,
 }
 
 /// Draft state for the Permissions tab (tool allow/deny/ask rules).
@@ -251,6 +285,8 @@ pub struct AigState {
     pub settings_editor: Option<SettingsEditor>,
     /// Draft state for the Models tab (§8 ping test).
     pub models_ui: ModelsUi,
+    /// Draft state for the MCP tab (§8 live status).
+    pub mcp_ui: McpUi,
     /// Draft state for the Permissions tab.
     pub permissions_ui: PermissionsUi,
     /// Draft state for the Hooks tab (statusline preview).

@@ -256,6 +256,11 @@ pub struct Strings {
     pub open_file: &'static str,
     pub open_file_hint: &'static str,
     pub no_mcp_found: &'static str,
+    pub check_connections: &'static str,
+    pub check_connections_hint: &'static str,
+    pub mcp_connected: &'static str,
+    pub mcp_pending: &'static str,
+    pub mcp_not_checked: &'static str,
     pub no_plugins_found: &'static str,
     pub no_commands_found: &'static str,
     pub no_subagents_found: &'static str,
@@ -598,6 +603,13 @@ impl Strings {
         format!("✗ {err}")
     }
 
+    pub fn mcp_check_failed(&self, err: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("확인 실패: {err}"),
+            _ => format!("check failed: {err}"),
+        }
+    }
+
     // --- preferences (ecosystem inspector) ---
 
     pub fn resolved_from(&self, source: &str) -> String {
@@ -909,11 +921,16 @@ pub static EN: Strings = Strings {
     open_file: "Open",
     open_file_hint: "Open this file with the system's default editor",
     no_mcp_found: "No MCP servers found.",
+    check_connections: "Check connections",
+    check_connections_hint: "Run `claude mcp list` — health-checks every configured server (starts them, so it can take a while)",
+    mcp_connected: "Connected",
+    mcp_pending: "Pending approval",
+    mcp_not_checked: "Not checked",
     no_plugins_found: "No plugins found.",
     no_commands_found: "No custom commands found.",
     no_subagents_found: "No subagents found.",
     no_hooks_found: "No hooks found.",
-    mcp_note: "Live connection status is shown for sessions you start from the GUI (from the init message).",
+    mcp_note: "Live connection status: for sessions started from the GUI it comes from the init message; \"Check connections\" runs `claude mcp list` for this folder.",
     commands_note: "Built-in slash commands are listed by the CLI in live sessions.",
     hooks_configured: "Configured",
     hooks_recent_activity: "Recent activity",
@@ -1142,11 +1159,16 @@ pub static KO: Strings = Strings {
     open_file: "열기",
     open_file_hint: "이 파일을 시스템 기본 편집기로 엽니다",
     no_mcp_found: "MCP 서버를 찾을 수 없습니다.",
+    check_connections: "연결 확인",
+    check_connections_hint: "`claude mcp list` 실행 — 구성된 모든 서버를 상태 점검합니다(서버를 직접 시작하므로 시간이 걸릴 수 있음)",
+    mcp_connected: "연결됨",
+    mcp_pending: "승인 대기 중",
+    mcp_not_checked: "확인 안 됨",
     no_plugins_found: "플러그인을 찾을 수 없습니다.",
     no_commands_found: "사용자 지정 명령을 찾을 수 없습니다.",
     no_subagents_found: "서브에이전트를 찾을 수 없습니다.",
     no_hooks_found: "훅을 찾을 수 없습니다.",
-    mcp_note: "실시간 연결 상태는 GUI에서 시작한 세션에 대해 표시됩니다(init 메시지에서).",
+    mcp_note: "실시간 연결 상태: GUI에서 시작한 세션은 init 메시지에서 가져오고, \"연결 확인\"은 이 폴더에서 `claude mcp list`를 실행합니다.",
     commands_note: "내장 슬래시 명령은 실시간 세션에서 CLI가 나열합니다.",
     hooks_configured: "구성됨",
     hooks_recent_activity: "최근 활동",

@@ -245,6 +245,23 @@ impl AigApp {
             self.state.models_ui.ping_result = Some(outcome);
         }
 
+        // MCP live status (§8): spawn on request, apply on reply.
+        if self.state.mcp_ui.check_pending && !self.state.mcp_ui.check_running {
+            self.state.mcp_ui.check_pending = false;
+            self.state.mcp_ui.check_running = true;
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let result = crate::prefs::run_mcp_check();
+                crate::prefs::mcp_check_set(result);
+                ctx2.request_repaint();
+            });
+        }
+        if let Some(result) = crate::prefs::mcp_check_take() {
+            self.state.mcp_ui.check_running = false;
+            self.state.mcp_ui.statuses = result.statuses;
+            self.state.mcp_ui.error = result.error;
+        }
+
         // Update checker (roadmap 31): spawn on request, apply on reply.
         if self.state.update_check_pending && !self.state.update_check_running {
             self.state.update_check_pending = false;

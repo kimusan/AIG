@@ -418,6 +418,32 @@ fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     if servers.is_empty() {
         return empty(theme, ui, t.no_mcp_found);
     }
+    // Live status (§8): user-initiated `claude mcp list` health check on
+    // a background thread — it actually starts every server, so it is
+    // never run automatically. The button only flags the request;
+    // `run()` spawns the thread so it gets the ctx.
+    ui.horizontal(|ui| {
+        if !state.mcp_ui.check_running && !state.mcp_ui.check_pending {
+            let btn = ui
+                .small_button(t.check_connections)
+                .on_hover_text(t.check_connections_hint);
+            crate::app::a11y_name(&btn, t.check_connections_hint);
+            if btn.clicked() {
+                state.mcp_ui.check_pending = true;
+                state.mcp_ui.error = None;
+            }
+        } else {
+            ui.label(RichText::new(t.checking).small().color(theme.text_dim));
+        }
+        if let Some(err) = &state.mcp_ui.error {
+            ui.label(
+                RichText::new(t.mcp_check_failed(err))
+                    .small()
+                    .color(theme.tool_error),
+            );
+        }
+    });
+    ui.add_space(4.0);
     for s in &servers {
         card(theme, ui, |ui| {
             ui.horizontal(|ui| {
@@ -427,6 +453,25 @@ fn mcp(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                         .small()
                         .color(theme.accent),
                 );
+                if let Some(status) = state.mcp_ui.statuses.get(&s.name) {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (text, color) = match status {
+                            crate::state::McpStatus::Connected => {
+                                (format!("✓ {}", t.mcp_connected), theme.success)
+                            }
+                            crate::state::McpStatus::Failed(d) => {
+                                (format!("✗ {d}"), theme.tool_error)
+                            }
+                            crate::state::McpStatus::PendingApproval => {
+                                (format!("⏸ {}", t.mcp_pending), theme.warning)
+                            }
+                            crate::state::McpStatus::NotChecked => {
+                                (t.mcp_not_checked.to_string(), theme.text_faint)
+                            }
+                        };
+                        ui.label(RichText::new(text).small().color(color));
+                    });
+                }
             });
             ui.label(
                 RichText::new(&s.endpoint)
@@ -837,6 +882,35 @@ pub(crate) fn ping_take() -> Option<crate::state::PingOutcome> {
     None
 }
 
+/// Run a command to completion with piped stdio and a hard deadline —
+/// blocking, call on a background thread. The child is reaped on a
+/// helper thread so the deadline is enforced even if the command hangs
+/// with open pipes.
+fn run_bounded(
+    path: &std::path::Path,
+    args: &[&str],
+    secs: u64,
+) -> Result<std::process::Output, String> {
+    let spawned = std::process::Command::new(path)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let child = match spawned {
+        Ok(c) => c,
+        Err(e) => return Err(format!("cannot spawn {}: {e}", path.display())),
+    };
+    let done = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.0.send(child.wait_with_output());
+    });
+    match done.1.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(r) => r.map_err(|e| format!("wait: {e}")),
+        Err(_) => Err("timed out".into()),
+    }
+}
+
 /// Run `claude -p` with a one-word prompt and measure the round trip.
 /// Blocking and bounded (60s — a cold CLI start through nvm can take
 /// tens of seconds); call on a background thread.
@@ -845,23 +919,8 @@ pub(crate) fn run_model_ping() -> crate::state::PingOutcome {
         return crate::state::PingOutcome::Err("claude CLI not found".into());
     };
     let start = std::time::Instant::now();
-    let spawned = std::process::Command::new(&path)
-        .args(["-p", "Reply with exactly: OK"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-    let child = match spawned {
-        Ok(c) => c,
-        Err(e) => return crate::state::PingOutcome::Err(format!("cannot spawn claude: {e}")),
-    };
-    // Reap on a helper thread; enforce the deadline on this side.
-    let done = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = done.0.send(child.wait_with_output());
-    });
-    match done.1.recv_timeout(std::time::Duration::from_secs(60)) {
-        Ok(Ok(out)) if out.status.success() => {
+    match run_bounded(&path, &["-p", "Reply with exactly: OK"], 60) {
+        Ok(out) if out.status.success() => {
             let reply = String::from_utf8_lossy(&out.stdout);
             let reply = reply.lines().next().unwrap_or("").trim().to_string();
             if reply.is_empty() {
@@ -873,7 +932,7 @@ pub(crate) fn run_model_ping() -> crate::state::PingOutcome {
                 }
             }
         }
-        Ok(Ok(out)) => {
+        Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             crate::state::PingOutcome::Err(format!(
                 "exit {}; stderr: {}",
@@ -881,9 +940,91 @@ pub(crate) fn run_model_ping() -> crate::state::PingOutcome {
                 stderr.trim().chars().take(200).collect::<String>()
             ))
         }
-        Ok(Err(e)) => crate::state::PingOutcome::Err(format!("wait: {e}")),
-        Err(_) => crate::state::PingOutcome::Err("timed out".into()),
+        Err(e) => crate::state::PingOutcome::Err(e),
     }
+}
+
+// ---------------------------------------------------------------------------
+// MCP live status (§8 MCP tab): `claude mcp list` health check
+// ---------------------------------------------------------------------------
+
+/// Handoff slot for the background MCP-check thread.
+static MCP_CHECK: std::sync::Mutex<Option<crate::state::McpCheckResult>> =
+    std::sync::Mutex::new(None);
+static MCP_CHECK_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn mcp_check_set(v: crate::state::McpCheckResult) {
+    if let Ok(mut g) = MCP_CHECK.lock() {
+        *g = Some(v);
+        MCP_CHECK_SET.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(crate) fn mcp_check_take() -> Option<crate::state::McpCheckResult> {
+    if !MCP_CHECK_SET.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    if let Ok(mut g) = MCP_CHECK.lock() {
+        MCP_CHECK_SET.store(false, std::sync::atomic::Ordering::Release);
+        return g.take();
+    }
+    None
+}
+
+/// Parse one `claude mcp list` line: `name: endpoint <status>`, where
+/// the status marker is one of `✓ Connected`, `✗ …`, `⏸ Pending
+/// approval`, `Not checked`. Anything else (headers, empty lines) is
+/// skipped. Markers are searched in the tail so stdio commands with
+/// spaces survive.
+fn parse_mcp_line(line: &str) -> Option<(String, crate::state::McpStatus)> {
+    let line = strip_ansi(line);
+    let (name, rest) = line.split_once(": ")?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let status = if rest.contains("✓ Connected") {
+        crate::state::McpStatus::Connected
+    } else if let Some(i) = rest.find('✗') {
+        crate::state::McpStatus::Failed(rest[i + '✗'.len_utf8()..].trim().to_string())
+    } else if rest.contains('⏸') {
+        crate::state::McpStatus::PendingApproval
+    } else if rest.contains("Not checked") {
+        crate::state::McpStatus::NotChecked
+    } else {
+        return None;
+    };
+    Some((name.to_string(), status))
+}
+
+/// Run `claude mcp list` and parse per-server health. This health-checks
+/// (i.e. starts) every configured server, so it is user-initiated and
+/// bounded generously (120s); call on a background thread.
+pub(crate) fn run_mcp_check() -> crate::state::McpCheckResult {
+    let mut result = crate::state::McpCheckResult::default();
+    let Some(path) = aig_core::config::find_claude_cli() else {
+        result.error = Some("claude CLI not found".into());
+        return result;
+    };
+    match run_bounded(&path, &["mcp", "list"], 120) {
+        Ok(out) if out.status.success() => {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some((name, status)) = parse_mcp_line(line) {
+                    result.statuses.insert(name, status);
+                }
+            }
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            result.error = Some(format!(
+                "exit {}; stderr: {}",
+                out.status,
+                stderr.trim().chars().take(200).collect::<String>()
+            ));
+        }
+        Err(e) => result.error = Some(e),
+    }
+    result
 }
 
 /// Strip ANSI escape sequences (colors) from a statusline output string.
@@ -1524,6 +1665,102 @@ mod tests {
         ping_set(crate::state::PingOutcome::Err("x".into()));
         assert!(ping_take().is_some());
         assert!(ping_take().is_none(), "slot empties after one take");
+    }
+
+    /// `claude mcp list` line parsing: all four status markers, ANSI
+    /// colored output, and non-server lines that must be skipped.
+    #[test]
+    fn parse_mcp_list_lines() {
+        use crate::state::McpStatus as S;
+        // stdio command with spaces survives; marker searched in the tail.
+        assert_eq!(
+            parse_mcp_line("fetch: npx -y @some/fetch-mcp ✓ Connected"),
+            Some(("fetch".into(), S::Connected))
+        );
+        assert_eq!(
+            parse_mcp_line("github: https://mcp.github.com/sse ✗ Failed to connect"),
+            Some(("github".into(), S::Failed("Failed to connect".into())))
+        );
+        assert_eq!(
+            parse_mcp_line("local: npx foo ⏸ Pending approval"),
+            Some(("local".into(), S::PendingApproval))
+        );
+        assert_eq!(
+            parse_mcp_line("managed: something Not checked"),
+            Some(("managed".into(), S::NotChecked))
+        );
+        // ANSI-colored variant of a healthy line.
+        assert_eq!(
+            parse_mcp_line("\u{1b}[32mfetch: npx -y mcp ✓ Connected\u{1b}[0m"),
+            Some(("fetch".into(), S::Connected))
+        );
+        // Headers, prose, empty lines: no status marker → skipped.
+        assert_eq!(parse_mcp_line("No MCP servers configured."), None);
+        assert_eq!(parse_mcp_line(""), None);
+    }
+
+    /// The MCP tab renders the check button, in-flight state, and
+    /// per-card status chips without panicking, and the handoff slot
+    /// round-trips a result.
+    #[test]
+    fn mcp_tab_renders_status_chips() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut state = AigState::default();
+        state.ecosystem.mcp.push(aig_core::McpServer {
+            name: "fetch".into(),
+            transport: "stdio".into(),
+            endpoint: "npx -y fetch-mcp".into(),
+            source: aig_core::ecosystem::Source::User,
+            raw: serde_json::Value::Null,
+        });
+        state.ecosystem.mcp.push(aig_core::McpServer {
+            name: "github".into(),
+            transport: "http".into(),
+            endpoint: "https://mcp.github.com/sse".into(),
+            source: aig_core::ecosystem::Source::Project,
+            raw: serde_json::Value::Null,
+        });
+
+        // Idle → button + unstatused cards.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                mcp(&mut state, ui, &theme);
+            });
+        });
+
+        // In flight → "Checking…".
+        state.mcp_ui.check_running = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                mcp(&mut state, ui, &theme);
+            });
+        });
+
+        // Statuses + a check-level error line.
+        state.mcp_ui.check_running = false;
+        state
+            .mcp_ui
+            .statuses
+            .insert("fetch".into(), crate::state::McpStatus::Connected);
+        state.mcp_ui.statuses.insert(
+            "github".into(),
+            crate::state::McpStatus::Failed("Failed to connect".into()),
+        );
+        state.mcp_ui.error = Some("exit 1".into());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                mcp(&mut state, ui, &theme);
+            });
+        });
+
+        // Handoff slot: set → take → empty again.
+        mcp_check_set(crate::state::McpCheckResult::default());
+        assert!(mcp_check_take().is_some());
+        assert!(mcp_check_take().is_none(), "slot empties after one take");
     }
 }
 
