@@ -318,6 +318,16 @@ impl AigState {
     }
 
     pub fn open_session(&mut self, summary: aig_core::SessionSummary) {
+        // A live chat for this session owns the conversation — switch to
+        // it rather than opening a second, duplicate view of the same
+        // transcript.
+        if let Some(ci) = self.live_chat_for(&summary.session_id) {
+            self.active_chat = Some(ci);
+            self.active_session = None;
+            self.split = None;
+            self.dashboard_open = false;
+            return;
+        }
         let i = self.ensure_session_open(summary);
         self.active_session = Some(i);
         // Opening/activating a session exits split-compare mode and the
@@ -330,6 +340,15 @@ impl AigState {
     /// used by search results: the entry is highlighted and scrolled
     /// into view.
     pub fn open_session_and_jump(&mut self, summary: aig_core::SessionSummary, entry_uuid: String) {
+        // Same live-chat guard as open_session: no duplicate views of a
+        // conversation that is running live.
+        if let Some(ci) = self.live_chat_for(&summary.session_id) {
+            self.active_chat = Some(ci);
+            self.active_session = None;
+            self.split = None;
+            self.dashboard_open = false;
+            return;
+        }
         let i = self.ensure_session_open(summary);
         self.active_session = Some(i);
         self.split = None;
@@ -338,6 +357,15 @@ impl AigState {
             open.highlight = Some(entry_uuid);
             open.jump_pending = true;
         }
+    }
+
+    /// Index of the live chat continuing this session, if any. Resumed
+    /// chats keep the session id (the CLI appends to the same
+    /// transcript), so that conversation already has a live view.
+    pub fn live_chat_for(&self, session_id: &str) -> Option<usize> {
+        self.chats
+            .iter()
+            .position(|c| c.session_id.as_deref() == Some(session_id))
     }
 
     /// Ensure a session is open, returning its index. Does not change the
@@ -658,6 +686,56 @@ mod tests {
 
         fs::remove_dir_all(&home).ok();
         fs::remove_dir_all(&folds).ok();
+    }
+
+    /// Opening a session that is running live (a resumed chat keeps the
+    /// same session id) must switch to the live chat instead of opening a
+    /// second, duplicate view of the same transcript.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn open_session_switches_to_live_chat_for_same_conversation() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let summary = state.index.projects[0].sessions[0].clone();
+
+        // A live chat continuing that session (the session id arrives via
+        // the SessionStarted event; set directly here).
+        let chat = crate::chat::ChatTab::start(
+            aig_ipc::DriverOptions {
+                claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+                cwd: Some(home.clone()),
+                ..Default::default()
+            },
+            "↻ test".into(),
+        )
+        .expect("chat stand-in failed to spawn");
+        state.chats.push(chat);
+        state.chats[0].session_id = Some(summary.session_id.clone());
+
+        state.open_session(summary);
+        assert_eq!(state.active_chat, Some(0), "must switch to the live chat");
+        assert_eq!(state.active_session, None);
+        assert!(
+            state.open_sessions.is_empty(),
+            "no duplicate replay tab for a live conversation"
+        );
+
+        // A different session still opens its replay tab.
+        state.open_session(aig_core::SessionSummary {
+            session_id: "other".into(),
+            file_path: home.join(".claude/projects/-home-u-proj/s1.jsonl"),
+            ..Default::default()
+        });
+        assert_eq!(state.active_session, Some(0));
+        assert_eq!(state.open_sessions.len(), 1);
+        assert_eq!(state.active_chat, Some(0), "the chat stays open");
+
+        state.chats[0].stop();
+        fs::remove_dir_all(&home).ok();
     }
 
     /// Attach mode: an open session must pick up transcript growth on refresh

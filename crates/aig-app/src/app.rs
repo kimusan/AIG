@@ -23,6 +23,9 @@ pub struct AigApp {
     /// A window attention request (taskbar flash) is outstanding; don't
     /// spam one every frame while unfocused sessions wait.
     attention_requested: bool,
+    /// Override for the claude binary the drivers spawn (tests use a
+    /// stand-in like /bin/cat); None = auto-detect the real CLI.
+    claude_path: Option<std::path::PathBuf>,
 }
 
 impl AigApp {
@@ -78,6 +81,7 @@ impl AigApp {
             compare_origin: None,
             show_compare_dialog: false,
             attention_requested: false,
+            claude_path: None,
         }
     }
 
@@ -416,24 +420,39 @@ impl AigApp {
         }
         if let Some((summary, text)) = resume {
             self.state.split = None; // the resumed chat becomes the view
-            self.start_resume(&summary, &text);
+            if self.start_resume(&summary, &text).is_ok() {
+                // claude --resume appends to the SAME transcript and the
+                // live chat (seeded with its history) now owns the
+                // conversation; the replay tab would only duplicate every
+                // new message via its attach-mode watcher. Close it.
+                self.state.close_session(idx);
+            }
         }
     }
 
     /// Continue a replayed session live: `claude --resume` appends to the
-    /// same session transcript (the original keeps growing, exactly like
-    /// resuming in a terminal), then the typed prompt is delivered.
-    fn start_resume(&mut self, summary: &aig_core::SessionSummary, text: &str) {
+    /// same session transcript, then the typed prompt is delivered. The
+    /// chat is seeded with the session's existing transcript, so the live
+    /// tab shows the whole conversation — and it REPLACES the replay tab
+    /// (the same file would otherwise render twice: once here, once via
+    /// the replay tab's attach-mode watcher).
+    fn start_resume(
+        &mut self,
+        summary: &aig_core::SessionSummary,
+        text: &str,
+    ) -> Result<(), String> {
         let cwd = summary.project_path.clone().filter(|p| p.is_dir());
-        if cwd.is_none() {
-            self.state.status = format!(
+        let Some(cwd) = cwd else {
+            let msg = format!(
                 "cannot resume {}: project folder not found",
                 summary.session_id
             );
-            return;
-        }
+            self.state.status = msg.clone();
+            return Err(msg);
+        };
         let opts = aig_ipc::DriverOptions {
-            cwd,
+            cwd: Some(cwd),
+            claude_path: self.claude_path.clone(),
             resume_session: Some(summary.session_id.clone()),
             include_partial: true,
             // Route permission prompts to AIG's card (see start_chat).
@@ -441,9 +460,12 @@ impl AigApp {
             ..Default::default()
         };
         let title = format!("↻ {}", truncate(&summary.title, 24));
-        if let Err(e) = self.spawn_chat(opts, title, Some(text.to_string())) {
-            self.state.status = format!("failed to resume session: {e}");
+        let seed = aig_core::sessions::load_transcript(&summary.file_path);
+        self.spawn_chat(opts, title, Some(text.to_string()))?;
+        if let Some(chat) = self.state.chats.last_mut() {
+            chat.entries = seed;
         }
+        Ok(())
     }
 
     /// Two session panes side by side, with an exit bar on top.
@@ -538,6 +560,7 @@ impl AigApp {
         }
         let opts = aig_ipc::DriverOptions {
             cwd,
+            claude_path: self.claude_path.clone(),
             resume_session: Some(summary.session_id.clone()),
             include_partial: true,
             extra_args: vec!["--fork-session".to_string()],
@@ -768,6 +791,7 @@ impl AigApp {
         let cwd = if dir.is_dir() { Some(dir) } else { None };
         let opts = aig_ipc::DriverOptions {
             cwd: cwd.clone(),
+            claude_path: self.claude_path.clone(),
             include_partial: true,
             // Route permission prompts to AIG instead of the CLI blocking
             // them: tool calls matching no allow/deny rule arrive as
@@ -1074,6 +1098,7 @@ mod tests {
             compare_origin: None,
             show_compare_dialog: false,
             attention_requested: false,
+            claude_path: None,
         };
         app.state.chats.push(chat);
         app.state.active_chat = Some(0);
@@ -1128,6 +1153,7 @@ mod tests {
             compare_origin: None,
             show_compare_dialog: false,
             attention_requested: false,
+            claude_path: None,
         };
         // /bin/cat ignores --resume and exits at once: the spawn succeeds,
         // the prompt is written to its stdin, nothing crashes.
@@ -1150,6 +1176,85 @@ mod tests {
             app.state.chats[0].title
         );
         app.state.chats[0].stop();
+    }
+
+    /// Resuming from a session tab must REPLACE the replay tab with the
+    /// live chat (claude --resume appends to the same transcript; keeping
+    /// the replay tab would duplicate every new message via its
+    /// attach-mode watcher) and seed the chat with the session's history
+    /// so the live tab shows the whole conversation.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn resume_replaces_replay_tab_and_seeds_history() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("aig-resume-replace-{nanos}"));
+        let proj = home.join("proj");
+        let sess_dir = home.join(".claude/projects/-home-u-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let file = sess_dir.join("s1.jsonl");
+        std::fs::write(
+            &file,
+            format!(
+                concat!(
+                    r#"{{"type":"user","sessionId":"s1","uuid":"u1","cwd":"{cwd}","message":{{"role":"user","content":"first question"}}}}"#,
+                    "\n",
+                    r#"{{"type":"assistant","sessionId":"s1","uuid":"a1","cwd":"{cwd}","message":{{"role":"assistant","content":[{{"type":"text","text":"first answer"}}]}}}}"#,
+                    "\n",
+                ),
+                cwd = proj.display()
+            ),
+        )
+        .unwrap();
+
+        let mut app = AigApp {
+            state: AigState {
+                paths: aig_core::ClaudePaths::with_home(&home),
+                ..Default::default()
+            },
+            theme: ThemePreference::Dark.theme(),
+            app_config: crate::app_config::AppConfig::default(),
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+            claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+        };
+        app.state.refresh();
+        let summary = app.state.index.projects[0].sessions[0].clone();
+        let idx = app.state.ensure_session_open(summary);
+        app.state.active_session = Some(idx);
+        // The composer delivered a prompt (show_session sets this on Enter).
+        app.state.open_sessions[idx].resume_request = Some("hello".into());
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.session_pane(ui, idx));
+        });
+
+        assert!(
+            app.state.open_sessions.is_empty(),
+            "the replay tab must be replaced by the live chat, not left as a duplicate"
+        );
+        assert_eq!(app.state.chats.len(), 1);
+        assert_eq!(app.state.active_chat, Some(0), "the live chat is the view");
+        assert_eq!(
+            app.state.chats[0].entries.len(),
+            2,
+            "the chat must be seeded with the session's transcript history"
+        );
+        assert!(app.state.chats[0].title.starts_with("↻"));
+        app.state.chats[0].stop();
+
+        std::fs::remove_dir_all(&home).ok();
     }
 
     /// Every icon glyph the UI uses must resolve through the font fallback
@@ -1234,6 +1339,7 @@ mod tests {
             compare_origin: None,
             show_compare_dialog: false,
             attention_requested: false,
+            claude_path: None,
         };
         app.state.chats.push(chat);
         app.state.active_chat = None; // background chat → welcome view
@@ -1332,6 +1438,7 @@ mod tests {
             compare_origin: None,
             show_compare_dialog: false,
             attention_requested: false,
+            claude_path: None,
         };
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());
