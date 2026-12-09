@@ -248,6 +248,10 @@ pub struct Strings {
     pub models_seen_in_sessions: &'static str,
     pub no_models_in_sessions_found: &'static str,
     pub no_skills_found: &'static str,
+    pub preview: &'static str,
+    pub preview_hint: &'static str,
+    pub open_file: &'static str,
+    pub open_file_hint: &'static str,
     pub no_mcp_found: &'static str,
     pub no_plugins_found: &'static str,
     pub no_commands_found: &'static str,
@@ -573,6 +577,13 @@ impl Strings {
         }
     }
 
+    pub fn open_failed(&self, path: &str) -> String {
+        match self.lang {
+            Lang::Ko => format!("열 수 없음: {path}"),
+            _ => format!("could not open: {path}"),
+        }
+    }
+
     // --- preferences (ecosystem inspector) ---
 
     pub fn resolved_from(&self, source: &str) -> String {
@@ -876,6 +887,10 @@ pub static EN: Strings = Strings {
     models_seen_in_sessions: "Models seen in your sessions",
     no_models_in_sessions_found: "No models found in sessions.",
     no_skills_found: "No skills found.",
+    preview: "Preview",
+    preview_hint: "Show the first lines of the skill body",
+    open_file: "Open",
+    open_file_hint: "Open this file with the system's default editor",
     no_mcp_found: "No MCP servers found.",
     no_plugins_found: "No plugins found.",
     no_commands_found: "No custom commands found.",
@@ -1102,6 +1117,10 @@ pub static KO: Strings = Strings {
     models_seen_in_sessions: "세션에서 본 모델",
     no_models_in_sessions_found: "세션에서 모델을 찾지 못했습니다.",
     no_skills_found: "스킬을 찾을 수 없습니다.",
+    preview: "미리보기",
+    preview_hint: "스킬 본문의 첫 부분을 표시",
+    open_file: "열기",
+    open_file_hint: "이 파일을 시스템 기본 편집기로 엽니다",
     no_mcp_found: "MCP 서버를 찾을 수 없습니다.",
     no_plugins_found: "플러그인을 찾을 수 없습니다.",
     no_commands_found: "사용자 지정 명령을 찾을 수 없습니다.",

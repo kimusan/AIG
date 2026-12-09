@@ -345,6 +345,17 @@ fn skills(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                         .small()
                         .color(theme.accent),
                 );
+                // Right-aligned actions: preview toggle + open in the
+                // system's editor.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let open = ui.small_button(t.open_file).on_hover_text(t.open_file_hint);
+                    crate::app::a11y_name(&open, t.open_file_hint);
+                    if open.clicked() {
+                        if let Err(e) = crate::app::open_in_system(&s.path) {
+                            state.status = t.open_failed(&e);
+                        }
+                    }
+                });
             });
             ui.label(RichText::new(&s.description).small().color(theme.text_dim));
             ui.label(
@@ -352,6 +363,20 @@ fn skills(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     .small()
                     .color(theme.text_faint),
             );
+            // Inline markdown preview of the skill body (first lines,
+            // cached in the ecosystem scan).
+            if !s.body_preview.is_empty() {
+                let collapsing = egui::CollapsingHeader::new(
+                    RichText::new(t.preview).small().color(theme.text_dim),
+                )
+                .id_salt(format!("skill-preview-{}", s.name))
+                .default_open(false)
+                .show(ui, |ui| {
+                    aig_render::markdown::markdown(ui, theme, &s.body_preview);
+                });
+                let header = collapsing.header_response.on_hover_text(t.preview_hint);
+                crate::app::a11y_name(&header, t.preview_hint);
+            }
         });
         ui.add_space(4.0);
     }
@@ -1312,6 +1337,38 @@ mod tests {
                 show(&mut state, ctx, &theme);
             });
         }
+    }
+
+    /// The Skills tab renders skill cards with the body-preview
+    /// collapsible (markdown inside a card inside the window) without
+    /// panicking.
+    #[test]
+    fn skills_tab_renders_with_preview() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+
+        let mut state = AigState::default();
+        state.ecosystem.skills.push(aig_core::SkillInfo {
+            name: "my-skill".into(),
+            description: "does things".into(),
+            source: aig_core::ecosystem::Source::User,
+            path: std::path::PathBuf::from("/tmp/SKILL.md"),
+            body_preview: "## Steps\n\n1. Do it\n".into(),
+        });
+        state.ecosystem.skills.push(aig_core::SkillInfo {
+            name: "empty-body".into(),
+            description: "no preview shown".into(),
+            source: aig_core::ecosystem::Source::User,
+            path: std::path::PathBuf::from("/tmp/SKILL.md"),
+            body_preview: String::new(),
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                skills(&mut state, ui, &theme);
+            });
+        });
     }
 }
 

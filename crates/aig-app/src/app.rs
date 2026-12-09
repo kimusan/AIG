@@ -1309,6 +1309,23 @@ pub fn a11y_name(resp: &egui::Response, name: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name));
 }
 
+/// Open a file or directory with the system's default handler (editor
+/// for files, file manager for directories). Fire-and-forget: the
+/// handler runs detached, failures are reported by the caller.
+pub fn open_in_system(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let spawned = {
+        // `start "" <path>` — the empty title argument is required
+        // because `start` treats a quoted first argument as the title.
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.display().to_string()])
+            .spawn()
+    };
+    #[cfg(not(windows))]
+    let spawned = std::process::Command::new("xdg-open").arg(path).spawn();
+    spawned.map(|_| ()).map_err(|e| format!("{path:?}: {e}"))
+}
+
 fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
