@@ -180,7 +180,15 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     {
                         picked = Some(("project", None));
                     }
-                    for p in &state.index.projects {
+                    // Both backends' projects (claude file scan +
+                    // opencode service scan) are filterable — opencode
+                    // sessions index their project path the same way.
+                    for p in state
+                        .index
+                        .projects
+                        .iter()
+                        .chain(state.opencode_projects.iter())
+                    {
                         let path = p.path.to_string_lossy().into_owned();
                         let selected =
                             state.search_filter_project.as_deref() == Some(path.as_str());
@@ -315,6 +323,16 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                                 .small()
                                 .color(theme.accent),
                         );
+                        // Hits mix both backends in one list; the
+                        // opencode ones get the backend's brand label
+                        // (same word the sidebar section uses).
+                        if hit.session.backend == aig_core::Backend::Opencode {
+                            ui.label(
+                                RichText::new(t.opencode_section)
+                                    .small()
+                                    .color(theme.text_faint),
+                            );
+                        }
                         ui.label(
                             RichText::new(truncate(&hit.session.title, 30))
                                 .small()

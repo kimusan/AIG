@@ -120,22 +120,42 @@ impl SearchWorker {
 }
 
 /// Bring the index up to date with the session list: re-read transcripts
-/// whose size changed, retire sessions missing from the list, commit once.
+/// whose staleness key changed, retire sessions missing from the list,
+/// commit once.
 fn sync_index(index: &mut SearchIndex, sessions: &[SessionSummary]) {
     let mut changed = false;
     let mut keep = std::collections::HashSet::new();
     for summary in sessions {
         keep.insert(summary.session_id.clone());
         if index.needs_reindex(summary) {
-            let entries = aig_core::sessions::load_transcript(&summary.file_path);
-            index.sync_session(summary, &entries);
-            changed = true;
+            // A failed load skips the session without recording anything:
+            // the next sync retries it instead of caching an empty index.
+            if let Some(entries) = load_entries(summary) {
+                index.sync_session(summary, &entries);
+                changed = true;
+            }
         }
     }
     let before = index.indexed_sessions();
     index.retire(&keep);
     if changed || index.indexed_sessions() != before {
         index.commit();
+    }
+}
+
+/// Load one session's transcript through its backend. Claude sessions
+/// are local JSONL files; opencode sessions have no file — their
+/// messages load through the service API (§15.4 step 5: the boundary
+/// is the aig-opencode client, never direct file access). Returns None
+/// when the backend can't deliver (unreadable file / service down) so
+/// the caller can retry later.
+fn load_entries(summary: &SessionSummary) -> Option<Vec<aig_core::sessions::TranscriptEntry>> {
+    match summary.backend {
+        aig_core::Backend::Opencode => {
+            let msgs = aig_opencode::messages(&summary.session_id).ok()?;
+            Some(aig_opencode::transcript_entries(&msgs, &summary.session_id))
+        }
+        aig_core::Backend::Claude => Some(aig_core::sessions::load_transcript(&summary.file_path)),
     }
 }
 
@@ -277,5 +297,96 @@ mod tests {
         assert_eq!(results.expect("post-rebuild search failed").len(), 1);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Manual end-to-end opencode search smoke against the real
+    /// background service (`cargo test -p aig-app search --
+    /// --ignored`): §15.4 step 5 — a scratch session is prompted with
+    /// a needle, its messages load through the API (never a file),
+    /// and the search worker must index and find them. Deletes the
+    /// scratch session afterwards.
+    #[test]
+    #[ignore = "requires a running opencode background service"]
+    fn opencode_sessions_index_and_search_live() {
+        // Scratch session with a unique needle in the transcript.
+        let session =
+            aig_opencode::create_session("/tmp", Some("aig-search-smoke")).expect("scratch");
+        let sid = session.id.clone();
+        aig_opencode::prompt(&sid, "Reply with exactly: aig search needle qzwxecrv")
+            .expect("prompt accepted");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let msgs = aig_opencode::latest_messages(&sid, 100).expect("tail loads");
+            let answered = msgs.iter().any(|m| {
+                m.kind == "assistant"
+                    && m.content.as_deref().unwrap_or_default().iter().any(|p| {
+                        p.get("text").and_then(|t| t.as_str()) == Some("aig search needle qzwxecrv")
+                    })
+            });
+            if answered {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the needle turn never finished"
+            );
+        }
+
+        // Real summaries, exactly as the sidebar scan produces them.
+        let sessions = aig_opencode::list_sessions().expect("sessions list");
+        let projects = aig_opencode::list_projects().expect("projects list");
+        let summaries: Vec<SessionSummary> = aig_opencode::group_projects(&sessions, &projects)
+            .into_iter()
+            .flat_map(|p| p.sessions)
+            .collect();
+        assert!(
+            summaries.iter().any(|s| s.session_id == sid),
+            "scratch session must appear in the scan"
+        );
+
+        // Sync + search through the real worker protocol.
+        let worker = SearchWorker::spawn();
+        worker.send(SearchCommand::Sync(summaries.clone()));
+        let base = SearchQuery {
+            text: "qzwxecrv".into(),
+            limit: 100,
+            max_per_session: 5,
+            ..Default::default()
+        };
+        worker.send(SearchCommand::Search {
+            tag: "qzwxecrv".into(),
+            literal: Box::new(base.clone()),
+            base: Box::new(base),
+        });
+        let reply = worker
+            .reply_rx
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("worker never answered");
+        let results = match reply {
+            SearchReply::Searched { results, .. } => results,
+            SearchReply::Stats { .. } => panic!("expected a search reply"),
+        };
+        let docs = results.expect("search failed");
+        assert!(
+            docs.iter().any(|d| d.session_id == sid),
+            "the needle in the opencode session must be found: {docs:?}"
+        );
+
+        // Re-sync is a no-op: the staleness keys are unchanged.
+        worker.send(SearchCommand::Sync(summaries));
+        worker.send(SearchCommand::Stats);
+        let reply = worker
+            .reply_rx
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("stats never answered");
+        if let SearchReply::Stats { sessions, .. } = reply {
+            assert!(
+                sessions >= 1,
+                "opencode sessions must count toward the index stats"
+            );
+        }
+
+        aig_opencode::delete_session(&sid).expect("scratch must delete");
     }
 }

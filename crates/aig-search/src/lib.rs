@@ -148,10 +148,28 @@ pub struct SearchIndex {
     writer: IndexWriter,
     reader: IndexReader,
     fields: Fields,
-    /// session_id -> transcript size at the time it was last indexed.
+    /// session_id -> staleness key (transcript size, or the
+    /// service-side mtime for file-less backends) at last index time.
     indexed: HashMap<String, u64>,
     /// Set when the last commit failed; surfaced on the next search.
     commit_error: Option<String>,
+}
+
+/// Staleness key for one session: the number that changes when its
+/// transcript changed. Claude transcripts are files — the byte size.
+/// opencode sessions have no file (§15.4 step 5): their `size_bytes`
+/// is 0 and their service-side modification time serves as the key
+/// (set to "now" while a turn runs, so live sessions re-index).
+fn staleness_key(summary: &SessionSummary) -> u64 {
+    if summary.size_bytes > 0 {
+        summary.size_bytes
+    } else {
+        summary
+            .modified
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
 }
 
 impl SearchIndex {
@@ -198,7 +216,7 @@ impl SearchIndex {
     /// True when the session's transcript changed since it was last
     /// indexed (or was never indexed).
     pub fn needs_reindex(&self, summary: &SessionSummary) -> bool {
-        self.indexed.get(&summary.session_id) != Some(&summary.size_bytes)
+        self.indexed.get(&summary.session_id) != Some(&staleness_key(summary))
     }
 
     /// (Re)index one session's transcript. The caller is responsible for
@@ -245,7 +263,7 @@ impl SearchIndex {
             }
         }
         self.indexed
-            .insert(summary.session_id.clone(), summary.size_bytes);
+            .insert(summary.session_id.clone(), staleness_key(summary));
     }
 
     /// Delete every document of sessions not in `keep` (e.g. transcripts
@@ -467,6 +485,45 @@ mod tests {
             max_per_session: 5,
             ..Default::default()
         }
+    }
+
+    /// File-less backends (opencode, §15.4 step 5) carry no size; their
+    /// service-side modification time is the staleness key. A summary
+    /// with size 0 + a modified time must index, stay stable while the
+    /// time is unchanged, and re-index when the service reports a new
+    /// modification time (a running turn bumps it continuously).
+    #[test]
+    fn file_less_sessions_reindex_on_mtime() {
+        let mut idx = SearchIndex::in_memory();
+        let base = summary("oc1", 0, Some("/home/u/proj"));
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
+        let mut s = base.clone();
+        s.backend = aig_core::Backend::Opencode;
+        s.modified = Some(t0);
+
+        assert!(idx.needs_reindex(&s), "never indexed");
+        idx.sync_session(
+            &s,
+            &[entry(
+                "u1",
+                "2026-11-26T10:00:00.000Z",
+                r#""oc needle one""#,
+            )],
+        );
+        idx.commit();
+        assert!(!idx.needs_reindex(&s), "same mtime: stable");
+
+        let mut newer = s.clone();
+        newer.modified = Some(t0 + std::time::Duration::from_secs(60));
+        assert!(idx.needs_reindex(&newer), "new mtime: re-index");
+
+        // An old-style summary (size 0, no mtime) still indexes and
+        // stays stable rather than re-indexing on every sync.
+        let mut bare = base;
+        bare.session_id = "bare".into();
+        idx.sync_session(&bare, &[]);
+        idx.commit();
+        assert!(!idx.needs_reindex(&bare));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use aig_core::{
-    ClaudePaths, ConfigSnapshot, Ecosystem, ProjectInfo, SessionIndex, TranscriptEntry,
+    ClaudePaths, ConfigSnapshot, Ecosystem, ProjectInfo, SessionIndex, SessionSummary,
+    TranscriptEntry,
 };
 use aig_render::ThemePreference;
 
@@ -1098,6 +1099,19 @@ impl AigState {
     /// syncs changed transcripts and runs the query off-thread); results
     /// arrive via [`AigState::poll_search`] a frame or two later. Tests
     /// use the blocking [`Self::run_search_blocking`] wrapper.
+    /// Every known session summary across both backends — the claude
+    /// file index plus the opencode service scan (§15.4 step 5). This
+    /// is the search worker's universe: syncs, rebuilds and
+    /// result-mapping all see the same combined list.
+    pub fn all_session_summaries(&self) -> Vec<SessionSummary> {
+        self.index
+            .projects
+            .iter()
+            .chain(self.opencode_projects.iter())
+            .flat_map(|p| p.sessions.iter().cloned())
+            .collect()
+    }
+
     pub fn run_search(&mut self) {
         let query = self.search_query.trim().to_string();
         self.search_results.clear();
@@ -1127,13 +1141,8 @@ impl AigState {
         };
         // Sync first so the search sees the newest transcripts; commands
         // are processed in order, and after the first build a sync only
-        // touches files whose size changed.
-        let sessions: Vec<_> = self
-            .index
-            .projects
-            .iter()
-            .flat_map(|p| p.sessions.iter().cloned())
-            .collect();
+        // touches sessions whose staleness key changed.
+        let sessions = self.all_session_summaries();
         let worker = match self.search_worker.as_ref() {
             Some(w) => w,
             None => self
@@ -1155,12 +1164,7 @@ impl AigState {
     /// Ask for index statistics without rebuilding (About tab, first
     /// view). Fire-and-forget: the reply lands in `poll_search`.
     pub fn request_search_stats(&mut self) {
-        let sessions: Vec<_> = self
-            .index
-            .projects
-            .iter()
-            .flat_map(|p| p.sessions.iter().cloned())
-            .collect();
+        let sessions = self.all_session_summaries();
         if sessions.is_empty() {
             return; // nothing to index; stats stay hidden
         }
@@ -1178,12 +1182,7 @@ impl AigState {
     /// this returns immediately; the Stats reply that follows the
     /// Rebuild clears `search_rebuilding`.
     pub fn rebuild_search_index(&mut self) {
-        let sessions: Vec<_> = self
-            .index
-            .projects
-            .iter()
-            .flat_map(|p| p.sessions.iter().cloned())
-            .collect();
+        let sessions = self.all_session_summaries();
         let worker = match self.search_worker.as_ref() {
             Some(w) => w,
             None => self
@@ -1224,13 +1223,14 @@ impl AigState {
         self.search_pending = false;
         match results {
             Ok(docs) => {
-                // Map index documents back to session summaries;
-                // documents of sessions missing from the current index
-                // are dropped.
+                // Map index documents back to session summaries across
+                // both backends; documents of sessions missing from
+                // the current lists are dropped.
                 let summaries: std::collections::HashMap<_, _> = self
                     .index
                     .projects
                     .iter()
+                    .chain(self.opencode_projects.iter())
                     .flat_map(|p| p.sessions.iter())
                     .map(|s| (s.session_id.clone(), s.clone()))
                     .collect();
@@ -1946,6 +1946,78 @@ mod tests {
 
         state.search_query = "   ".into();
         run_search_blocking(&mut state);
+        assert!(state.search_results.is_empty());
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// Search covers both backends (§15.4 step 5): the combined
+    /// session universe includes opencode service sessions, and worker
+    /// replies map back through the opencode list — unknown ids drop.
+    #[test]
+    fn search_covers_opencode_sessions() {
+        let home = fixture_home();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        assert!(
+            !state.index.projects.is_empty(),
+            "fixture must produce claude sessions"
+        );
+
+        state.opencode_projects = vec![ProjectInfo {
+            path: PathBuf::from("/home/u/ocproj"),
+            dir_name: "ocproj".into(),
+            sessions: vec![SessionSummary {
+                file_path: PathBuf::from("opencode://oc_s1"),
+                session_id: "oc_s1".into(),
+                backend: aig_core::Backend::Opencode,
+                project_path: Some(PathBuf::from("/home/u/ocproj")),
+                title: "oc session".into(),
+                modified: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            }],
+        }];
+
+        // The combined universe sees both backends.
+        let all = state.all_session_summaries();
+        assert!(all.iter().any(|s| s.session_id == "oc_s1"));
+        assert!(all
+            .iter()
+            .any(|s| s.backend == aig_core::Backend::Claude && s.session_id == "s1"));
+
+        // Worker replies map back through the opencode list too.
+        state.search_query = "needle".into();
+        state.apply_search_reply(
+            "needle".into(),
+            Ok(vec![aig_search::SearchDoc {
+                session_id: "oc_s1".into(),
+                entry_uuid: "msg_1".into(),
+                role: "assistant".into(),
+                snippet: "a <mark>needle</mark> in the service".into(),
+                timestamp_ms: 0,
+            }]),
+        );
+        assert_eq!(state.search_results.len(), 1);
+        let hit = &state.search_results[0];
+        assert_eq!(hit.session.session_id, "oc_s1");
+        assert_eq!(hit.session.backend, aig_core::Backend::Opencode);
+        assert_eq!(hit.entry_uuid, "msg_1");
+
+        // Sessions the UI no longer knows (deleted elsewhere) drop
+        // instead of surfacing half-mapped hits.
+        state.apply_search_reply(
+            "needle".into(),
+            Ok(vec![aig_search::SearchDoc {
+                session_id: "gone".into(),
+                entry_uuid: "x".into(),
+                role: "user".into(),
+                snippet: String::new(),
+                timestamp_ms: 0,
+            }]),
+        );
         assert!(state.search_results.is_empty());
 
         fs::remove_dir_all(&home).ok();
