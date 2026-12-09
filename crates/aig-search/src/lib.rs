@@ -441,6 +441,7 @@ mod tests {
             models: Vec::new(),
             git_branch: None,
             modified: None,
+            stats: Default::default(),
         }
     }
 

@@ -112,6 +112,40 @@ pub struct SessionSummary {
     pub git_branch: Option<String>,
     /// File modification time, for "live" detection.
     pub modified: Option<std::time::SystemTime>,
+    /// Usage analytics extracted from the transcript in the same scan
+    /// pass (`result` lines and `tool_use` blocks).
+    pub stats: SessionStats,
+}
+
+/// Per-session usage analytics, extracted while scanning the transcript
+/// (the dashboard aggregates these across sessions).
+///
+/// Two sources, in order of authority:
+/// 1. `cost-state` lines — the CLI's own cumulative accounting for the
+///    session (`totalCostUSD`, `modelUsage`, `totalLinesAdded/Removed`),
+///    present in transcripts written by recent CLI versions.
+/// 2. `result` lines (one per completed turn, live `--output-format
+///    stream-json` runs) and `tool_use` blocks, which also cover older
+///    transcripts.
+#[derive(Debug, Clone, Default)]
+pub struct SessionStats {
+    /// Total cost of the session in USD.
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Cached-context read tokens (prompt caching).
+    pub cache_read_tokens: u64,
+    /// Extended-thinking tokens (counted within the output).
+    pub thinking_tokens: u64,
+    /// Code lines added/removed by tools (from `cost-state`).
+    pub lines_added: u64,
+    pub lines_removed: u64,
+    /// Completed turns (`result` lines).
+    pub turns: u64,
+    /// Tool calls by tool name.
+    pub tool_uses: BTreeMap<String, u64>,
+    /// `"YYYY-MM-DD"` → cost that day, for the cost-per-day chart.
+    pub cost_by_day: BTreeMap<String, f64>,
 }
 
 /// A session counts as live while its transcript was written to very
@@ -659,6 +693,10 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
     let mut models: BTreeMap<String, ()> = BTreeMap::new();
     let mut git_branch: Option<String> = None;
     let mut line_count: u64 = 0;
+    let mut stats = SessionStats::default();
+    // Latest `cost-state` snapshot (cumulative session totals), plus the
+    // transcript day it was seen on (the line itself has no timestamp).
+    let mut cost_state: Option<(SessionStats, Option<String>)> = None;
 
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -690,6 +728,69 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
             if let Some(m) = &entry.model_or_usertype {
                 models.insert(m.clone(), ());
             }
+        }
+        // Analytics, same pass: result lines carry the turn's cost and
+        // token usage; assistant tool_use blocks name the tools called.
+        if entry.raw.get("type").and_then(|t| t.as_str()) == Some("result") {
+            stats.turns += 1;
+            let cost = entry
+                .raw
+                .get("total_cost_usd")
+                .and_then(|c| c.as_f64())
+                .or_else(|| entry.raw.get("cost_usd").and_then(|c| c.as_f64()));
+            if let Some(c) = cost {
+                stats.cost_usd += c;
+                if let Some(day) = entry.timestamp.as_deref().and_then(|t| t.get(..10)) {
+                    *stats.cost_by_day.entry(day.to_string()).or_default() += c;
+                }
+            }
+            if let Some(u) = entry.raw.get("usage") {
+                stats.input_tokens += u.get("input_tokens").and_then(|t| t.as_u64()).unwrap_or(0);
+                stats.output_tokens += u.get("output_tokens").and_then(|t| t.as_u64()).unwrap_or(0);
+            }
+        }
+        if let Some(TranscriptContent::Assistant(blocks)) = &entry.content {
+            for b in blocks {
+                if let ContentBlock::ToolUse { name, .. } = b {
+                    *stats.tool_uses.entry(name.clone()).or_default() += 1;
+                }
+            }
+        }
+        // `cost-state` lines carry the CLI's cumulative accounting for the
+        // whole session (camelCase fields); the last snapshot wins.
+        if entry.raw.get("type").and_then(|t| t.as_str()) == Some("cost-state") {
+            let mut snap = SessionStats {
+                cost_usd: entry
+                    .raw
+                    .get("totalCostUSD")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or_default(),
+                lines_added: entry
+                    .raw
+                    .get("totalLinesAdded")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or_default(),
+                lines_removed: entry
+                    .raw
+                    .get("totalLinesRemoved")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            if let Some(tiers) = entry.raw.get("modelUsage").and_then(|m| m.as_object()) {
+                for tier in tiers.values() {
+                    let get = |k: &str| tier.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                    snap.input_tokens += get("inputTokens");
+                    snap.output_tokens += get("outputTokens");
+                    snap.thinking_tokens += get("thinkingTokens");
+                    snap.cache_read_tokens += get("cacheReadInputTokens");
+                }
+            }
+            let day = last_ts
+                .as_deref()
+                .and_then(|t| t.get(..10))
+                .map(String::from);
+            cost_state = Some((snap, day));
         }
         if first_user_text.is_none() {
             if let Some(TranscriptContent::User(UserContent::Text(t))) = &entry.content {
@@ -726,6 +827,28 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
 
     let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
 
+    // `cost-state` is the CLI's own accounting and more authoritative than
+    // per-turn sums; it overrides them when present (and is the only cost
+    // source in plain transcripts — `result` lines only exist in live
+    // stream-json output).
+    if let Some((snap, day)) = cost_state {
+        let has_tokens = snap.input_tokens > 0 || snap.output_tokens > 0;
+        stats.cost_usd = snap.cost_usd;
+        stats.lines_added = snap.lines_added;
+        stats.lines_removed = snap.lines_removed;
+        if has_tokens {
+            stats.input_tokens = snap.input_tokens;
+            stats.output_tokens = snap.output_tokens;
+            stats.thinking_tokens = snap.thinking_tokens;
+            stats.cache_read_tokens = snap.cache_read_tokens;
+        }
+        if stats.cost_by_day.is_empty() {
+            if let Some(day) = day {
+                stats.cost_by_day.insert(day, snap.cost_usd);
+            }
+        }
+    }
+
     Some(SessionSummary {
         file_path: path.to_path_buf(),
         session_id,
@@ -740,6 +863,7 @@ fn summarize_session(path: &Path, dir_name: &str) -> Option<SessionSummary> {
         models: models.into_keys().collect(),
         git_branch,
         modified,
+        stats,
     })
 }
 
@@ -847,6 +971,98 @@ mod tests {
         assert_eq!(s.models, vec!["claude-sonnet-4-5".to_string()]);
         assert_eq!(s.git_branch.as_deref(), Some("main"));
         assert_eq!(s.line_count, 5);
+        assert_eq!(s.stats.tool_uses.get("Read"), Some(&1));
+        assert_eq!(s.stats.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn stats_from_cost_state_snapshot() {
+        // Plain transcripts carry no `result` lines — the `cost-state`
+        // snapshot is the cost/usage source (camelCase fields).
+        let tmp = tempfile();
+        let dir = tmp.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s1","cwd":"/home/u/proj","uuid":"u1","timestamp":"2026-11-25T10:00:00.000Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a1","timestamp":"2026-11-25T10:00:05.000Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+                "\n",
+                r#"{"type":"cost-state","sessionId":"s1","totalCostUSD":0.114692,"totalLinesAdded":13,"totalLinesRemoved":2,"modelUsage":{"standard[1m]":{"inputTokens":17238,"outputTokens":2183,"thinkingTokens":40,"cacheReadInputTokens":10400,"costUSD":0.114692}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let index = SessionIndex::scan(&ClaudePaths::with_home(&tmp));
+        let s = &index.projects[0].sessions[0];
+        assert!((s.stats.cost_usd - 0.114_692).abs() < 1e-9);
+        assert_eq!(s.stats.input_tokens, 17_238);
+        assert_eq!(s.stats.output_tokens, 2_183);
+        assert_eq!(s.stats.thinking_tokens, 40);
+        assert_eq!(s.stats.cache_read_tokens, 10_400);
+        assert_eq!(s.stats.lines_added, 13);
+        assert_eq!(s.stats.lines_removed, 2);
+        assert_eq!(s.stats.turns, 0);
+        assert_eq!(s.stats.tool_uses.get("Bash"), Some(&1));
+        // The snapshot lands on the day of the activity before it (the
+        // cost-state line itself carries no ISO timestamp).
+        assert_eq!(s.stats.cost_by_day.get("2026-11-25"), Some(&0.114_692));
+    }
+
+    #[test]
+    fn stats_from_result_lines_sum_per_turn() {
+        // Live stream-json runs emit one `result` line per turn with the
+        // turn's cost; they sum, and split per day by timestamp.
+        let tmp = tempfile();
+        let dir = tmp.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"s1","cwd":"/home/u/proj","uuid":"u1","timestamp":"2026-11-24T09:00:00.000Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","total_cost_usd":0.05,"cost_usd":0.05,"usage":{"input_tokens":100,"output_tokens":50},"sessionId":"s1","uuid":"r1","timestamp":"2026-11-24T09:00:10.000Z"}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","total_cost_usd":0.07,"cost_usd":0.07,"usage":{"input_tokens":200,"output_tokens":80},"sessionId":"s1","uuid":"r2","timestamp":"2026-11-25T10:00:10.000Z"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let index = SessionIndex::scan(&ClaudePaths::with_home(&tmp));
+        let s = &index.projects[0].sessions[0];
+        assert!((s.stats.cost_usd - 0.12).abs() < 1e-9);
+        assert_eq!(s.stats.turns, 2);
+        assert_eq!(s.stats.input_tokens, 300);
+        assert_eq!(s.stats.output_tokens, 130);
+        assert_eq!(s.stats.cost_by_day.get("2026-11-24"), Some(&0.05));
+        assert_eq!(s.stats.cost_by_day.get("2026-11-25"), Some(&0.07));
+    }
+
+    #[test]
+    fn cost_state_overrides_result_line_sums() {
+        // When both exist, the CLI's own cumulative accounting wins for
+        // totals; the per-day split from result lines is kept.
+        let tmp = tempfile();
+        let dir = tmp.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"result","total_cost_usd":0.05,"usage":{"input_tokens":100,"output_tokens":50},"sessionId":"s1","uuid":"r1","timestamp":"2026-11-24T09:00:10.000Z"}"#,
+                "\n",
+                r#"{"type":"cost-state","sessionId":"s1","totalCostUSD":0.06,"totalLinesAdded":1,"totalLinesRemoved":0,"modelUsage":{"standard[1m]":{"inputTokens":120,"outputTokens":60}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let index = SessionIndex::scan(&ClaudePaths::with_home(&tmp));
+        let s = &index.projects[0].sessions[0];
+        assert!((s.stats.cost_usd - 0.06).abs() < 1e-9);
+        assert_eq!(s.stats.input_tokens, 120);
+        assert_eq!(s.stats.output_tokens, 60);
+        assert_eq!(s.stats.lines_added, 1);
+        assert_eq!(s.stats.cost_by_day.get("2026-11-24"), Some(&0.05));
     }
 
     #[test]

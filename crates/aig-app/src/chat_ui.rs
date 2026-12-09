@@ -1399,6 +1399,7 @@ mod meta_render_tests {
                 models: vec![],
                 git_branch: None,
                 modified: None,
+                stats: Default::default(),
             },
             entries: aig_core::sessions::parse_transcript_bytes(&bytes),
             folded: Default::default(),
