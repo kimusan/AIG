@@ -1153,6 +1153,8 @@ fn run_command_with_timeout(
         c.arg("-c").arg(command);
         c
     };
+    // Windows: no cmd flash for the probe.
+    crate::app::no_window(&mut cmd);
     let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1230,12 +1232,15 @@ fn run_bounded(
     args: &[&str],
     secs: u64,
 ) -> Result<std::process::Output, String> {
-    let spawned = std::process::Command::new(path)
+    let mut probe = std::process::Command::new(path);
+    probe
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
+        .stderr(std::process::Stdio::piped());
+    // Windows: no console flash for the headless probe.
+    crate::app::no_window(&mut probe);
+    let spawned = probe.spawn();
     let child = match spawned {
         Ok(c) => c,
         Err(e) => return Err(format!("cannot spawn {}: {e}", path.display())),

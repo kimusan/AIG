@@ -316,10 +316,18 @@ impl Driver {
 /// call from a background thread.
 pub fn claude_version(claude_path: Option<PathBuf>) -> Option<String> {
     let path = claude_path.or_else(aig_core::config::find_claude_cli)?;
-    let out = std::process::Command::new(path)
-        .arg("--version")
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new(path);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        // This probe runs at startup; without the flag the
+        // console-subsystem CLI (a node app behind a .cmd wrapper)
+        // flashes an empty cmd window for every check.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() {
         None

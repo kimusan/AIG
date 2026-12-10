@@ -126,6 +126,8 @@ fn http_get(url: &str) -> Result<String, String> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // Windows: no console flash for the update probe.
+    crate::app::no_window(&mut cmd);
     let spawned = cmd
         .spawn()
         .map_err(|e| format!("cannot spawn {} builder: {e}", fetcher_name()));

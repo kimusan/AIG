@@ -32,11 +32,20 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE_LIMIT: &str = "100";
 
 fn run(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new("opencode")
-        .args(args)
+    let mut cmd = Command::new("opencode");
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        // Without the flag every `opencode api` call flashes a cmd
+        // window (Windows gives each console process a fresh console).
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start `opencode`: {e}"))?;
     // Drain both pipes on threads BEFORE waiting: large responses

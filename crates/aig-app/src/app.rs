@@ -1772,6 +1772,22 @@ pub fn a11y_name(resp: &egui::Response, name: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name));
 }
 
+/// Windows: create the child without a console window. Console-subsystem
+/// programs (claude behind its .cmd wrapper, powershell, cmd itself)
+/// otherwise flash an empty terminal for every background probe — the
+/// startup version check, `claude mcp list`, the update check, … —
+/// because Windows gives each console process a fresh console. Output
+/// piping is unaffected. No-op on other platforms.
+#[cfg(windows)]
+pub(crate) fn no_window(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn no_window(_cmd: &mut std::process::Command) {}
+
 /// Open a file or directory with the system's default handler (editor
 /// for files, file manager for directories). Fire-and-forget: the
 /// handler runs detached, failures are reported by the caller.
@@ -1780,9 +1796,11 @@ pub fn open_in_system(path: &std::path::Path) -> Result<(), String> {
     let spawned = {
         // `start "" <path>` — the empty title argument is required
         // because `start` treats a quoted first argument as the title.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.display().to_string()])
-            .spawn()
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", &path.display().to_string()]);
+        // Hide the cmd wrapper itself; `start` still launches the target.
+        no_window(&mut cmd);
+        cmd.spawn()
     };
     #[cfg(not(windows))]
     let spawned = std::process::Command::new("xdg-open").arg(path).spawn();
