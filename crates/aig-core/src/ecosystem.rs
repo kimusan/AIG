@@ -20,6 +20,10 @@ pub enum Source {
     Project,
     Plugin,
     BuiltIn,
+    /// claude CLI "local" scope: stored per-project in the global state
+    /// file (`~/.claude.json` → `projects[<dir>].mcpServers`), which is
+    /// what `claude mcp add` writes by default.
+    Local,
 }
 
 impl Source {
@@ -29,6 +33,7 @@ impl Source {
             Source::Project => "project",
             Source::Plugin => "plugin",
             Source::BuiltIn => "builtin",
+            Source::Local => "local",
         }
     }
 }
@@ -158,6 +163,14 @@ impl Ecosystem {
                     }
                 }
             }
+            // Local scope — the CLI's `claude mcp add` default — lives in
+            // the global state file under projects[<dir>], a source the
+            // scans above never see.
+            for (name, raw) in local_mcp(&config.state, dir) {
+                if !eco.mcp.iter().any(|m| m.name == name) {
+                    eco.mcp.push(mcp_from_value(&name, &raw, Source::Local));
+                }
+            }
         }
 
         // Hooks: merged settings `hooks` block
@@ -196,6 +209,21 @@ impl Ecosystem {
 
         eco
     }
+}
+
+/// Local-scope MCP servers from the global state file
+/// (`~/.claude.json`): `projects[<project dir>].mcpServers`. This is
+/// where `claude mcp add` writes by default (scope "local"), keyed by
+/// the un-encoded project path.
+fn local_mcp(state: &Value, dir: &Path) -> Vec<(String, Value)> {
+    let key = dir.to_string_lossy();
+    state
+        .get("projects")
+        .and_then(|p| p.get(key.as_ref()))
+        .and_then(|p| p.get("mcpServers"))
+        .and_then(|v| v.as_object())
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
 }
 
 fn mcp_from_value(name: &str, raw: &Value, source: Source) -> McpServer {
@@ -424,5 +452,34 @@ mod tests {
         let m = mcp_from_value("y", &http, Source::User);
         assert_eq!(m.transport, "http");
         assert_eq!(m.endpoint, "https://example.com/mcp");
+    }
+
+    #[test]
+    fn mcp_local_scope_from_state() {
+        // `claude mcp add` (scope "local", the default) writes to
+        // projects[<dir>].mcpServers in ~/.claude.json — keyed by the
+        // plain project path, not the encoded form.
+        let state = serde_json::json!({
+            "projects": {
+                "/home/me/proj": {
+                    "mcpServers": {
+                        "local-srv": {"type": "stdio", "command": "npx", "args": ["-y", "s"]}
+                    }
+                },
+                "/home/me/other": {"mcpServers": {"elsewhere": {"command": "x"}}}
+            }
+        });
+        let hit = local_mcp(&state, std::path::Path::new("/home/me/proj"));
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].0, "local-srv");
+        let m = mcp_from_value(&hit[0].0, &hit[0].1, Source::Local);
+        assert_eq!(m.transport, "stdio");
+        assert!(m.endpoint.contains("npx"));
+        assert_eq!(m.source, Source::Local);
+        assert_eq!(m.source.label(), "local");
+        // Unknown project → nothing.
+        assert!(local_mcp(&state, std::path::Path::new("/nope")).is_empty());
+        // Missing sections → nothing, no panic.
+        assert!(local_mcp(&serde_json::json!({}), std::path::Path::new("/x")).is_empty());
     }
 }
