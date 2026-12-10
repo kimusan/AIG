@@ -218,7 +218,9 @@ impl Driver {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
+            // tokio::process::Command has an inherent creation_flags on
+            // Windows — no std CommandExt trait import needed (the trait
+            // import would be flagged unused there).
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
