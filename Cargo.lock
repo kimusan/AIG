@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "aig-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aig-core",
  "aig-ipc",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "aig-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "directories",
  "serde",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "aig-ipc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aig-core",
  "anyhow",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "aig-opencode"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aig-core",
  "serde",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "aig-render"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "egui",
  "pulldown-cmark",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "aig-search"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aig-core",
  "tantivy",
