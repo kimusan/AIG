@@ -2268,8 +2268,14 @@ mod tests {
         cwd: None,
     };
     use super::*;
+    // Only the /bin/cat stand-in tests need these; gating the imports
+    // keeps the module clippy-clean on Windows where those tests are
+    // compiled out.
+    #[cfg(unix)]
     use crate::chat::ChatTab;
+    #[cfg(unix)]
     use aig_ipc::DriverOptions;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     /// Both backends' mutating tools produce diff payloads: claude's
@@ -2523,6 +2529,7 @@ mod tests {
     /// input's geometry: they live BELOW the input, so a busy-state change
     /// (Send→Running…, Interrupt appearing) never resizes or moves the
     /// field the user is typing in.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
     #[test]
     fn chat_input_width_stable_across_running_state() {
         let opts = DriverOptions {

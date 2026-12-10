@@ -2946,22 +2946,45 @@ mod perm_tests {
     /// Statusline preview plumbing: captures stdout, reports non-zero
     /// exits, enforces the timeout, and strips ANSI colors. Quick commands
     /// get a generous deadline (the suite spawns dozens of processes in
-    /// parallel); the timeout case proves the bound still fires.
+    /// parallel); the timeout case proves the bound still fires. The
+    /// snippets are platform-native: the runner spawns cmd /C on Windows,
+    /// sh -c elsewhere.
     #[test]
     fn statusline_runner_and_ansi_strip() {
         let slow = std::time::Duration::from_secs(60);
-        let out = run_command_with_timeout("printf hi", "{}", slow, "test").unwrap();
-        assert_eq!(out, "hi");
+        if cfg!(windows) {
+            let out = run_command_with_timeout("echo hi", "{}", slow, "test").unwrap();
+            assert_eq!(out.trim(), "hi");
 
-        let err =
-            run_command_with_timeout("echo boom >&2; exit 3", "{}", slow, "test").unwrap_err();
-        assert!(err.contains("exit") && err.contains("boom"), "{err}");
+            let err = run_command_with_timeout("exit 3", "{}", slow, "test").unwrap_err();
+            assert!(err.contains("exit"), "{err}");
 
-        let err =
-            run_command_with_timeout("sleep 60", "{}", std::time::Duration::from_secs(1), "test")
-                .unwrap_err();
-        assert!(err.contains("timed out"), "{err}");
+            // 61 one-second ping replies stand in for `sleep 60`.
+            let err = run_command_with_timeout(
+                "ping -n 61 127.0.0.1",
+                "{}",
+                std::time::Duration::from_secs(1),
+                "test",
+            )
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+        } else {
+            let out = run_command_with_timeout("printf hi", "{}", slow, "test").unwrap();
+            assert_eq!(out.trim(), "hi");
 
+            let err =
+                run_command_with_timeout("echo boom >&2; exit 3", "{}", slow, "test").unwrap_err();
+            assert!(err.contains("exit") && err.contains("boom"), "{err}");
+
+            let err = run_command_with_timeout(
+                "sleep 60",
+                "{}",
+                std::time::Duration::from_secs(1),
+                "test",
+            )
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+        }
         assert_eq!(strip_ansi("\x1b[32mok\x1b[0m plain"), "ok plain");
         assert_eq!(strip_ansi("no escapes"), "no escapes");
     }

@@ -285,7 +285,11 @@ pub fn scan_mention_paths(root: &Path) -> Vec<String> {
             let path = e.path();
             let rel = path
                 .strip_prefix(root)
-                .map(|p| p.to_string_lossy().into_owned())
+                // Forward slashes on every platform: mentions are plain
+                // prompt text matched (and typed) as substrings, and `/`
+                // is what users type on Windows too — backslashes would
+                // never match.
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
             if rel.is_empty() {
                 continue;
