@@ -358,6 +358,9 @@ mod imp {
     fn encode(cmd: TrayCommand) -> String {
         match cmd {
             TrayCommand::Show => "show".into(),
+            // Not reachable from the menu (the icon-click handler sends
+            // Toggle directly); a stable id keeps the match exhaustive.
+            TrayCommand::Toggle => "toggle".into(),
             TrayCommand::Quit => "quit".into(),
             TrayCommand::OpenChat(id) => format!("open:{id}"),
             TrayCommand::StopChat(id) => format!("stop:{id}"),
@@ -470,7 +473,7 @@ mod imp {
                 return;
             };
             let menu = Menu::new();
-            let mut push = |menu: &Menu, label: &str, cmd: TrayCommand, enabled: bool| {
+            let push = |menu: &Menu, label: &str, cmd: TrayCommand, enabled: bool| {
                 // The id encodes the command; the MenuEvent handler decodes
                 // it back (menu ids are the only payload muda delivers).
                 let item = MenuItem::with_id(MenuId::new(encode(cmd)), label, enabled, None);
