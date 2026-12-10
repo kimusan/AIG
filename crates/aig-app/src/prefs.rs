@@ -1165,9 +1165,14 @@ fn run_command_with_timeout(
         let Some(mut stdin) = child.stdin.take() else {
             return Err("cannot write to stdin".into());
         };
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|e| format!("cannot write input: {e}"))?;
+        // A command that never reads stdin (e.g. a statusline that just
+        // prints) may exit before this write lands — a broken pipe then
+        // is normal, not an error; the captured output still counts.
+        if let Err(e) = stdin.write_all(input.as_bytes()) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(format!("cannot write input: {e}"));
+            }
+        }
     } // drop closes stdin — commands reading to EOF finish
 
     // Collect the output on a helper thread (wait_with_output needs
