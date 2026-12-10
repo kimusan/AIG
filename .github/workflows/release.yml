@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build binaries (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: x86_64-linux
+          - os: windows-latest
+            platform: x86_64-windows
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same set as ci.yml: eframe links against system X11/Wayland
+      # libraries on Linux.
+      - name: Install Linux GUI deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (release)
+        run: cargo build --release -p aig-app
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir "aig-$VERSION-x86_64-linux"
+          cp target/release/aig "aig-$VERSION-x86_64-linux/aig"
+          cp README.md "aig-$VERSION-x86_64-linux/"
+          tar czf "aig-$VERSION-x86_64-linux.tar.gz" "aig-$VERSION-x86_64-linux"
+          sha256sum "aig-$VERSION-x86_64-linux.tar.gz" > "aig-$VERSION-x86_64-linux.tar.gz.sha256"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $VERSION = $env:GITHUB_REF_NAME.Substring(1)
+          New-Item -ItemType Directory "aig-$VERSION-x86_64-windows"
+          Copy-Item target/release/aig.exe "aig-$VERSION-x86_64-windows/"
+          Copy-Item README.md "aig-$VERSION-x86_64-windows/"
+          Compress-Archive -Path "aig-$VERSION-x86_64-windows" -DestinationPath "aig-$VERSION-x86_64-windows.zip"
+          $hash = (Get-FileHash "aig-$VERSION-x86_64-windows.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  aig-$VERSION-x86_64-windows.zip" | Out-File -Encoding ascii "aig-$VERSION-x86_64-windows.zip.sha256"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aig-${{ matrix.platform }}
+          path: |
+            aig-*.tar.gz
+            aig-*.tar.gz.sha256
+            aig-*.zip
+            aig-*.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Create release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum --check ./*.sha256
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/aig-*
