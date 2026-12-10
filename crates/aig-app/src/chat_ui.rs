@@ -2268,7 +2268,7 @@ mod tests {
         cwd: None,
     };
     use super::*;
-    use crate::chat::{user_entry, ChatTab};
+    use crate::chat::ChatTab;
     use aig_ipc::DriverOptions;
     use std::path::PathBuf;
 
@@ -2333,6 +2333,7 @@ mod tests {
     #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
     #[test]
     fn composer_visible_with_long_transcript() {
+        use crate::chat::user_entry;
         // /bin/cat stands in for claude: spawns fine, exits immediately —
         // the test only exercises layout, not IPC.
         let opts = DriverOptions {

@@ -450,16 +450,14 @@ mod imp {
             // Icon clicks: left / double click shows the window.
             while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
                 match ev {
-                    TrayIconEvent::Click { button, .. }
-                        if button == tray_icon::MouseButton::Left =>
-                    {
-                        out.push(TrayCommand::Show)
-                    }
-                    TrayIconEvent::DoubleClick { button, .. }
-                        if button == tray_icon::MouseButton::Left =>
-                    {
-                        out.push(TrayCommand::Show)
-                    }
+                    TrayIconEvent::Click {
+                        button: tray_icon::MouseButton::Left,
+                        ..
+                    } => out.push(TrayCommand::Show),
+                    TrayIconEvent::DoubleClick {
+                        button: tray_icon::MouseButton::Left,
+                        ..
+                    } => out.push(TrayCommand::Show),
                     _ => {}
                 }
             }
