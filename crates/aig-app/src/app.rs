@@ -834,7 +834,25 @@ impl AigApp {
                     chat.unseen_turns = 0;
                 }
                 let cwd = chat.cwd.clone();
-                let ac_ctx = Self::ac_ctx(&self.state.ecosystem, cwd.as_deref());
+                // Live chats know the CLI's built-in slash commands
+                // (`/mcp`, `/compact`, …) from the init message — merge
+                // them into the autocomplete; a custom command with the
+                // same name keeps its richer description.
+                let mut commands = self.state.ecosystem.commands.clone();
+                for name in &chat.builtin_commands {
+                    if !commands.iter().any(|c| &c.name == name) {
+                        commands.push(aig_core::ecosystem::CommandInfo {
+                            name: name.clone(),
+                            description: String::new(),
+                            source: aig_core::ecosystem::Source::BuiltIn,
+                            path: None,
+                        });
+                    }
+                }
+                let ac_ctx = crate::autocomplete::AcCtx {
+                    commands: &commands,
+                    cwd: cwd.as_deref(),
+                };
                 chat_ui::show_chat(
                     ui,
                     &self.theme,

@@ -56,6 +56,10 @@ pub struct ChatTab {
     /// MCP servers this live session's init message reported, with
     /// their tool lists (shown in the Preferences MCP tab).
     pub mcp_servers: Vec<aig_ipc::LiveMcpServer>,
+    /// Built-in slash commands reported by the CLI in the init message
+    /// (`/mcp`, `/compact`, …). Feeds the composer autocomplete; custom
+    /// commands from the ecosystem scan take precedence by name.
+    pub builtin_commands: Vec<String>,
     /// Persistent fold state for tool cards / thinking blocks.
     pub folded: std::collections::HashSet<String>,
     /// Bookmarked entry uuids (★ gutter toggle), shared with the replay
@@ -105,6 +109,7 @@ impl ChatTab {
             attachments: Vec::new(),
             attach_error: None,
             mcp_servers: Vec::new(),
+            builtin_commands: Vec::new(),
             folded: Default::default(),
             bookmarks: Default::default(),
             notes: String::new(),
@@ -136,6 +141,15 @@ impl ChatTab {
                         self.title = format!("live · {m}");
                     }
                     self.mcp_servers = aig_ipc::events::parse_init_mcp_servers(&raw);
+                    self.builtin_commands = raw
+                        .get("slash_commands")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|s| s.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                 }
                 AppEvent::Entry(e) => {
                     if e.kind == MessageKind::Assistant || e.kind == MessageKind::User {
@@ -381,6 +395,40 @@ mod tests {
         chat.poll();
         assert!(chat.error.is_some(), "stand-in did not fail");
         assert!(chat.needs_attention, "driver error did not mark attention");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The init message's slash_commands (the CLI's built-ins, incl.
+    /// `/mcp`, `/compact`, …) are captured for the composer autocomplete.
+    #[cfg(unix)] // needs a unix shell script stand-in for claude
+    #[test]
+    fn poll_captures_builtin_slash_commands() {
+        let dir = std::env::temp_dir().join(format!("aig-init-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("init.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"m\",\
+             \"slash_commands\":[\"mcp\",\"compact\",\"custom-one\"],\"mcp_servers\":[]}'\n\
+             echo '{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0}'\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = DriverOptions {
+            claude_path: Some(script),
+            ..Default::default()
+        };
+        let mut chat = ChatTab::start(opts, "init-chat".into()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        chat.poll();
+        assert_eq!(chat.session_id.as_deref(), Some("s1"));
+        assert_eq!(chat.builtin_commands, vec!["mcp", "compact", "custom-one"]);
+        // An init without the field degrades to an empty list.
+        assert!(chat.mcp_servers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
