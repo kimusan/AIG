@@ -2263,6 +2263,9 @@ fn strip_fence(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     /// Empty autocomplete context: most tests don't exercise the popup.
+    /// Only the /bin/cat stand-in tests use it, so it's unix-gated with
+    /// them (dead code on Windows otherwise).
+    #[cfg(unix)]
     static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
         commands: &[],
         cwd: None,
