@@ -2634,25 +2634,31 @@ mod tests {
         for (enc, sid, cwd) in [("alpha-enc", "s-a", &proj_a), ("beta-enc", "s-b", &proj_b)] {
             let dir = home.join(".claude/projects").join(enc);
             fs::create_dir_all(&dir).unwrap();
-            fs::write(
-                dir.join(format!("{sid}.jsonl")),
-                format!(
-                    concat!(
-                        r#"{{"type":"user","sessionId":"{sid}","uuid":"u1","cwd":"{cwd}","message":{{"role":"user","content":"q"}}}}"#,
-                        "\n",
-                    ),
-                    sid = sid,
-                    cwd = cwd.display(),
-                ),
-            )
-            .unwrap();
+            // serde_json builds the line so the cwd path is properly
+            // escaped on every platform (backslashes on Windows).
+            let line = serde_json::json!({
+                "type": "user",
+                "sessionId": sid,
+                "uuid": "u1",
+                "cwd": cwd,
+                "message": {"role": "user", "content": "q"},
+            });
+            fs::write(dir.join(format!("{sid}.jsonl")), format!("{line}\n")).unwrap();
         }
+        // claude.json keys project entries by the plain project path —
+        // same escaping concern, so build it with serde_json too.
+        let mut projects = serde_json::Map::new();
+        projects.insert(
+            proj_b.display().to_string(),
+            serde_json::json!({
+                "mcpServers": {
+                    "outlook-classic": {"type": "stdio", "command": "npx", "args": ["-y", "s"]}
+                }
+            }),
+        );
         fs::write(
             home.join(".claude.json"),
-            format!(
-                r#"{{"projects":{{"{beta}":{{"mcpServers":{{"outlook-classic":{{"type":"stdio","command":"npx","args":["-y","s"]}}}}}}}}}}"#,
-                beta = proj_b.display(),
-            ),
+            serde_json::json!({ "projects": projects }).to_string(),
         )
         .unwrap();
         (home, proj_a, proj_b)
