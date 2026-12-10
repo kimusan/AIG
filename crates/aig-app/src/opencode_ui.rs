@@ -45,14 +45,12 @@ pub fn take() -> Option<Result<Vec<ProjectInfo>, String>> {
 /// on PATH) is reported as a quiet Ok(vec![]).
 pub fn spawn_scan(ctx: egui::Context) {
     std::thread::spawn(move || {
-        let result = match aig_opencode::list_sessions() {
-            Err(e) if e.contains("could not start") => Ok(Vec::new()),
-            Err(e) => Err(e),
-            Ok(sessions) => match aig_opencode::list_projects() {
-                Ok(projects) => Ok(aig_opencode::group_projects(&sessions, &projects)),
-                Err(e) => Err(e),
-            },
-        };
+        // A missing CLI is surfaced (not swallowed): the sidebar renders
+        // the dedicated "install the CLI" note for it.
+        let result = aig_opencode::list_sessions().and_then(|sessions| {
+            aig_opencode::list_projects()
+                .map(|projects| aig_opencode::group_projects(&sessions, &projects))
+        });
         set(result);
         ctx.request_repaint();
     });

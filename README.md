@@ -68,10 +68,14 @@ AIG talks to two CLI ecosystems, each optional:
 - **claude** — the `claude` binary on `PATH`. Autodetected at startup;
   live chat is disabled with a notice when missing. Sessions are read
   from `~/.claude/projects/` exactly as the CLI writes them.
-- **opencode** — the `opencode` binary on `PATH` (its shared background
+- **opencode** — the `opencode` CLI on `PATH` (its shared background
   service is used through `opencode api`, exactly like the TUI does).
   Sessions, prompts, permissions, and the whole ecosystem go through the
-  documented HTTP API; no credentials are ever handled by AIG.
+  documented HTTP API; no credentials are ever handled by AIG. Note:
+  the CLI itself must be installed and on PATH — the opencode **desktop
+  app alone is not enough**, because AIG discovers the background
+  service through the CLI. Installing the CLI attaches it to the same
+  shared service (and the same sessions) the desktop app uses.
 
 ## Features
 

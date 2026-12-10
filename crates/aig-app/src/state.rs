@@ -761,16 +761,13 @@ impl AigState {
     }
 
     /// Apply a finished background opencode ecosystem fetch (from
-    /// [`crate::opencode_ui`]). "Could not start `opencode`" is quiet
-    /// (nothing installed): the tabs render empty rather than erroring.
+    /// [`crate::opencode_ui`]). Errors (including a missing CLI — the
+    /// opencode section renders the dedicated note for that) are stored
+    /// and shown; nothing is swallowed.
     pub fn apply_oc_ecosystem(&mut self, result: Result<OcEcosystem, String>) {
         match result {
             Ok(eco) => {
                 self.oc_eco = eco;
-                self.oc_eco_error = None;
-            }
-            Err(e) if e.contains("could not start") => {
-                self.oc_eco = OcEcosystem::default();
                 self.oc_eco_error = None;
             }
             Err(e) => {
@@ -1725,9 +1722,13 @@ mod tests {
         assert!(state.oc_eco.agents.is_empty());
         assert_eq!(state.oc_eco_error.as_deref(), Some("service exploded"));
 
-        // "opencode not installed" is quiet by design.
+        // A missing CLI is stored like any error: the sidebar/prefs
+        // renderers show the dedicated install-the-CLI note for it.
         state.apply_oc_ecosystem(Err("could not start `opencode`".into()));
-        assert!(state.oc_eco_error.is_none());
+        assert_eq!(
+            state.oc_eco_error.as_deref(),
+            Some("could not start `opencode`")
+        );
 
         fs::remove_dir_all(&home).ok();
     }

@@ -481,6 +481,25 @@ impl Strings {
         }
     }
 
+    /// The note shown in the sidebar and the opencode Preferences
+    /// section when the `opencode` CLI binary itself is missing: AIG
+    /// reaches opencode's shared background service through the CLI, so
+    /// a desktop-app-only install is invisible to AIG.
+    pub fn oc_cli_missing(&self) -> String {
+        match self.lang {
+            Lang::Ko => {
+                "opencode CLI를 PATH에서 찾을 수 없습니다. AIG는 opencode의 공유 백그라운드 \
+                서비스에 CLI를 통해 접속합니다 — 데스크톱 앱만 설치되어 있으면 AIG에서 보이지 \
+                않습니다. opencode CLI를 설치하면 세션이 나타납니다."
+                    .into()
+            }
+            _ => "The opencode CLI was not found on PATH. AIG reaches opencode's shared \
+                background service through the CLI, so a desktop-app-only install is \
+                invisible to AIG — install the opencode CLI and its sessions will appear."
+                .into(),
+        }
+    }
+
     /// Top-bar message when an opencode session's messages could not be
     /// loaded for the viewer.
     pub fn opencode_load_failed(&self, err: &str) -> String {

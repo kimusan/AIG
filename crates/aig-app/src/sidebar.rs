@@ -123,11 +123,14 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 project_group(ui, &ctx, project, &mut events);
             }
             if let Some(err) = &state.opencode_error {
-                ui.label(
-                    RichText::new(t.opencode_scan_failed(err))
-                        .small()
-                        .color(theme.text_faint),
-                );
+                // A missing CLI gets its own actionable note instead of
+                // the raw spawn error.
+                let note = if err.contains("could not start") {
+                    t.oc_cli_missing()
+                } else {
+                    t.opencode_scan_failed(err)
+                };
+                ui.label(RichText::new(note).small().color(theme.text_faint));
             }
         }
     });

@@ -1851,7 +1851,14 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     }
     let t = state.t();
     if let Some(err) = &state.oc_eco_error {
-        ui.label(RichText::new(t.oc_error(err)).small().color(theme.warning));
+        // A missing CLI gets its own actionable note instead of the raw
+        // spawn error.
+        let note = if err.contains("could not start") {
+            t.oc_cli_missing()
+        } else {
+            t.oc_error(err)
+        };
+        ui.label(RichText::new(note).small().color(theme.warning));
         ui.add_space(4.0);
     }
     match state.prefs_tab {
