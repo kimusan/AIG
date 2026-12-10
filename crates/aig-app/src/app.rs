@@ -224,6 +224,11 @@ impl AigApp {
     /// overlays. Split from `eframe::App::update` so tests can drive the
     /// real panel structure headlessly.
     fn run(&mut self, ctx: &egui::Context) {
+        // Opening a session (or live chat) in another project must rescan
+        // the per-project config + ecosystem — local-scope MCP servers
+        // are keyed by project dir. A no-op unless the project changed.
+        self.state.sync_ecosystem_project();
+
         // Session file watcher: rescan when writes have been quiet.
         if let Some(w) = &self.watcher {
             if w.take_dirty() {

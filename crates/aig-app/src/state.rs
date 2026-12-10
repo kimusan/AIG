@@ -442,6 +442,11 @@ pub struct AigState {
     pub oc_eco_last: Option<std::time::Instant>,
     pub claude_version: Option<String>,
     pub claude_found: bool,
+    /// The project directory the last config + ecosystem scan ran
+    /// against; divergence from [`AigState::active_project_path`] (the
+    /// user opened a session elsewhere) triggers a rescan — local-scope
+    /// MCP servers live in `~/.claude.json` keyed by project dir.
+    pub eco_project: Option<std::path::PathBuf>,
     /// Opt-in update check on startup (roadmap 31); persisted in
     /// AppConfig as `checkUpdates`.
     pub check_updates: bool,
@@ -716,6 +721,7 @@ impl AigState {
         let project = self.active_project_path();
         self.config = ConfigSnapshot::load(&self.paths, project.as_deref());
         self.ecosystem = Ecosystem::scan(&self.paths, project.as_deref(), &self.config);
+        self.eco_project = project;
         if self.claude_version.is_none() {
             self.claude_found = aig_core::config::find_claude_cli().is_some();
             // Version detection spawns a process; do it off the UI thread later.
@@ -780,12 +786,50 @@ impl AigState {
         self.update_oc_ctx_limits();
     }
 
+    /// The project the user is currently looking at. Drives the
+    /// per-project config + ecosystem scan (local-scope MCP servers are
+    /// keyed by project dir in `~/.claude.json`). The OPEN view wins —
+    /// its live chat's cwd, then the open session's project — so the
+    /// scan reflects what's on screen, not whichever project happens to
+    /// sort first in the index. With nothing open, the first known
+    /// project that still exists on disk.
     pub fn active_project_path(&self) -> Option<PathBuf> {
+        if let Some(p) = self
+            .active_chat
+            .and_then(|ci| self.chats.get(ci))
+            .and_then(|c| c.cwd.as_ref())
+            .filter(|p| p.is_dir())
+        {
+            return Some(p.clone());
+        }
+        if let Some(p) = self
+            .active_session
+            .and_then(|si| self.open_sessions.get(si))
+            .and_then(|s| s.summary.project_path.as_ref())
+            .filter(|p| p.is_dir())
+        {
+            return Some(p.clone());
+        }
         self.index
             .projects
             .iter()
             .map(|p| p.path.clone())
             .find(|p| p.is_dir())
+    }
+
+    /// Re-run the per-project config + ecosystem scan when the project
+    /// the user is looking at changed since the last one (opening a
+    /// session in another project must surface that project's
+    /// local-scope MCP servers, project commands, …). Cheap when
+    /// unchanged: a path comparison; called from the update loop every
+    /// frame.
+    pub fn sync_ecosystem_project(&mut self) {
+        let project = self.active_project_path();
+        if project != self.eco_project {
+            self.eco_project = project.clone();
+            self.config = ConfigSnapshot::load(&self.paths, project.as_deref());
+            self.ecosystem = Ecosystem::scan(&self.paths, project.as_deref(), &self.config);
+        }
     }
 
     pub fn open_session(&mut self, summary: aig_core::SessionSummary) {
@@ -2564,5 +2608,113 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A temp home with two REAL project dirs and one session in each
+    /// (project identity comes from the transcript's `cwd` field), plus
+    /// a local-scope MCP server registered for the "beta" project in
+    /// `~/.claude.json` — the shape `claude mcp add` writes.
+    fn fixture_two_projects() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "aig-two-projects-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let proj_a = home.join("work/alpha");
+        let proj_b = home.join("work/beta");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        for (enc, sid, cwd) in [("alpha-enc", "s-a", &proj_a), ("beta-enc", "s-b", &proj_b)] {
+            let dir = home.join(".claude/projects").join(enc);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("{sid}.jsonl")),
+                format!(
+                    concat!(
+                        r#"{{"type":"user","sessionId":"{sid}","uuid":"u1","cwd":"{cwd}","message":{{"role":"user","content":"q"}}}}"#,
+                        "\n",
+                    ),
+                    sid = sid,
+                    cwd = cwd.display(),
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            home.join(".claude.json"),
+            format!(
+                r#"{{"projects":{{"{beta}":{{"mcpServers":{{"outlook-classic":{{"type":"stdio","command":"npx","args":["-y","s"]}}}}}}}}}}"#,
+                beta = proj_b.display(),
+            ),
+        )
+        .unwrap();
+        (home, proj_a, proj_b)
+    }
+
+    /// The per-project scan follows the OPEN view: opening a session in
+    /// beta must switch `active_project_path` to beta (not whichever
+    /// project sorts first) and the next ecosystem sync must surface
+    /// beta's local-scope MCP server.
+    #[test]
+    fn ecosystem_scan_follows_open_session_project() {
+        let (home, proj_a, proj_b) = fixture_two_projects();
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            ..Default::default()
+        };
+        state.refresh();
+        let session_of = |state: &AigState, id: &str| {
+            state
+                .index
+                .projects
+                .iter()
+                .flat_map(|p| p.sessions.iter())
+                .find(|s| s.session_id == id)
+                .expect("fixture session in the index")
+                .clone()
+        };
+
+        // Open alpha: the scan follows the open view, so beta's
+        // local-scope server must NOT be visible.
+        state.open_session(session_of(&state, "s-a"));
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some(proj_a.as_path())
+        );
+        state.sync_ecosystem_project();
+        assert_eq!(state.eco_project.as_deref(), Some(proj_a.as_path()));
+        assert!(
+            !state
+                .ecosystem
+                .mcp
+                .iter()
+                .any(|m| m.name == "outlook-classic"),
+            "beta's local server must not leak into alpha's scan"
+        );
+
+        // Open beta: the sync notices the project change and rescans —
+        // the local-scope server appears.
+        state.open_session(session_of(&state, "s-b"));
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some(proj_b.as_path())
+        );
+        state.sync_ecosystem_project();
+        let server = state
+            .ecosystem
+            .mcp
+            .iter()
+            .find(|m| m.name == "outlook-classic")
+            .expect("local-scope server visible once its project is open");
+        assert_eq!(server.source, aig_core::ecosystem::Source::Local);
+        // Unchanged project → no rescan (the tracked path matches).
+        let before: Vec<String> = state.ecosystem.mcp.iter().map(|m| m.name.clone()).collect();
+        state.sync_ecosystem_project();
+        let after: Vec<String> = state.ecosystem.mcp.iter().map(|m| m.name.clone()).collect();
+        assert_eq!(after, before);
+
+        fs::remove_dir_all(&home).ok();
     }
 }
