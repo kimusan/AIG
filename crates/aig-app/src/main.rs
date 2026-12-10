@@ -8,6 +8,7 @@
 mod annotation_store;
 mod app;
 mod app_config;
+mod app_icon;
 mod autocomplete;
 mod chat;
 mod chat_ui;
@@ -30,7 +31,8 @@ fn main() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_title("AIG — claude code GUI"),
+            .with_title("AIG — claude code GUI")
+            .with_icon(app_icon::icon_data()),
         ..Default::default()
     };
 
