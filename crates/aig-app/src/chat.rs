@@ -81,6 +81,34 @@ pub struct ChatTab {
     pub detached: bool,
 }
 
+/// Built-in slash commands offered in replayed session views, where no
+/// init message exists to report the CLI's actual list. Conservative —
+/// core commands only, verified against the claude CLI's init message
+/// (2.1.341); the first live chat replaces this with the authoritative
+/// CLI-reported list (see `AigState::builtin_commands`).
+pub const FALLBACK_BUILTIN_COMMANDS: &[&str] = &[
+    "agents",
+    "autocompact",
+    "clear",
+    "color",
+    "compact",
+    "config",
+    "context",
+    "doctor",
+    "effort",
+    "fast",
+    "focus",
+    "init",
+    "insights",
+    "mcp",
+    "model",
+    "output-style",
+    "recap",
+    "rename",
+    "security-review",
+    "usage",
+];
+
 impl ChatTab {
     pub fn start(opts: DriverOptions, title: String) -> anyhow::Result<Self> {
         let cwd = opts.cwd.clone();
@@ -735,5 +763,33 @@ mod tests {
         assert_eq!(content[1]["source"]["media_type"], "image/png");
         assert_eq!(content[1]["source"]["data"], "aGk=");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The session-view fallback list is well-formed: bare command
+    /// names (no slash, no description payload), unique, and containing
+    /// the ones users actually reach for.
+    #[test]
+    fn fallback_builtin_commands_are_well_formed() {
+        for name in FALLBACK_BUILTIN_COMMANDS {
+            assert!(!name.is_empty(), "empty command name");
+            assert!(
+                !name.contains('/'),
+                "names are bare, not /-prefixed: {name}"
+            );
+        }
+        let mut sorted = FALLBACK_BUILTIN_COMMANDS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            FALLBACK_BUILTIN_COMMANDS.len(),
+            "duplicate names in the fallback list"
+        );
+        for expected in ["mcp", "compact", "model", "clear"] {
+            assert!(
+                FALLBACK_BUILTIN_COMMANDS.contains(&expected),
+                "/{expected} missing from the fallback list"
+            );
+        }
     }
 }

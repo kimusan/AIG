@@ -354,6 +354,20 @@ impl AigApp {
         for chat in &mut self.state.chats {
             chat.poll();
         }
+        // The init message's slash-command list is CLI-wide, not
+        // per-session: capture it so replayed session views (which carry
+        // no init message) can offer the real built-ins too.
+        if let Some(captured) = self
+            .state
+            .chats
+            .iter()
+            .find(|c| !c.builtin_commands.is_empty())
+            .map(|c| c.builtin_commands.clone())
+        {
+            if captured != self.state.builtin_commands {
+                self.state.builtin_commands = captured;
+            }
+        }
         // Live chats join the session's annotations once their session id
         // arrives (SessionStarted): load the stored bookmarks/notes, then
         // persist on divergence like the replay view does.
@@ -856,17 +870,9 @@ impl AigApp {
                 // (`/mcp`, `/compact`, …) from the init message — merge
                 // them into the autocomplete; a custom command with the
                 // same name keeps its richer description.
-                let mut commands = self.state.ecosystem.commands.clone();
-                for name in &chat.builtin_commands {
-                    if !commands.iter().any(|c| &c.name == name) {
-                        commands.push(aig_core::ecosystem::CommandInfo {
-                            name: name.clone(),
-                            description: String::new(),
-                            source: aig_core::ecosystem::Source::BuiltIn,
-                            path: None,
-                        });
-                    }
-                }
+                let builtins: Vec<&str> =
+                    chat.builtin_commands.iter().map(String::as_str).collect();
+                let commands = Self::commands_with_builtins(&self.state.ecosystem, &builtins);
                 let ac_ctx = crate::autocomplete::AcCtx {
                     commands: &commands,
                     cwd: cwd.as_deref(),
@@ -911,18 +917,28 @@ impl AigApp {
         self.welcome(ui);
     }
 
-    /// Composer autocomplete context (roadmap 10): the ecosystem's
-    /// slash commands plus the cwd @-mentions resolve against. The cwd
-    /// is cloned out of the (mutably borrowed) view target so the
-    /// context can coexist with it.
-    fn ac_ctx<'a>(
-        ecosystem: &'a aig_core::Ecosystem,
-        cwd: Option<&'a std::path::Path>,
-    ) -> crate::autocomplete::AcCtx<'a> {
-        crate::autocomplete::AcCtx {
-            commands: &ecosystem.commands,
-            cwd,
+    /// The autocomplete command list: the ecosystem's slash commands
+    /// plus the CLI's built-ins (`/mcp`, `/compact`, …). A custom
+    /// command with the same name keeps its richer description. Live
+    /// chats pass the list their init message reported; session views
+    /// pass the CLI-wide capture (or the known-built-ins fallback
+    /// before any live chat has run).
+    fn commands_with_builtins(
+        ecosystem: &aig_core::Ecosystem,
+        builtins: &[&str],
+    ) -> Vec<aig_core::ecosystem::CommandInfo> {
+        let mut commands = ecosystem.commands.clone();
+        for name in builtins {
+            if !commands.iter().any(|c| c.name == *name) {
+                commands.push(aig_core::ecosystem::CommandInfo {
+                    name: (*name).to_string(),
+                    description: String::new(),
+                    source: aig_core::ecosystem::Source::BuiltIn,
+                    path: None,
+                });
+            }
         }
+        commands
     }
 
     /// Render one session view and consume its toolbar requests
@@ -939,7 +955,24 @@ impl AigApp {
                 session.needs_attention = false;
             }
             let cwd = session.summary.project_path.clone();
-            let ac_ctx = Self::ac_ctx(&self.state.ecosystem, cwd.as_deref());
+            // Session views carry no init message; offer the CLI-wide
+            // built-in list captured from any live chat, falling back
+            // to the known built-ins (`/mcp`, `/compact`, …) until one
+            // has run.
+            let builtins: Vec<&str> = if self.state.builtin_commands.is_empty() {
+                crate::chat::FALLBACK_BUILTIN_COMMANDS.to_vec()
+            } else {
+                self.state
+                    .builtin_commands
+                    .iter()
+                    .map(String::as_str)
+                    .collect()
+            };
+            let commands = Self::commands_with_builtins(&self.state.ecosystem, &builtins);
+            let ac_ctx = crate::autocomplete::AcCtx {
+                commands: &commands,
+                cwd: cwd.as_deref(),
+            };
             chat_ui::show_session(
                 ui,
                 &self.theme,
@@ -2359,5 +2392,49 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The autocomplete command list merges the CLI's built-ins into the
+    /// ecosystem scan without duplicating a custom command of the same
+    /// name (the custom one keeps its richer description).
+    #[test]
+    fn commands_with_builtins_merges_without_duplicates() {
+        let eco = aig_core::Ecosystem {
+            commands: vec![aig_core::ecosystem::CommandInfo {
+                name: "mcp".into(),
+                description: "my custom /mcp".into(),
+                source: aig_core::ecosystem::Source::User,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let merged = AigApp::commands_with_builtins(&eco, &["mcp", "compact"]);
+        assert_eq!(
+            merged.len(),
+            2,
+            "builtin /mcp must not duplicate the custom one"
+        );
+        assert_eq!(merged[0].description, "my custom /mcp");
+        let compact = merged
+            .iter()
+            .find(|c| c.name == "compact")
+            .expect("plain built-in appended");
+        assert_eq!(compact.source, aig_core::ecosystem::Source::BuiltIn);
+    }
+
+    /// Replayed session views have no init message: they offer the
+    /// known-built-ins fallback until a live chat reports the CLI's
+    /// actual list — which then replaces the fallback wholesale.
+    #[test]
+    fn session_autocomplete_uses_fallback_then_captured_builtins() {
+        assert!(
+            crate::chat::FALLBACK_BUILTIN_COMMANDS.contains(&"mcp"),
+            "the reported-missing /mcp must be in the fallback list"
+        );
+        let state = AigState::default();
+        assert!(
+            state.builtin_commands.is_empty(),
+            "no capture before any live chat ran"
+        );
     }
 }

@@ -442,6 +442,11 @@ pub struct AigState {
     pub oc_eco_last: Option<std::time::Instant>,
     pub claude_version: Option<String>,
     pub claude_found: bool,
+    /// The CLI's built-in slash commands (`/mcp`, `/compact`, …) —
+    /// CLI-wide, not per-session. Captured from the first live chat's
+    /// init message; until then, session-view autocomplete falls back
+    /// to [`crate::chat::FALLBACK_BUILTIN_COMMANDS`].
+    pub builtin_commands: Vec<String>,
     /// The project directory the last config + ecosystem scan ran
     /// against; divergence from [`AigState::active_project_path`] (the
     /// user opened a session elsewhere) triggers a rescan — local-scope
