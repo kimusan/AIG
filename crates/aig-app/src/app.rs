@@ -140,6 +140,17 @@ impl AigApp {
         for cmd in tray.poll() {
             match cmd {
                 crate::tray::TrayCommand::Show => self.show_from_tray(ctx),
+                // Left-click on the tray icon: flip visibility — hide an
+                // open window, bring a hidden one back (the tray is the
+                // only way back in once close-to-tray hid it).
+                crate::tray::TrayCommand::Toggle => {
+                    if self.hidden_in_tray {
+                        self.show_from_tray(ctx);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.hidden_in_tray = true;
+                    }
+                }
                 crate::tray::TrayCommand::Quit => {
                     self.quitting = true;
                     for chat in &mut self.state.chats {
@@ -174,9 +185,11 @@ impl AigApp {
 impl eframe::App for AigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // System tray (roadmap 26): started here (and only here — tests
-        // drive `run()` directly and must not spawn DBus services).
+        // drive `run()` directly and must not spawn DBus services). The
+        // egui Context goes in: on Windows the tray's event handlers
+        // need it to wake this loop when the window is hidden.
         if self.tray.is_none() {
-            self.tray = Some(crate::tray::Tray::start());
+            self.tray = Some(crate::tray::Tray::start(ctx));
         }
         self.tray_tick(ctx);
 

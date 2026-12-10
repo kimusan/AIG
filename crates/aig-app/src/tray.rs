@@ -11,7 +11,12 @@
 //!
 //! The controller is deliberately simple: the app pushes a session
 //! snapshot every frame (a no-op when unchanged) and polls commands
-//! (Show / Quit / Open / Stop) back, mirroring the search-worker pattern.
+//! (Show / Toggle / Quit / Open / Stop) back, mirroring the
+//! search-worker pattern. On Windows the crate's event handlers (not
+//! channels) forward icon clicks and menu picks onto that command
+//! channel and nudge the egui loop awake — tray events arrive through
+//! the main-thread window procedure, which the egui loop otherwise
+//! only notices on its next frame for unrelated reasons.
 
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -28,8 +33,11 @@ pub struct TraySession {
 /// Actions the tray user picked; drained by the app each frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
-    /// Left-click on the icon / "Show AIG": un-hide and focus the window.
+    /// "Show AIG": un-hide and focus the window.
     Show,
+    /// Left-click on the icon: flip the window's visibility — hide an
+    /// open window, bring a hidden one back.
+    Toggle,
     /// "Quit": stop every driver and exit (even while hidden in tray).
     Quit,
     /// Re-attach a background session as a tab.
@@ -105,12 +113,15 @@ impl Tray {
     /// Start the platform backend. On Linux this spawns the ksni service
     /// on a helper thread (its result lands in `status` a moment later);
     /// on Windows the icon is created directly (the eframe message pump
-    /// serves it).
-    pub fn start() -> Self {
+    /// serves it) and `ctx` is kept so tray clicks — which arrive through
+    /// the main-thread window procedure, not the egui loop — can wake
+    /// that loop; without the repaint nudge the commands would sit
+    /// undrained until the next frame for unrelated reasons.
+    pub fn start(ctx: &egui::Context) -> Self {
         let (tx, commands_rx) = mpsc::channel();
         let sessions = Arc::new(Mutex::new(Vec::new()));
         let status = Arc::new(Mutex::new(TrayStatus::Starting));
-        let inner = TrayInner::new(&tx, &sessions, &status);
+        let inner = TrayInner::new(&tx, ctx, &sessions, &status);
         Self {
             sessions,
             commands_rx,
@@ -149,12 +160,6 @@ impl Tray {
     }
 }
 
-impl Default for Tray {
-    fn default() -> Self {
-        Self::start()
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Linux: ksni (DBus StatusNotifierItem)
 // ---------------------------------------------------------------------------
@@ -173,9 +178,14 @@ mod imp {
         fn id(&self) -> String {
             "aig".into()
         }
-
         fn title(&self) -> String {
             "AIG".into()
+        }
+
+        /// Left-click toggles the window, mirroring the Windows backend
+        /// (close-to-tray needs a way back in).
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = self.commands.send(TrayCommand::Toggle);
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -206,11 +216,6 @@ mod imp {
                 },
                 ..Default::default()
             }
-        }
-
-        /// Left click: show the main window.
-        fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = self.commands.send(TrayCommand::Show);
         }
 
         fn menu(&self) -> Vec<ksni::menu::MenuItem<Self>> {
@@ -318,6 +323,7 @@ struct TrayInner {
 impl TrayInner {
     fn new(
         tx: &mpsc::Sender<TrayCommand>,
+        _ctx: &egui::Context,
         sessions: &Arc<Mutex<Vec<TraySession>>>,
         status: &Arc<Mutex<TrayStatus>>,
     ) -> Self {
@@ -347,8 +353,6 @@ mod imp {
 
     pub struct Backend {
         tray: Option<TrayIcon>,
-        menu_ids: Vec<(String, TrayCommand)>,
-        last_sessions: Vec<TraySession>,
     }
 
     fn encode(cmd: TrayCommand) -> String {
@@ -360,8 +364,30 @@ mod imp {
         }
     }
 
+    /// Reverse of [`encode`]: menu ids carry their command (the disabled
+    /// placeholder and unknown ids decode to None).
+    fn decode(id: &str) -> Option<TrayCommand> {
+        match id {
+            "show" => Some(TrayCommand::Show),
+            "quit" => Some(TrayCommand::Quit),
+            _ => id
+                .strip_prefix("open:")
+                .and_then(|n| n.parse().ok())
+                .map(TrayCommand::OpenChat)
+                .or_else(|| {
+                    id.strip_prefix("stop:")
+                        .and_then(|n| n.parse().ok())
+                        .map(TrayCommand::StopChat)
+                }),
+        }
+    }
+
     impl Backend {
-        pub fn new(status: &Arc<Mutex<TrayStatus>>) -> Self {
+        pub fn new(
+            commands: &mpsc::Sender<TrayCommand>,
+            status: &Arc<Mutex<TrayStatus>>,
+            ctx: &egui::Context,
+        ) -> Self {
             let size = 32;
             let rgba: Vec<u8> = icon_pixels(size)
                 .into_iter()
@@ -376,30 +402,64 @@ mod imp {
                     .build()
                 {
                     Ok(tray) => {
+                        // tray-icon delivers events from its own main-thread
+                        // window procedure — the egui loop only drains them
+                        // on its next frame, and while a handler is set the
+                        // crate's channel delivery is DISABLED. So route
+                        // both event kinds through handlers: decode to a
+                        // TrayCommand, send it on the app's channel, and
+                        // request a repaint so the loop wakes to drain it
+                        // (without that nudge, clicks while the window is
+                        // hidden would sit unnoticed until some unrelated
+                        // frame).
+                        let tx = commands.clone();
+                        let ctx_clicks = ctx.clone();
+                        TrayIconEvent::set_event_handler(Some(move |ev| {
+                            // Left single/double click toggles the window
+                            // (button state is ignored: the Up event after
+                            // a click must not double-toggle).
+                            let toggle = matches!(
+                                ev,
+                                TrayIconEvent::Click {
+                                    button: tray_icon::MouseButton::Left,
+                                    ..
+                                } | TrayIconEvent::DoubleClick {
+                                    button: tray_icon::MouseButton::Left,
+                                    ..
+                                }
+                            );
+                            if toggle {
+                                let _ = tx.send(TrayCommand::Toggle);
+                            }
+                            ctx_clicks.request_repaint();
+                        }));
+                        let tx = commands.clone();
+                        let ctx_menus = ctx.clone();
+                        MenuEvent::set_event_handler(Some(Arc::new(move |ev| {
+                            if let Some(cmd) = decode(&ev.id.0) {
+                                let _ = tx.send(cmd);
+                            }
+                            ctx_menus.request_repaint();
+                        })));
+
                         *status.lock().expect("tray status lock") = TrayStatus::Active;
-                        Backend {
-                            tray: Some(tray),
-                            menu_ids: Vec::new(),
-                            last_sessions: Vec::new(),
-                        }
+                        let mut backend = Backend { tray: Some(tray) };
+                        // Attach the initial menu right away: right-click
+                        // shows nothing until a menu is set, and the
+                        // session snapshot only rebuilds it on CHANGE —
+                        // the empty→empty startup sync never would.
+                        backend.refresh(&[]);
+                        backend
                     }
                     Err(e) => {
                         *status.lock().expect("tray status lock") =
                             TrayStatus::Unavailable(e.to_string());
-                        Backend {
-                            tray: None,
-                            menu_ids: Vec::new(),
-                            last_sessions: Vec::new(),
-                        }
+                        Backend { tray: None }
                     }
                 },
                 Err(e) => {
                     *status.lock().expect("tray status lock") = TrayStatus::Unavailable(e);
-                    Backend {
-                        tray: None,
-                        menu_ids: Vec::new(),
-                        last_sessions: Vec::new(),
-                    }
+                    Backend { tray: None }
                 }
             }
         }
@@ -409,14 +469,12 @@ mod imp {
             let Some(tray) = &self.tray else {
                 return;
             };
-            self.last_sessions = sessions.to_vec();
-            let mut menu_ids = Vec::new();
             let menu = Menu::new();
             let mut push = |menu: &Menu, label: &str, cmd: TrayCommand, enabled: bool| {
-                let id = encode(cmd);
-                let item = MenuItem::with_id(MenuId::new(id.clone()), label, enabled, None);
+                // The id encodes the command; the MenuEvent handler decodes
+                // it back (menu ids are the only payload muda delivers).
+                let item = MenuItem::with_id(MenuId::new(encode(cmd)), label, enabled, None);
                 let _ = menu.append(&item);
-                menu_ids.push((id, cmd));
             };
             push(&menu, "Show AIG", TrayCommand::Show, true);
             let _ = menu.append(&PredefinedMenuItem::separator());
@@ -435,33 +493,30 @@ mod imp {
             }
             let _ = menu.append(&PredefinedMenuItem::separator());
             push(&menu, "Quit", TrayCommand::Quit, true);
-            self.menu_ids = menu_ids;
             tray.set_menu(Some(Box::new(menu)));
         }
+    }
 
-        pub fn poll(&mut self) -> Vec<TrayCommand> {
-            let mut out = Vec::new();
-            // Menu picks.
-            while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                if let Some((_, cmd)) = self.menu_ids.iter().find(|(id, _)| *id == ev.id.0) {
-                    out.push(*cmd);
-                }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Menu ids are the only payload the MenuEvent handler receives;
+        /// every command must survive the encode → decode round trip,
+        /// and unknown/placeholder ids must decode to None.
+        #[test]
+        fn menu_ids_round_trip() {
+            for cmd in [
+                TrayCommand::Show,
+                TrayCommand::Quit,
+                TrayCommand::OpenChat(7),
+                TrayCommand::StopChat(4242),
+            ] {
+                assert_eq!(decode(&encode(cmd)), Some(cmd), "{cmd:?}");
             }
-            // Icon clicks: left / double click shows the window.
-            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                match ev {
-                    TrayIconEvent::Click {
-                        button: tray_icon::MouseButton::Left,
-                        ..
-                    } => out.push(TrayCommand::Show),
-                    TrayIconEvent::DoubleClick {
-                        button: tray_icon::MouseButton::Left,
-                        ..
-                    } => out.push(TrayCommand::Show),
-                    _ => {}
-                }
-            }
-            out
+            assert_eq!(decode("no background sessions"), None);
+            assert_eq!(decode("open:not-a-number"), None);
+            assert_eq!(decode(""), None);
         }
     }
 }
@@ -475,11 +530,15 @@ struct TrayInner {
 #[cfg(target_os = "windows")]
 impl TrayInner {
     fn new(
-        _tx: &mpsc::Sender<TrayCommand>,
+        tx: &mpsc::Sender<TrayCommand>,
+        ctx: &egui::Context,
         sessions: &Arc<Mutex<Vec<TraySession>>>,
         status: &Arc<Mutex<TrayStatus>>,
     ) -> Self {
-        let backend = imp::Backend::new(status);
+        // The context is consumed by Backend::new (it installs the event
+        // handlers); icon clicks and menu picks arrive as TrayCommands
+        // on the channel.
+        let backend = imp::Backend::new(tx, status, ctx);
         TrayInner {
             backend: Mutex::new(backend),
             sessions: Arc::clone(sessions),
@@ -495,7 +554,9 @@ impl TrayInner {
     }
 
     fn poll(&self) -> Vec<TrayCommand> {
-        self.backend.lock().expect("tray backend lock").poll()
+        // Icon clicks and menu picks are forwarded onto the mpsc channel
+        // by the event handlers; Tray::poll drains it.
+        Vec::new()
     }
 }
 
@@ -509,6 +570,7 @@ struct TrayInner;
 impl TrayInner {
     fn new(
         _tx: &mpsc::Sender<TrayCommand>,
+        _ctx: &egui::Context,
         _sessions: &Arc<Mutex<Vec<TraySession>>>,
         status: &Arc<Mutex<TrayStatus>>,
     ) -> Self {
