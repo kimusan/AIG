@@ -893,6 +893,17 @@ pub fn show_chat(
                     });
             }
             ui.add_space(4.0);
+            // Test probe (prefs-marker pattern): 1px under a stable id
+            // marking the composer panel's bottom edge, so tests can
+            // assert bottom-anchoring without depending on the height
+            // of the content above (which the banner below the input
+            // can stretch arbitrarily — stderr tails up to 4 KiB).
+            let rect = ui.min_rect();
+            let _ = ui.interact(
+                egui::Rect::from_min_size(rect.left_bottom(), egui::vec2(1.0, 1.0)),
+                egui::Id::new("composer_panel_end").with(chat.panel_key()),
+                egui::Sense::hover(),
+            );
         });
 
     // Permission card: the CLI is BLOCKED waiting on this answer, so it

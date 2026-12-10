@@ -1897,14 +1897,30 @@ mod tests {
         };
         app.state.chats.push(chat);
         app.state.active_chat = Some(0);
-        // A realistic laptop window, and a second frame so panels converge.
+        // A realistic laptop window. egui panels reserve the previous
+        // pass's content height, so a frame in which the layout changes
+        // (the stand-in driver's exit error arriving and stretching the
+        // banner below the input) is followed by a catch-up frame. Wait
+        // until the error has been polled in — after that no further
+        // event can change the layout — then let the heights settle
+        // before measuring.
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-        for _ in 0..3 {
+        let frame = |ctx: &egui::Context, app: &mut AigApp| {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| app.run(ctx));
+        };
+        for _ in 0..500 {
+            frame(&ctx, &mut app);
+            if app.state.chats[0].error.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
         }
 
         let input_id = egui::Id::new("chat_input").with(app.state.chats[0].panel_key());
@@ -1916,13 +1932,37 @@ mod tests {
             rect.height() > 8.0,
             "composer input has no height: {rect:?}"
         );
-        // The composer must sit in the visible band near the bottom of the
-        // window (the status bar is a thin strip below the central panel).
-        // Status-bar overlap itself is asserted in the chat_ui replica test,
-        // which can capture the panel rect from inside the panel.
+        // Bottom-anchoring is asserted against the composer panel's own
+        // bottom-edge marker, not a fixed distance from the window: the
+        // driver-error banner under the input wraps to as many lines as
+        // the stderr tail has, so the input's distance from the window
+        // bottom is content-dependent. What must hold regardless: the
+        // panel reaches the window's bottom strip (only the thin status
+        // bar is below it) and the input sits directly above it.
+        let panel_id = egui::Id::new("composer_panel_end").with(app.state.chats[0].panel_key());
+        let panel = ctx
+            .read_response(panel_id)
+            .expect("composer panel bottom marker never rendered");
+        let panel_bottom = panel.rect.min.y;
         assert!(
-            rect.bottom() <= screen.bottom() && rect.bottom() > screen.bottom() - 120.0,
-            "composer not near the bottom of the window: {rect:?}, screen {screen:?}"
+            panel_bottom <= screen.bottom() - 15.0,
+            "composer panel extends under the status bar: panel bottom {panel_bottom}, \
+             screen {screen:?} (panels must be shown before the CentralPanel)"
+        );
+        assert!(
+            panel_bottom >= screen.bottom() - 60.0,
+            "composer panel does not reach the bottom of the window: panel bottom \
+             {panel_bottom}, screen {screen:?}"
+        );
+        assert!(
+            rect.bottom() <= panel_bottom + 2.0,
+            "composer input below its panel's bottom edge: input {rect:?}, panel bottom \
+             {panel_bottom}"
+        );
+        assert!(
+            panel_bottom - rect.bottom() < 200.0,
+            "composer input too far above the panel bottom (unexpected content below the \
+             input?): input {rect:?}, panel bottom {panel_bottom}"
         );
 
         if let Some(c) = app.state.chats.get_mut(0) {
