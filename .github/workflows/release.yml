@@ -18,7 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned to 24.04 so the glibc floor stays at the documented
+          # 2.39 — ubuntu-latest rolls forward (it already produced a
+          # GLIBC_2.43 binary, breaking the README claim) and would keep
+          # silently raising the requirement.
+          - os: ubuntu-24.04
             platform: x86_64-linux
             target: x86_64-unknown-linux-gnu
           # Fully static (musl + crt-static): no glibc dependency at all —
