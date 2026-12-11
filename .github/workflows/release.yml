@@ -20,8 +20,17 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: x86_64-linux
+            target: x86_64-unknown-linux-gnu
+          # Fully static (musl + crt-static): no glibc dependency at all —
+          # runs on any x86_64 Linux, however old. All X11/Wayland/GL
+          # libraries are dlopen'd at runtime, so the target machine's own
+          # display stack is used.
+          - os: ubuntu-latest
+            platform: x86_64-linux-musl
+            target: x86_64-unknown-linux-musl
           - os: windows-latest
             platform: x86_64-windows
+            target: x86_64-pc-windows-msvc
 
     steps:
       - uses: actions/checkout@v4
@@ -36,21 +45,44 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
 
+      # musl: the C bits (zstd for the search index) need a musl cc.
+      - name: Install musl toolchain
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get install -y musl-tools
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build (release)
-        run: cargo build --release -p aig-app
+        run: cargo build --release -p aig-app --target ${{ matrix.target }}
+        env:
+          # Fully static binary for the musl target.
+          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-musl' && '-C target-feature=+crt-static' || '' }}
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          mkdir "aig-$VERSION-x86_64-linux"
-          cp target/release/aig "aig-$VERSION-x86_64-linux/aig"
-          cp README.md "aig-$VERSION-x86_64-linux/"
-          tar czf "aig-$VERSION-x86_64-linux.tar.gz" "aig-$VERSION-x86_64-linux"
-          sha256sum "aig-$VERSION-x86_64-linux.tar.gz" > "aig-$VERSION-x86_64-linux.tar.gz.sha256"
+          mkdir "aig-$VERSION-${{ matrix.platform }}"
+          cp "target/${{ matrix.target }}/release/aig" "aig-$VERSION-${{ matrix.platform }}/aig"
+          cp README.md "aig-$VERSION-${{ matrix.platform }}/"
+          tar czf "aig-$VERSION-${{ matrix.platform }}.tar.gz" "aig-$VERSION-${{ matrix.platform }}"
+          sha256sum "aig-$VERSION-${{ matrix.platform }}.tar.gz" > "aig-$VERSION-${{ matrix.platform }}.tar.gz.sha256"
+          # The static build must be static: catch a stray dynamic dep
+          # (e.g. a new C dependency linking glibc) before it ships.
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            if ldd "aig-$VERSION-${{ matrix.platform }}/aig" 2>&1 | grep -q "not a dynamic executable"; then
+              echo "OK: fully static"
+            else
+              echo "::error::musl binary is not static"
+              ldd "aig-$VERSION-${{ matrix.platform }}/aig"
+              exit 1
+            fi
+          fi
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -58,7 +90,7 @@ jobs:
         run: |
           $VERSION = $env:GITHUB_REF_NAME.Substring(1)
           New-Item -ItemType Directory "aig-$VERSION-x86_64-windows"
-          Copy-Item target/release/aig.exe "aig-$VERSION-x86_64-windows/"
+          Copy-Item "target/${{ matrix.target }}/release/aig.exe" "aig-$VERSION-x86_64-windows/"
           Copy-Item README.md "aig-$VERSION-x86_64-windows/"
           Compress-Archive -Path "aig-$VERSION-x86_64-windows" -DestinationPath "aig-$VERSION-x86_64-windows.zip"
           $hash = (Get-FileHash "aig-$VERSION-x86_64-windows.zip" -Algorithm SHA256).Hash.ToLower()
