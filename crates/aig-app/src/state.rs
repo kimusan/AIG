@@ -450,6 +450,11 @@ pub struct AigState {
     pub oc_eco_last: Option<std::time::Instant>,
     pub claude_version: Option<String>,
     pub claude_found: bool,
+    /// Whether the `opencode` CLI binary can be spawned (the session
+    /// scan's error classifies this). Drives the New Chat dialog: with
+    /// both backends installed it asks which one to start on; with one,
+    /// that one is used without asking.
+    pub opencode_found: bool,
     /// The CLI's built-in slash commands (`/mcp`, `/compact`, …) —
     /// CLI-wide, not per-session. Captured from the first live chat's
     /// init message; until then, session-view autocomplete falls back
@@ -463,6 +468,10 @@ pub struct AigState {
     /// Opt-in update check on startup (roadmap 31); persisted in
     /// AppConfig as `checkUpdates`.
     pub check_updates: bool,
+    /// Which backend the New Chat dialog's single Start button uses.
+    /// Only meaningful when both backends are installed (the choice row
+    /// is hidden otherwise); auto-set to the sole available backend.
+    pub new_chat_backend: aig_core::Backend,
     /// Optional endpoint advertising AIG's own latest release; empty =
     /// the AIG half of the check stays off.
     pub update_url: String,
@@ -776,6 +785,16 @@ impl AigState {
                 self.opencode_error = Some(e);
             }
         }
+        // Backend availability for the New Chat dialog: only a missing
+        // CLI binary means "not installed" — a service that wouldn't
+        // start, a timeout, … all still mean the CLI exists.
+        self.opencode_found = match &self.opencode_error {
+            None => true,
+            Some(err) => !matches!(
+                crate::i18n::oc_error_kind(err),
+                crate::i18n::OcErrorKind::CliMissing
+            ),
+        };
         self.recompute_index_status();
     }
 
@@ -1643,6 +1662,26 @@ mod tests {
         assert_eq!(state.index_status, "1 sessions across 1 projects");
 
         fs::remove_dir_all(&home).ok();
+    }
+
+    /// Backend availability for the New Chat dialog: a successful scan
+    /// or any scan error EXCEPT a missing CLI binary counts as
+    /// "opencode installed" — the dialog only asks which backend to
+    /// use when both are truly available.
+    #[test]
+    fn opencode_found_tracks_cli_presence_not_service_health() {
+        let mut state = AigState::default();
+        state.apply_opencode_scan(Ok(Vec::new()));
+        assert!(state.opencode_found, "successful scan: CLI exists");
+        state.apply_opencode_scan(Err("service exploded".into()));
+        assert!(state.opencode_found, "service error: the CLI still exists");
+        state.apply_opencode_scan(Err("`opencode service` failed: no daemon".into()));
+        assert!(state.opencode_found, "service failure: CLI still exists");
+        state.apply_opencode_scan(Err("could not start `opencode`: No such file".into()));
+        assert!(
+            !state.opencode_found,
+            "spawn failure: the CLI binary is missing"
+        );
     }
 
     /// The context meter's data path (§15.4 step 4): usage extracts

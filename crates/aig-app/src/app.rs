@@ -1468,41 +1468,82 @@ impl AigApp {
                         .color(self.theme.text_faint),
                 );
                 ui.add_space(6.0);
+                // Backend choice: only when both are installed is there
+                // anything to ask — with one backend, Start just uses
+                // it (the choice row stays hidden).
+                let claude_ok = self.state.claude_found;
+                let oc_ok = self.state.opencode_found;
+                if claude_ok && oc_ok {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(t.backend_label)
+                                .small()
+                                .color(self.theme.text_dim),
+                        );
+                        if ui
+                            .selectable_label(
+                                self.state.new_chat_backend == aig_core::Backend::Claude,
+                                RichText::new(t.backend_claude).small(),
+                            )
+                            .on_hover_text(t.claude_start_hint)
+                            .clicked()
+                        {
+                            self.state.new_chat_backend = aig_core::Backend::Claude;
+                        }
+                        if ui
+                            .selectable_label(
+                                self.state.new_chat_backend == aig_core::Backend::Opencode,
+                                RichText::new(t.opencode_section).small(),
+                            )
+                            .on_hover_text(t.oc_start_hint)
+                            .clicked()
+                        {
+                            self.state.new_chat_backend = aig_core::Backend::Opencode;
+                        }
+                        // Invisible probes: the dialog tests assert the
+                        // choice row renders exactly when both backends
+                        // are available.
+                        let rect = ui.min_rect();
+                        for name in ["new-chat-choice-claude", "new-chat-choice-opencode"] {
+                            let _ = ui.interact(
+                                egui::Rect::from_min_size(rect.left_bottom(), egui::vec2(1.0, 1.0)),
+                                egui::Id::new(name),
+                                egui::Sense::hover(),
+                            );
+                        }
+                    });
+                    ui.add_space(6.0);
+                } else {
+                    // One backend (or none): pin the selection so Start
+                    // always does the right thing without a visible
+                    // chooser. With neither, Start is disabled below and
+                    // the notes explain what's missing.
+                    self.state.new_chat_backend = if oc_ok {
+                        aig_core::Backend::Opencode
+                    } else {
+                        aig_core::Backend::Claude
+                    };
+                }
                 ui.horizontal(|ui| {
-                    if ui.button(t.start).clicked() {
+                    let start = ui.add_enabled(
+                        claude_ok || oc_ok,
+                        egui::Button::new(RichText::new(t.start).strong()),
+                    );
+                    if start.clicked() {
                         close_requested = true;
-                        self.start_chat();
+                        match self.state.new_chat_backend {
+                            aig_core::Backend::Opencode if oc_ok => self.start_oc_chat(ctx),
+                            _ => self.start_chat(),
+                        }
                     }
-                    if ui
-                        .button(t.oc_start)
-                        .on_hover_text(t.oc_start_hint)
-                        .clicked()
-                    {
-                        close_requested = true;
-                        // The service needs an absolute directory; a
-                        // blank/invalid field falls back to the home
-                        // dir (opencode's own default location).
-                        let dir = {
-                            let p = std::path::PathBuf::from(&self.new_chat_dir);
-                            if p.is_dir() {
-                                p
-                            } else {
-                                // ~ is the parent of ~/.claude.
-                                self.state
-                                    .paths
-                                    .user_dir
-                                    .parent()
-                                    .map(std::path::Path::to_path_buf)
-                                    .unwrap_or_default()
-                            }
-                        };
-                        let dir = dir
-                            .canonicalize()
-                            .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                        // The created session arrives through the
-                        // oc_live_tick handoff and opens on arrival.
-                        crate::opencode_ui::spawn_create(ctx.clone(), dir.display().to_string());
-                    }
+                    // Invisible probe for the dialog tests: the single
+                    // Start button (exactly one, whichever backends are
+                    // installed).
+                    let _ = ui.interact(
+                        egui::Rect::from_min_size(start.rect.right_bottom(), egui::vec2(1.0, 1.0)),
+                        egui::Id::new("new-chat-start"),
+                        egui::Sense::hover(),
+                    );
                     if ui.button(t.cancel).clicked() {
                         close_requested = true;
                     }
@@ -1515,11 +1556,45 @@ impl AigApp {
                             .color(self.theme.warning),
                     );
                 }
+                if !self.state.opencode_found {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(t.oc_cli_missing())
+                            .small()
+                            .color(self.theme.warning),
+                    );
+                }
             });
         if close_requested {
             open = false;
         }
         self.show_new_chat = open;
+    }
+
+    /// Start a chat on the opencode backend (the New Chat dialog's
+    /// Start button with the opencode choice). The service needs an
+    /// absolute directory; a blank/invalid field falls back to the home
+    /// dir (opencode's own default location). The created session
+    /// arrives through the oc_live_tick handoff and opens on arrival.
+    fn start_oc_chat(&mut self, ctx: &egui::Context) {
+        let dir = {
+            let p = std::path::PathBuf::from(&self.new_chat_dir);
+            if p.is_dir() {
+                p
+            } else {
+                // ~ is the parent of ~/.claude.
+                self.state
+                    .paths
+                    .user_dir
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default()
+            }
+        };
+        let dir = dir
+            .canonicalize()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        crate::opencode_ui::spawn_create(ctx.clone(), dir.display().to_string());
     }
 
     fn start_chat(&mut self) {
@@ -2060,6 +2135,88 @@ mod tests {
         if let Some(c) = app.state.chats.get_mut(0) {
             c.stop();
         }
+    }
+
+    /// The New Chat dialog has exactly ONE Start button. The backend
+    /// choice row ("claude / opencode") appears only when both
+    /// backends are installed — that's the "asks which one to use"
+    /// case — and with a single backend the selection auto-pins to it
+    /// so Start needs no further questions. Probes are the invisible
+    /// markers the dialog renders next to the row and the button.
+    #[test]
+    fn new_chat_dialog_single_start_asks_only_when_both_backends() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
+            new_chat_dir: String::new(),
+            show_new_chat: true,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+            claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
+            theme_scan_at: None,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        // egui keeps widget rects from the previous pass (hover state),
+        // so absence can only be asserted on a context where the widget
+        // was never rendered: each scenario gets its own.
+        let frame = |app: &mut AigApp| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(egui::FontDefinitions::default());
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.new_chat_dialog(ctx));
+            ctx
+        };
+
+        // Both backends installed: the choice row appears (and stays
+        // visible every frame while the dialog is open).
+        app.state.claude_found = true;
+        app.state.opencode_found = true;
+        let ctx = frame(&mut app);
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-start")).is_some(),
+            "the single Start button must render"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-choice-claude"))
+                .is_some()
+                && ctx
+                    .read_response(egui::Id::new("new-chat-choice-opencode"))
+                    .is_some(),
+            "both backends installed: the choice row must render"
+        );
+
+        // Only claude: no choice row, selection pinned to claude.
+        app.state.opencode_found = false;
+        let ctx = frame(&mut app);
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-choice-claude"))
+                .is_none(),
+            "one backend: no choice row"
+        );
+        assert_eq!(app.state.new_chat_backend, aig_core::Backend::Claude);
+
+        // Only opencode: no choice row, selection pinned to opencode.
+        app.state.claude_found = false;
+        app.state.opencode_found = true;
+        let ctx = frame(&mut app);
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-start")).is_some(),
+            "Start renders with only opencode installed"
+        );
+        assert_eq!(app.state.new_chat_backend, aig_core::Backend::Opencode);
     }
 
     /// The session composer's resume flow: spawn_chat must start a live

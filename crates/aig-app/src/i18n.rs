@@ -179,8 +179,16 @@ pub struct Strings {
     /// "Always allow" answer on the opencode permission card.
     pub allow_always: &'static str,
     pub allow_always_hint: &'static str,
+    /// New-chat dialog: the single Start button starts on the selected
+    /// backend. The choice row only appears when both backends are
+    /// installed; with one backend there is nothing to choose.
+    pub backend_label: &'static str,
+    /// Brand tag for claude sessions/choice (the opencode brand reuses
+    /// [`Strings::opencode_section`]).
+    pub backend_claude: &'static str,
+    /// New-chat dialog: what starting on the claude backend does.
+    pub claude_start_hint: &'static str,
     /// New-chat dialog: start a chat on the opencode service instead.
-    pub oc_start: &'static str,
     pub oc_start_hint: &'static str,
     pub delete_permanent: &'static str,
     /// Same warning, for opencode sessions (no file — the session lives
@@ -1129,7 +1137,9 @@ pub static EN: Strings = Strings {
     oc_permission_title: "⚠ Permission needed — opencode is waiting",
     allow_always: "Always allow",
     allow_always_hint: "Allow and save the suggested permission rule",
-    oc_start: "Start opencode chat",
+    backend_label: "Backend",
+    backend_claude: "claude",
+    claude_start_hint: "Starts a claude-cli session in the project folder",
     oc_start_hint: "Creates a session on the opencode background service",
     delete_permanent: "Deleting is permanent: the transcript file is removed from disk, and with it every turn of the conversation. AIG's own metadata (folds, bookmarks, search-index entries) is cleaned up too.",
     delete_permanent_oc: "Deleting is permanent: the session and every message in it are removed from the opencode service. AIG's own metadata (folds, bookmarks) is cleaned up too.",
@@ -1416,7 +1426,9 @@ pub static KO: Strings = Strings {
     oc_permission_title: "⚠ 권한 필요 — opencode가 대기 중입니다",
     allow_always: "항상 허용",
     allow_always_hint: "허용하고 제안된 권한 규칙을 저장합니다",
-    oc_start: "opencode 채팅 시작",
+    backend_label: "백엔드",
+    backend_claude: "claude",
+    claude_start_hint: "프로젝트 폴더에서 claude-cli 세션을 시작합니다",
     oc_start_hint: "opencode 백그라운드 서비스에 세션을 만듭니다",
     delete_permanent: "삭제는 영구적입니다: 대화 기록 파일이 디스크에서 제거되며 대화 전체가 사라집니다. AIG의 메타데이터(접기, 책갈피, 검색 인덱스 항목)도 함께 정리됩니다.",
     delete_permanent_oc: "삭제는 영구적입니다: 세션과 그 안의 모든 메시지가 opencode 서비스에서 제거됩니다. AIG의 메타데이터(접기, 책갈피)도 함께 정리됩니다.",

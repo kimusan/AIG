@@ -326,16 +326,10 @@ fn search_panel(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                                 .small()
                                 .color(theme.accent),
                         );
-                        // Hits mix both backends in one list; the
-                        // opencode ones get the backend's brand label
-                        // (same word the sidebar section uses).
-                        if hit.session.backend == aig_core::Backend::Opencode {
-                            ui.label(
-                                RichText::new(t.opencode_section)
-                                    .small()
-                                    .color(theme.text_faint),
-                            );
-                        }
+                        // Hits mix both backends in one list: every hit
+                        // carries its backend's brand chip (same tag
+                        // the sidebar rows use).
+                        backend_chip(ui, theme, t, hit.session.backend);
                         ui.label(
                             RichText::new(truncate(&hit.session.title, 30))
                                 .small()
@@ -400,6 +394,29 @@ fn project_group(
         });
 }
 
+/// A small colored brand tag identifying which backend a session
+/// belongs to — claude and opencode rows are otherwise identical, and
+/// in mixed lists (search results) there isn't even a section header
+/// to go by.
+fn backend_chip(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    t: &crate::i18n::Strings,
+    backend: aig_core::Backend,
+) {
+    let (label, color) = match backend {
+        aig_core::Backend::Opencode => (t.opencode_section, theme.success),
+        aig_core::Backend::Claude => (t.backend_claude, theme.accent),
+    };
+    ui.label(
+        RichText::new(label)
+            .small()
+            .monospace()
+            .strong()
+            .color(color),
+    );
+}
+
 fn session_row(
     ui: &mut egui::Ui,
     ctx: &SidebarCtx<'_>,
@@ -418,6 +435,10 @@ fn session_row(
         .unwrap_or("?")
         .to_string();
 
+    // Brand chip first on the row: claude and opencode sessions are
+    // otherwise pixel-identical, and the section header alone wasn't
+    // clear enough to tell them apart at a glance.
+    backend_chip(ui, theme, t, session.backend);
     let resp = ui.add_sized(
         [ui.available_width(), 0.0],
         egui::Button::selectable(
