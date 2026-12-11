@@ -435,8 +435,16 @@ pub struct AigState {
     /// not installed/running — that case renders as empty tabs).
     pub oc_eco_error: Option<String>,
     /// The opencode section is being viewed; the update loop spawns the
-    /// fetch (it owns the egui Context).
+    /// fetch (it owns the egui Context). Armed by the section while its
+    /// data is stale, but only when no fetch is already in flight —
+    /// without the [`Self::oc_eco_running`] guard the section re-arms
+    /// this every frame (the loop repaints at ≥5 fps) and dozens of
+    /// concurrent fetches hammer the CLI, whose slowest (timed-out)
+    /// result lands last and wipes out the good ones.
     pub oc_eco_pending: bool,
+    /// An ecosystem fetch is in flight; suppresses re-arming until its
+    /// result is taken by the update loop.
+    pub oc_eco_running: bool,
     /// When the ecosystem catalogues were last applied; the section
     /// refetches when this is older than 10 s.
     pub oc_eco_last: Option<std::time::Instant>,

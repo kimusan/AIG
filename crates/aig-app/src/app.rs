@@ -261,12 +261,17 @@ impl AigApp {
             self.state.apply_opencode_scan(result);
         }
         // opencode ecosystem (§15 step 3): fetched once per view of the
-        // opencode section in Preferences.
-        if self.state.oc_eco_pending {
+        // opencode section in Preferences. The running flag prevents a
+        // second fetch from being spawned while one is still in flight
+        // (the section re-arms `oc_eco_pending` every frame until a
+        // result lands — see the field's doc in state.rs).
+        if self.state.oc_eco_pending && !self.state.oc_eco_running {
             self.state.oc_eco_pending = false;
+            self.state.oc_eco_running = true;
             crate::opencode_ui::spawn_ecosystem(ctx.clone());
         }
         if let Some(result) = crate::opencode_ui::take_ecosystem() {
+            self.state.oc_eco_running = false;
             self.state.apply_oc_ecosystem(result);
         }
         // opencode live chat: prompts out, polled turns in.

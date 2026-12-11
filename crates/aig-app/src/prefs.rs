@@ -1856,7 +1856,11 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let stale = state
         .oc_eco_last
         .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
-    if stale {
+    // Arm a fetch only when none is in flight: this runs every frame,
+    // and a fetch takes seconds — re-arming unconditionally would
+    // stampede the CLI with concurrent fetch threads whose slowest
+    // (timed-out) result lands last and wipes out the good ones.
+    if stale && !state.oc_eco_running {
         state.oc_eco_pending = true;
     }
     let t = state.t();
@@ -1869,6 +1873,12 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             crate::i18n::OcErrorKind::Raw => t.oc_error(err),
         };
         ui.label(RichText::new(note).small().color(theme.warning));
+        ui.add_space(4.0);
+    } else if state.oc_eco_running && state.oc_eco_last.is_none() {
+        // First load: the catalogues take a few seconds (the fetch
+        // shells out to `opencode` once per catalogue) — say so rather
+        // than flashing "No models available" and friends.
+        ui.label(RichText::new(t.oc_fetching).small().color(theme.text_dim));
         ui.add_space(4.0);
     }
     match state.prefs_tab {
@@ -2925,6 +2935,50 @@ mod perm_tests {
         );
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// The opencode section arms exactly one ecosystem fetch at a time:
+    /// while a fetch is in flight (`oc_eco_running`), re-renders must
+    /// not re-arm `oc_eco_pending`. Without the in-flight guard the
+    /// section re-armed on every frame (the app repaints at ≥5 fps) and
+    /// each frame spawned a fetch thread that shelled out to `opencode`
+    /// eight times — the stampede timed catalogues out, and the slowest
+    /// result landed last and blanked the good ones ("no models",
+    /// "no MCP servers" with real data on the machine).
+    #[test]
+    fn oc_section_arms_one_fetch_at_a_time() {
+        let mut state = AigState {
+            prefs_section: 2, // opencode
+            ..AigState::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let render = |state: &mut AigState| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    oc_section(state, ui, &theme);
+                });
+            });
+        };
+        // Stale + idle: arms the fetch.
+        render(&mut state);
+        assert!(state.oc_eco_pending, "stale data arms a fetch");
+        // In flight (the update loop took the pending flag and set
+        // running): further frames must not re-arm.
+        state.oc_eco_pending = false;
+        state.oc_eco_running = true;
+        render(&mut state);
+        assert!(
+            !state.oc_eco_pending,
+            "no re-arm while a fetch is in flight"
+        );
+        // Fetch landed: running cleared, data fresh — stays idle.
+        state.oc_eco_running = false;
+        state.oc_eco_last = Some(std::time::Instant::now());
+        render(&mut state);
+        assert!(!state.oc_eco_pending, "fresh data does not re-arm");
     }
 
     /// The debug pane picks up hook runs recorded in an open session's

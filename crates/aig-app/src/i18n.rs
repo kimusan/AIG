@@ -244,6 +244,9 @@ pub struct Strings {
     pub oc_no_commands: &'static str,
     pub oc_no_mcp: &'static str,
     pub oc_no_plugins: &'static str,
+    /// opencode section: the catalogues are being fetched right now
+    /// (shown instead of the empty notes on the first load).
+    pub oc_fetching: &'static str,
     /// opencode Config tab note: how the provenance chain reads.
     pub oc_config_hint: &'static str,
     /// opencode Models tab: the model a new turn would use.
@@ -1182,6 +1185,7 @@ pub static EN: Strings = Strings {
     oc_no_commands: "No commands configured",
     oc_no_mcp: "No MCP servers configured",
     oc_no_plugins: "No plugins loaded",
+    oc_fetching: "Fetching opencode catalogues…",
     oc_config_hint: "opencode resolves its configuration from these files and directories, outermost layer first. Documents show their parsed contents.",
     oc_default_model: "Default model",
     oc_model_limit: "context",
@@ -1467,6 +1471,7 @@ pub static KO: Strings = Strings {
     oc_no_commands: "구성된 명령이 없습니다",
     oc_no_mcp: "구성된 MCP 서버가 없습니다",
     oc_no_plugins: "로드된 플러그인이 없습니다",
+    oc_fetching: "opencode 카탈로그를 가져오는 중…",
     oc_config_hint: "opencode는 이 파일들과 디렉터리에서 설정을 해석하며, 바깥 계층이 먼저 적용됩니다. 문서 항목은 파싱된 내용을 보여줍니다.",
     oc_default_model: "기본 모델",
     oc_model_limit: "컨텍스트",
