@@ -2292,6 +2292,7 @@ mod tests {
 
     /// The Wayland capability core: only Wayland sessions can't hide a
     /// window (winit's set_visible is a no-op there).
+    #[cfg(target_os = "linux")]
     #[test]
     fn window_hiding_capability() {
         assert!(crate::tray::can_hide_with_wayland(false), "X11 can hide");

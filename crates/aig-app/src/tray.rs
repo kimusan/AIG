@@ -79,6 +79,9 @@ pub fn window_can_hide() -> bool {
 }
 
 /// The decision core of [`window_can_hide`], factored for tests.
+/// Linux-only: on every other platform the answer is unconditionally
+/// yes and the helper would be dead code.
+#[cfg(target_os = "linux")]
 pub fn can_hide_with_wayland(wayland: bool) -> bool {
     !wayland
 }
