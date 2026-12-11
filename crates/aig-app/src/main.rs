@@ -1,4 +1,5 @@
-//! AIG — a native GUI frontend for claude-cli.
+//! AIG — a native GUI frontend for claude-cli and opencode (dual
+//! backend).
 //!
 //! Phase 1 scope: session browser (project-grouped), read-only session
 //! viewer with markdown/code rendering, ecosystem inspector, themes.
@@ -38,7 +39,7 @@ fn main() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_title("AIG — claude code GUI")
+            .with_title("AIG — claude & opencode GUI")
             .with_icon(app_icon::icon_data()),
         ..Default::default()
     };

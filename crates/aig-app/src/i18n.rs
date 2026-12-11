@@ -1056,7 +1056,7 @@ pub static EN: Strings = Strings {
     sessions_header: "SESSIONS",
     cli_found: "claude CLI found",
     cli_not_found: "claude CLI not found — live chat unavailable",
-    welcome_tagline: "a native GUI for claude code",
+    welcome_tagline: "a native GUI for claude code & opencode",
     welcome_no_sessions:
         "No sessions found yet.\nSend a prompt in a claude session and it will appear here automatically.",
     welcome_pick: "Pick a session on the left, or start a new chat.",
@@ -1347,7 +1347,7 @@ pub static KO: Strings = Strings {
     sessions_header: "세션",
     cli_found: "claude CLI 찾음",
     cli_not_found: "claude CLI를 찾을 수 없음 — 실시간 채팅 불가",
-    welcome_tagline: "claude code를 위한 네이티브 GUI",
+    welcome_tagline: "claude code와 opencode를 위한 네이티브 GUI",
     welcome_no_sessions:
         "아직 세션이 없습니다.\nclaude 세션에서 프롬프트를 보내면 자동으로 여기에 나타납니다.",
     welcome_pick: "왼쪽에서 세션을 선택하거나 새 채팅을 시작하세요.",

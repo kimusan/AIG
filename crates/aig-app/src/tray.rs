@@ -243,7 +243,7 @@ mod imp {
             ksni::ToolTip {
                 title: "AIG".into(),
                 description: if sessions.is_empty() {
-                    "claude code sessions".into()
+                    "claude & opencode sessions".into()
                 } else {
                     format!(
                         "{} background session{}",
@@ -438,7 +438,7 @@ mod imp {
             match icon {
                 Ok(icon) => match TrayIconBuilder::new()
                     .with_icon(icon)
-                    .with_tooltip("AIG — claude code sessions")
+                    .with_tooltip("AIG — claude & opencode sessions")
                     .build()
                 {
                     Ok(tray) => {
