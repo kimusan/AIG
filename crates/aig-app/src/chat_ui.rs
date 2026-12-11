@@ -853,14 +853,14 @@ pub fn show_chat(
                 if ui.button("📎").on_hover_text(t.attach_image).clicked() {
                     prompt_attach(&mut chat.attachments, &mut chat.attach_error, t);
                 }
-                let send = egui::Button::new(
-                    egui::RichText::new(if chat.busy { t.running } else { t.send }).strong(),
-                );
-                if ui
-                    .add_enabled(!chat.busy, send)
-                    .on_hover_text("Enter")
-                    .clicked()
-                {
+                let send = egui::Button::new(egui::RichText::new(t.send).strong());
+                if chat.busy {
+                    // Live activity: an animated spinner takes the send
+                    // button's place (it's disabled anyway — nothing to
+                    // click while a turn runs; interrupt is the action).
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(egui::RichText::new(t.running).small().color(theme.text_dim));
+                } else if ui.add(send).on_hover_text("Enter").clicked() {
                     chat.send();
                 }
                 if chat.busy && ui.button(t.interrupt).clicked() {
@@ -1320,6 +1320,12 @@ fn oc_composer(
         let busy = session.oc.as_ref().is_some_and(|o| o.busy);
         let mut send_on_click = false;
         ui.horizontal(|ui| {
+            if busy {
+                // Live activity (the send button stays clickable — a
+                // typed prompt steers the running turn — so the spinner
+                // sits beside it instead of replacing it).
+                ui.add(egui::Spinner::new().size(14.0));
+            }
             if ui
                 .add(
                     egui::Button::new(

@@ -618,6 +618,18 @@ impl AigApp {
         for chat in &mut self.state.chats {
             chat.poll();
         }
+        // Busy turns animate the composer spinner, and the CLI can be
+        // silent for minutes mid-tool-run — no events would wake the
+        // loop, so guarantee frames while anything is running.
+        if self.state.chats.iter().any(|c| c.busy)
+            || self
+                .state
+                .open_sessions
+                .iter()
+                .any(|s| s.oc.as_ref().is_some_and(|o| o.busy))
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // The init message's slash-command list is CLI-wide, not
         // per-session: capture it so replayed session views (which carry
         // no init message) can offer the real built-ins too.
