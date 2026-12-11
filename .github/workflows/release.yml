@@ -25,13 +25,6 @@ jobs:
           - os: ubuntu-24.04
             platform: x86_64-linux
             target: x86_64-unknown-linux-gnu
-          # Fully static (musl + crt-static): no glibc dependency at all —
-          # runs on any x86_64 Linux, however old. All X11/Wayland/GL
-          # libraries are dlopen'd at runtime, so the target machine's own
-          # display stack is used.
-          - os: ubuntu-latest
-            platform: x86_64-linux-musl
-            target: x86_64-unknown-linux-musl
           - os: windows-latest
             platform: x86_64-windows
             target: x86_64-pc-windows-msvc
@@ -49,23 +42,13 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
 
-      # musl: the C bits (zstd for the search index) need a musl cc.
-      - name: Install musl toolchain
-        if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: sudo apt-get install -y musl-tools
-
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
       - name: Build (release)
         run: cargo build --release -p aig-app --target ${{ matrix.target }}
-        env:
-          # Fully static binary for the musl target.
-          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-musl' && '-C target-feature=+crt-static' || '' }}
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -76,20 +59,16 @@ jobs:
           cp README.md "aig-$VERSION-${{ matrix.platform }}/"
           tar czf "aig-$VERSION-${{ matrix.platform }}.tar.gz" "aig-$VERSION-${{ matrix.platform }}"
           sha256sum "aig-$VERSION-${{ matrix.platform }}.tar.gz" > "aig-$VERSION-${{ matrix.platform }}.tar.gz.sha256"
-          # The static build must be static: catch a stray dynamic dep
-          # (e.g. a new C dependency linking glibc) before it ships.
-          # Both verdict strings are success: glibc ldd says
-          # "not a dynamic executable"; a musl binary answers the trace
-          # itself with "statically linked" (musl implements the
-          # LD_TRACE_LOADED_OBJECTS protocol).
-          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
-            if ldd "aig-$VERSION-${{ matrix.platform }}/aig" 2>&1 | grep -qE "not a dynamic executable|statically linked"; then
-              echo "OK: fully static"
-            else
-              echo "::error::musl binary is not static"
-              ldd "aig-$VERSION-${{ matrix.platform }}/aig"
-              exit 1
-            fi
+          # The binary must depend on nothing beyond the base platform
+          # libraries: the GUI stack (X11, Wayland, GL) is dlopen'd at
+          # runtime from the target machine, which is what keeps the
+          # glibc floor the only portability constraint. Catch a new C
+          # dependency sneaking in a dynamic lib before it ships.
+          if ldd "aig-$VERSION-${{ matrix.platform }}/aig" | grep -vE "linux-vdso|libc\.so|libm\.so|libgcc_s|ld-linux|libpthread|libdl"; then
+            echo "::error::binary links beyond the base platform libraries"
+            exit 1
+          else
+            echo "OK: only base platform libraries"
           fi
 
       - name: Package (Windows)

@@ -25,25 +25,21 @@ Grab the latest archive from the
 
 | File | Platform |
 |---|---|
-| `aig-<version>-x86_64-linux-musl.tar.gz` | Linux (x86_64) — **static**, runs on any distro |
 | `aig-<version>-x86_64-linux.tar.gz` | Linux (x86_64, glibc) |
 | `aig-<version>-x86_64-windows.zip` | Windows (x86_64) |
 
 **Linux:**
 
 ```sh
-tar xzf aig-*-x86_64-linux-*.tar.gz
+tar xzf aig-*-x86_64-linux.tar.gz
 ./aig
 ```
 
-Prefer the **musl** download (`-x86_64-linux-musl.tar.gz`): it is fully
-statically linked, needs **no glibc at all**, and runs on any x86_64
-Linux — old or new. All X11/Wayland/GL libraries are loaded at runtime
-from the machine it runs on, so any desktop session works.
-
-The glibc build (`-x86_64-linux.tar.gz`) is built on Ubuntu 24.04 and
-needs **glibc ≥ 2.39** (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch,
-openSUSE Tumbleweed). On anything older, use the musl build instead.
+The release binary is built on Ubuntu 24.04 (the build is pinned so the
+floor can't drift) and needs **glibc ≥ 2.39** (Ubuntu 24.04+, Debian
+13+, Fedora 40+, Arch, openSUSE Tumbleweed) and an X11 or Wayland
+session with any GPU or software GL stack. On older distros, build from
+source instead.
 
 **Windows:** extract the zip and run `aig.exe` (no console window, no
 installer, no registry entries).
