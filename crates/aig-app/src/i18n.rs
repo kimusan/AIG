@@ -500,6 +500,20 @@ impl Strings {
         }
     }
 
+    /// The note shown when the CLI exists but its shared background
+    /// service refused to start (AIG asks `opencode service start`
+    /// before listing anything).
+    pub fn oc_service_failed(&self) -> String {
+        match self.lang {
+            Lang::Ko => "opencode 백그라운드 서비스를 시작하지 못했습니다. 터미널에서 \
+                `opencode service start`를 직접 실행해 오류를 확인해 보세요."
+                .into(),
+            _ => "The opencode background service could not be started. Run \
+                `opencode service start` in a terminal to see why."
+                .into(),
+        }
+    }
+
     /// Top-bar message when an opencode session's messages could not be
     /// loaded for the viewer.
     pub fn opencode_load_failed(&self, err: &str) -> String {
@@ -988,6 +1002,33 @@ impl Strings {
             Lang::Ko => format!("{what} 확인 실패: {err}"),
             _ => format!("{what} check failed: {err}"),
         }
+    }
+}
+
+/// Which note to show for an opencode scan/fetch error — actionable when
+/// the cause is known, raw detail otherwise. Classified by substring
+/// against the exact error strings aig-opencode produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcErrorKind {
+    /// The `opencode` binary is not on PATH → install-the-CLI note.
+    CliMissing,
+    /// The CLI is there but its background service refused to start →
+    /// service note.
+    ServiceFailed,
+    /// Anything else → raw error with detail.
+    Raw,
+}
+
+/// Classify an opencode scan/fetch error (see [`OcErrorKind`]). Callers
+/// map the kind to the i18n note; a free function so tests can pin the
+/// contract without a UI.
+pub fn oc_error_kind(err: &str) -> OcErrorKind {
+    if err.contains("could not start `opencode`") {
+        OcErrorKind::CliMissing
+    } else if err.contains("opencode service") {
+        OcErrorKind::ServiceFailed
+    } else {
+        OcErrorKind::Raw
     }
 }
 
@@ -1652,5 +1693,39 @@ mod tests {
         }
         assert_eq!(Lang::from_key("ko"), Lang::Ko);
         assert_eq!(Lang::from_key("anything-else"), Lang::En);
+    }
+
+    /// The sidebar/prefs error notes are classified by substring against
+    /// the exact error strings aig-opencode produces — pin every shape:
+    /// the spawn error (CLI missing), the two service-start failures,
+    /// the wrapped spawn error inside a service failure (still the
+    /// missing CLI), and a plain API failure.
+    #[test]
+    fn oc_error_classification_matches_transport_errors() {
+        use OcErrorKind as K;
+        assert_eq!(
+            oc_error_kind("could not start `opencode`: program not found"),
+            K::CliMissing
+        );
+        assert_eq!(
+            oc_error_kind(
+                "opencode service failed to start: could not start `opencode`: program not found"
+            ),
+            K::CliMissing
+        );
+        assert_eq!(
+            oc_error_kind(
+                "opencode service failed to start: `opencode service start` failed: boom"
+            ),
+            K::ServiceFailed
+        );
+        assert_eq!(
+            oc_error_kind("opencode service did not come up within 30s"),
+            K::ServiceFailed
+        );
+        assert_eq!(
+            oc_error_kind("`opencode api get /api/session?limit=100` failed: weird detail"),
+            K::Raw
+        );
     }
 }
