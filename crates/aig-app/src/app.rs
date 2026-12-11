@@ -1,7 +1,5 @@
 //! Top-level app: toolbar, sidebar, central panel, status bar, theming.
 
-use std::sync::Mutex;
-
 use egui::{Key, RichText};
 
 use aig_render::{Theme, ThemePreference};
@@ -84,22 +82,29 @@ fn close_action(
     }
 }
 
-/// The app, stashed between windows on platforms that close-to-tray by
-/// destroying the window (Wayland): [`eframe`] consumes the app when the
-/// window closes, so `on_exit` moves it here and main() re-creates the
-/// window around it when the tray says Show. Only touched on the main
-/// thread.
-static STASHED_APP: Mutex<Option<AigApp>> = Mutex::new(None);
+// The app, stashed between windows on platforms that close-to-tray by
+// destroying the window (Wayland): eframe consumes the app when the
+// window closes, so `on_exit` moves it here and main() re-creates the
+// window around it when the tray says Show.
+//
+// A thread-local, not a static: the stash is only ever touched on the
+// main thread (on_exit, run_native's creator, main), and on Windows
+// AigApp is not Send — the tray-icon backend holds an Rc — which a
+// static would reject even though that platform never stashes.
+thread_local! {
+    static STASHED_APP: std::cell::RefCell<Option<AigApp>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Take the app stashed by the last window's `on_exit` (if any).
 pub fn take_stashed_app() -> Option<AigApp> {
-    STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take()
+    STASHED_APP.with(|s| s.borrow_mut().take())
 }
 
 /// Put the app back for the next window (the tray-only phase ends with
 /// the app parked here; the next `run_native` creator takes it out).
 pub fn stash_app(app: AigApp) {
-    *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+    STASHED_APP.with(|s| *s.borrow_mut() = Some(app));
 }
 
 impl AigApp {
@@ -468,7 +473,7 @@ impl eframe::App for AigApp {
         if self.hide_on_exit && !self.quitting {
             let placeholder = Self::placeholder();
             let app = std::mem::replace(self, placeholder);
-            *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+            stash_app(app);
         }
     }
 }
