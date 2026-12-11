@@ -57,6 +57,32 @@ pub enum TrayStatus {
     Unavailable(String),
 }
 
+/// Whether a window can be hidden and re-shown on this platform/session.
+///
+/// winit's Wayland backend cannot: `set_visible` is a no-op there ("Not
+/// possible on Wayland" — the XDG protocol has no way to withdraw a
+/// window without destroying it), and unminimize is ignored. X11 and
+/// Windows support it, so close-to-tray works by hiding there. On
+/// Wayland the app must instead let the window close and keep running
+/// tray-only, re-creating the window when the tray says Show.
+pub fn window_can_hide() -> bool {
+    // winit 0.30 picks Wayland whenever WAYLAND_DISPLAY is set (the
+    // WINIT_UNIX_BACKEND override no longer exists).
+    #[cfg(target_os = "linux")]
+    {
+        can_hide_with_wayland(std::env::var_os("WAYLAND_DISPLAY").is_some())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// The decision core of [`window_can_hide`], factored for tests.
+pub fn can_hide_with_wayland(wayland: bool) -> bool {
+    !wayland
+}
+
 /// The tray icon, painted in code (no asset files): a rounded dark slate
 /// square with the app's "● live" dot — recognizable at 16px and 32px.
 /// Returns pixels as (A, R, G, B) tuples.
@@ -152,6 +178,14 @@ impl Tray {
         }
         out.extend(self.inner.poll());
         out
+    }
+
+    /// Block until a tray command arrives or the timeout elapses — the
+    /// window-less phase on Wayland has no egui loop to poll with, so
+    /// main() waits on the tray directly. None = timeout (keep waiting)
+    /// or the channel's sender side is gone.
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<TrayCommand> {
+        self.commands_rx.recv_timeout(timeout).ok()
     }
 
     /// Current availability (Preferences row).

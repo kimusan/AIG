@@ -288,6 +288,10 @@ pub struct Strings {
     pub text_scale_hint: &'static str,
     pub keep_in_tray: &'static str,
     pub keep_in_tray_hint: &'static str,
+    /// Note under the close-to-tray preference on platforms where a
+    /// window cannot be hidden (Wayland): close destroys the window and
+    /// Show re-creates it.
+    pub keep_in_tray_wayland_note: &'static str,
     pub system_tray: &'static str,
     pub tray_active: &'static str,
     pub tray_active_hint: &'static str,
@@ -1229,6 +1233,8 @@ pub static EN: Strings = Strings {
     keep_in_tray_hint: "Closing the window hides it to the system tray instead of \
          quitting while detached sessions run; Quit then lives in the tray menu. \
          Needs a working tray (see below).",
+    keep_in_tray_wayland_note: "Wayland cannot hide a window: closing it parks AIG in the \
+         tray, and “Show AIG” re-opens the window.",
     system_tray: "System tray:",
     tray_active: "active",
     tray_active_hint: "Background sessions appear in the tray menu",
@@ -1516,6 +1522,8 @@ pub static KO: Strings = Strings {
     keep_in_tray: "트레이에서 계속 실행",
     keep_in_tray_hint: "창을 닫으면 종료하지 않고 시스템 트레이로 숨깁니다(분리 세션 \
          실행 중); 종료는 트레이 메뉴에 있습니다. 동작하는 트레이가 필요합니다(아래 참고).",
+    keep_in_tray_wayland_note: "Wayland에서는 창을 숨길 수 없습니다: 창을 닫으면 AIG가 \
+         트레이에서 대기하고, “AIG 표시”가 창을 다시 엽니다.",
     system_tray: "시스템 트레이:",
     tray_active: "활성",
     tray_active_hint: "백그라운드 세션이 트레이 메뉴에 나타납니다",

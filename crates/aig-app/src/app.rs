@@ -1,5 +1,7 @@
 //! Top-level app: toolbar, sidebar, central panel, status bar, theming.
 
+use std::sync::Mutex;
+
 use egui::{Key, RichText};
 
 use aig_render::{Theme, ThemePreference};
@@ -35,9 +37,69 @@ pub struct AigApp {
     /// A tray "Quit" (or the second close while hidden) is in flight;
     /// the next close request must not be cancelled again.
     quitting: bool,
+    /// Close-to-tray on a platform that can't hide windows (Wayland):
+    /// the window close must go through — the app stashes itself in
+    /// [`STASHED_APP`] on exit and main() keeps the process alive,
+    /// tray-only, until Show re-creates the window.
+    hide_on_exit: bool,
+    /// Tray commands picked while the app ran window-less (Wayland
+    /// close-to-tray); replayed by the first `tray_tick` after the
+    /// window is re-created.
+    pending_tray_cmds: Vec<crate::tray::TrayCommand>,
     /// When the custom-themes dir was last checked for changes (§9 hot
     /// reload); the metadata check runs at most every 2s.
     theme_scan_at: Option<std::time::Instant>,
+}
+
+/// What the app should do when the user asks to close the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// End the process (close-to-tray off/unavailable, or a second
+    /// close while already hidden — that's the escape hatch).
+    Quit,
+    /// Intercept the close and hide the window (X11/Windows).
+    HideWindow,
+    /// Let the window close but keep the process alive in the tray
+    /// (Wayland can't hide a window; Show re-creates it).
+    CloseAndStash,
+}
+
+/// The close-request decision, factored for tests. `can_hide` is
+/// [`crate::tray::window_can_hide`]; `tray_active` is whether the tray
+/// backend actually registered (no tray, no way back in — quitting is
+/// the only sane choice).
+fn close_action(
+    quitting: bool,
+    close_to_tray: bool,
+    tray_active: bool,
+    already_hidden: bool,
+    can_hide: bool,
+) -> CloseAction {
+    if quitting || already_hidden || !close_to_tray || !tray_active {
+        CloseAction::Quit
+    } else if can_hide {
+        CloseAction::HideWindow
+    } else {
+        CloseAction::CloseAndStash
+    }
+}
+
+/// The app, stashed between windows on platforms that close-to-tray by
+/// destroying the window (Wayland): [`eframe`] consumes the app when the
+/// window closes, so `on_exit` moves it here and main() re-creates the
+/// window around it when the tray says Show. Only touched on the main
+/// thread.
+static STASHED_APP: Mutex<Option<AigApp>> = Mutex::new(None);
+
+/// Take the app stashed by the last window's `on_exit` (if any).
+pub fn take_stashed_app() -> Option<AigApp> {
+    STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Put the app back for the next window (the tray-only phase ends with
+/// the app parked here; the next `run_native` creator takes it out).
+pub fn stash_app(app: AigApp) {
+    *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
 }
 
 impl AigApp {
@@ -109,6 +171,8 @@ impl AigApp {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         }
     }
@@ -137,37 +201,53 @@ impl AigApp {
         // Preferences window (same pattern as notify_on_attention).
         self.state.tray_status = tray.status();
 
-        for cmd in tray.poll() {
-            match cmd {
-                crate::tray::TrayCommand::Show => self.show_from_tray(ctx),
-                // Left-click on the tray icon: flip visibility — hide an
-                // open window, bring a hidden one back (the tray is the
-                // only way back in once close-to-tray hid it).
-                crate::tray::TrayCommand::Toggle => {
-                    if self.hidden_in_tray {
-                        self.show_from_tray(ctx);
-                    } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                        self.hidden_in_tray = true;
-                    }
+        // Commands picked while the app ran window-less (Wayland
+        // close-to-tray) replay first, then whatever the tray has for
+        // us this frame.
+        let mut commands = std::mem::take(&mut self.pending_tray_cmds);
+        commands.extend(tray.poll());
+        for cmd in commands {
+            self.apply_tray_command(ctx, cmd);
+        }
+    }
+
+    /// One tray command, applied. Split from `tray_tick` so the
+    /// window-less replay path (and tests) can drive single commands
+    /// without a live tray backend.
+    fn apply_tray_command(&mut self, ctx: &egui::Context, cmd: crate::tray::TrayCommand) {
+        match cmd {
+            crate::tray::TrayCommand::Show => self.show_from_tray(ctx),
+            // Left-click on the tray icon: flip visibility — hide an
+            // open window, bring a hidden one back (the tray is the
+            // only way back in once close-to-tray hid it). On Wayland a
+            // window can't be hidden, so the click just focuses —
+            // hiding is what closing the window is for there.
+            crate::tray::TrayCommand::Toggle => {
+                if self.hidden_in_tray {
+                    self.show_from_tray(ctx);
+                } else if crate::tray::window_can_hide() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    self.hidden_in_tray = true;
+                } else {
+                    self.show_from_tray(ctx);
                 }
-                crate::tray::TrayCommand::Quit => {
-                    self.quitting = true;
-                    for chat in &mut self.state.chats {
-                        chat.stop();
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            crate::tray::TrayCommand::Quit => {
+                self.quitting = true;
+                for chat in &mut self.state.chats {
+                    chat.stop();
                 }
-                crate::tray::TrayCommand::OpenChat(id) => {
-                    if let Some(i) = self.state.chat_by_id(id) {
-                        self.state.reattach_chat(i);
-                        self.show_from_tray(ctx);
-                    }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            crate::tray::TrayCommand::OpenChat(id) => {
+                if let Some(i) = self.state.chat_by_id(id) {
+                    self.state.reattach_chat(i);
+                    self.show_from_tray(ctx);
                 }
-                crate::tray::TrayCommand::StopChat(id) => {
-                    if let Some(i) = self.state.chat_by_id(id) {
-                        self.state.close_chat(i);
-                    }
+            }
+            crate::tray::TrayCommand::StopChat(id) => {
+                if let Some(i) = self.state.chat_by_id(id) {
+                    self.state.close_chat(i);
                 }
             }
         }
@@ -179,6 +259,156 @@ impl AigApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.hidden_in_tray = false;
+    }
+
+    /// A cheap stand-in used by the `on_exit` stash: the real app is
+    /// moved out with `mem::replace`, so every field must be built, but
+    /// nothing here is ever read.
+    fn placeholder() -> Self {
+        let state = AigState::new();
+        let theme = state.selected_theme();
+        Self {
+            state,
+            theme,
+            app_config: crate::app_config::AppConfig::default(),
+            new_chat_dir: String::new(),
+            show_new_chat: false,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+            claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
+            theme_scan_at: None,
+        }
+    }
+
+    /// Re-attach a stashed app to a fresh egui context — the window was
+    /// re-created after the tray-only phase on Wayland. Everything
+    /// per-context from [`Self::new`] (image loaders, fonts, theme,
+    /// zoom) is redone, and the file watcher is restarted so its
+    /// repaint nudge points at THIS window (the old callback holds the
+    /// dead context). The tray and all live state carry over untouched.
+    pub fn reattach(&mut self, cc: &eframe::CreationContext) {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        let mut fonts = egui::FontDefinitions::default();
+        install_symbol_fonts(&mut fonts);
+        cc.egui_ctx.set_fonts(fonts);
+        let theme = self.state.selected_theme();
+        theme.apply(&cc.egui_ctx);
+        self.theme = theme;
+        cc.egui_ctx.set_zoom_factor(self.state.zoom);
+        let ctx = cc.egui_ctx.clone();
+        let paths = self.state.paths.clone();
+        self.watcher = Some(watcher::SessionWatcher::start(&paths, move || {
+            ctx.request_repaint();
+        }));
+        // The stashed window was mid-close when it was parked; that
+        // must not leak into the new window's first frame.
+        self.hide_on_exit = false;
+    }
+
+    /// One window-less tick while parked in the tray (Wayland
+    /// close-to-tray): claude drivers keep draining — a full channel
+    /// would block the reader thread, and the CLI behind it — attention
+    /// edges still fire desktop notifications, and the tray menu keeps
+    /// its running/idle dots. Opencode polls pause: their result slots
+    /// are only filled by polls this would spawn, so nothing
+    /// accumulates; they resume when the window returns.
+    pub fn headless_tick(&mut self) {
+        let before: Vec<bool> = self.state.chats.iter().map(|c| c.needs_attention).collect();
+        for chat in &mut self.state.chats {
+            chat.poll();
+        }
+        fire_attention_notifications(&mut self.state, &before, false);
+        self.sync_tray();
+    }
+
+    /// Publish the background-session snapshot to the tray (the
+    /// window-less tick; `tray_tick` builds the same snapshot inline
+    /// each frame).
+    fn sync_tray(&self) {
+        let Some(tray) = &self.tray else { return };
+        let sessions: Vec<crate::tray::TraySession> = self
+            .state
+            .chats
+            .iter()
+            .filter(|c| c.detached)
+            .map(|c| crate::tray::TraySession {
+                id: c.id,
+                title: c.title.clone(),
+                running: c.busy,
+            })
+            .collect();
+        tray.sync_sessions(sessions);
+    }
+
+    /// Block until the next tray command or the timeout — the window-less
+    /// phase has no egui loop to poll with. None = timeout.
+    pub fn tray_wait(&self, timeout: std::time::Duration) -> Option<crate::tray::TrayCommand> {
+        self.tray.as_ref()?.wait(timeout)
+    }
+
+    /// Whether the tray backend is actually serving. A tray that died
+    /// while window-less leaves no way back in — main() exits instead
+    /// of living on as a zombie.
+    pub fn tray_alive(&self) -> bool {
+        matches!(
+            self.tray.as_ref().map(crate::tray::Tray::status),
+            Some(crate::tray::TrayStatus::Active)
+        )
+    }
+
+    /// Tray "Quit" while window-less: stop every driver; the process
+    /// exits when main() breaks out.
+    pub fn quit_from_tray(&mut self) {
+        self.quitting = true;
+        for chat in &mut self.state.chats {
+            chat.stop();
+        }
+    }
+
+    /// Stop a background session from the tray while window-less — pure
+    /// state, no window needed.
+    pub fn stop_chat_from_tray(&mut self, id: u64) {
+        if let Some(i) = self.state.chat_by_id(id) {
+            self.state.close_chat(i);
+        }
+    }
+
+    /// Queue a tray command picked while window-less for the re-created
+    /// window's first `tray_tick`.
+    pub fn enqueue_tray_command(&mut self, cmd: crate::tray::TrayCommand) {
+        self.pending_tray_cmds.push(cmd);
+    }
+}
+
+/// Fire desktop notifications for fresh attention edges (shared by the
+/// windowed frame loop and the window-less tray tick). `before` is the
+/// attention snapshot from before this round of polls; notifications
+/// are suppressed while the window is focused (the in-app badge covers
+/// that case). Events are always consumed — anything not notified is
+/// dropped, never queued.
+fn fire_attention_notifications(state: &mut AigState, before: &[bool], focused: bool) {
+    let session_events = std::mem::take(&mut state.attention_events);
+    if state.notify_on_attention && !focused {
+        let chat_edges: Vec<(String, Option<String>)> = state
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !before.get(*i).copied().unwrap_or(true))
+            .filter(|(_, c)| c.needs_attention)
+            .map(|(_, c)| (c.title.clone(), c.attention_reason.clone()))
+            .collect();
+        for (title, reason) in due_notifications(session_events, chat_edges) {
+            notify_desktop(&title, &reason);
+        }
     }
 }
 
@@ -198,23 +428,47 @@ impl eframe::App for AigApp {
         // Close-to-tray: while the tray is available and enabled, a close
         // request hides the window instead of quitting; "Quit" lives in
         // the tray menu (and re-closing while hidden still quits below).
+        // On Wayland hiding is impossible, so the window closes for real
+        // and the app stashes itself for a tray-only life instead (see
+        // `hide_on_exit`).
         if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             let tray_active = matches!(
                 self.tray.as_ref().map(crate::tray::Tray::status),
                 Some(crate::tray::TrayStatus::Active)
             );
-            if self.hidden_in_tray || !(tray_active && self.app_config.close_to_tray) {
-                self.quitting = true;
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                self.hidden_in_tray = true;
+            match close_action(
+                self.quitting,
+                self.app_config.close_to_tray,
+                tray_active,
+                self.hidden_in_tray,
+                crate::tray::window_can_hide(),
+            ) {
+                CloseAction::Quit => self.quitting = true,
+                CloseAction::HideWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    self.hidden_in_tray = true;
+                }
+                CloseAction::CloseAndStash => self.hide_on_exit = true,
             }
         }
         // Hidden in the tray, the app must keep ticking on its own — no
         // window events arrive to wake it.
         if self.hidden_in_tray && !self.quitting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// eframe calls this when the window closes for good. On the
+    /// Wayland close-to-tray path (`hide_on_exit`), move the whole app
+    /// into [`STASHED_APP`] so main() can keep the process alive
+    /// tray-only and re-create a window around it when the tray says
+    /// Show. Otherwise the app dies with the window, as always.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.hide_on_exit && !self.quitting {
+            let placeholder = Self::placeholder();
+            let app = std::mem::replace(self, placeholder);
+            *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
         }
     }
 }
@@ -415,26 +669,8 @@ impl AigApp {
 
         // Desktop notifications (opt-in): one per attention edge, only
         // while the window is unfocused — the in-app badge covers the
-        // focused case. Queued session events plus fresh chat transitions
-        // this frame; anything else is dropped, never queued.
-        let session_events = std::mem::take(&mut self.state.attention_events);
-        if self.state.notify_on_attention && !focused {
-            let chat_edges: Vec<(String, Option<String>)> = self
-                .state
-                .chats
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| {
-                    let was = chat_attention_before.get(*i).copied().unwrap_or(true);
-                    !was
-                })
-                .filter(|(_, c)| c.needs_attention)
-                .map(|(_, c)| (c.title.clone(), c.attention_reason.clone()))
-                .collect();
-            for (title, reason) in due_notifications(session_events, chat_edges) {
-                notify_desktop(&title, &reason);
-            }
-        }
+        // focused case. (Shared with the window-less tray tick.)
+        fire_attention_notifications(&mut self.state, &chat_attention_before, focused);
 
         let any_attention = self.state.chats.iter().any(|c| c.needs_attention)
             || self.state.open_sessions.iter().any(|s| s.needs_attention);
@@ -2027,6 +2263,97 @@ mod tests {
         );
     }
 
+    /// The close-request decision: close-to-tray only engages with the
+    /// preference on AND a live tray; a second close while hidden quits
+    /// (escape hatch); platforms that can't hide a window (Wayland)
+    /// stash-and-close instead of hiding.
+    #[test]
+    fn close_action_table() {
+        use CloseAction::*;
+        // Plain close, preference off: quit.
+        assert_eq!(close_action(false, false, true, false, true), Quit);
+        // Preference on, tray alive, window hideable: hide.
+        assert_eq!(close_action(false, true, true, false, true), HideWindow);
+        // Same but Wayland (can't hide): close and stash for a
+        // tray-only life.
+        assert_eq!(close_action(false, true, true, false, false), CloseAndStash);
+        // No tray (not registered / dead): no way back in — quit.
+        assert_eq!(close_action(false, true, false, false, false), Quit);
+        // Already hidden (X11 hide path): second close quits.
+        assert_eq!(close_action(false, true, true, true, true), Quit);
+        // A tray Quit is in flight: never intercept again.
+        assert_eq!(close_action(true, true, true, false, true), Quit);
+    }
+
+    /// The Wayland capability core: only Wayland sessions can't hide a
+    /// window (winit's set_visible is a no-op there).
+    #[test]
+    fn window_hiding_capability() {
+        assert!(crate::tray::can_hide_with_wayland(false), "X11 can hide");
+        assert!(
+            !crate::tray::can_hide_with_wayland(true),
+            "Wayland cannot hide"
+        );
+    }
+
+    /// The stash round-trip that powers Wayland close-to-tray: an app
+    /// marked hide_on_exit moves itself into the stash on exit (all
+    /// live state intact), and main() takes it back out to re-create a
+    /// window around it. A quitting app stashes nothing.
+    #[test]
+    fn app_stash_round_trip_on_exit() {
+        let mut app = AigApp {
+            hide_on_exit: true,
+            ..AigApp::placeholder()
+        };
+        app.state.status = "stashed marker".into();
+        // on_exit's stash half, driven directly (eframe calls it with a
+        // glow context we don't have headlessly; the parameter is
+        // unused by our impl).
+        eframe::App::on_exit(&mut app, None);
+        let stashed = take_stashed_app().expect("hide_on_exit app was stashed");
+        assert_eq!(stashed.state.status, "stashed marker");
+        assert!(take_stashed_app().is_none(), "stash was consumed");
+
+        // Quitting apps are not stashed (they die with the window).
+        let mut quitting_app = AigApp {
+            hide_on_exit: true,
+            quitting: true,
+            ..AigApp::placeholder()
+        };
+        eframe::App::on_exit(&mut quitting_app, None);
+        assert!(take_stashed_app().is_none());
+    }
+
+    /// Tray commands picked while window-less: stopping a background
+    /// session is pure state (no window resurrected), and commands
+    /// that DO need the window are queued in order for the re-created
+    /// window's first tray_tick.
+    #[cfg(unix)] // needs a unix-y spawnable stand-in for claude (/bin/cat)
+    #[test]
+    fn windowless_tray_commands_apply_on_return() {
+        let opts = aig_ipc::DriverOptions {
+            claude_path: Some(std::path::PathBuf::from("/bin/cat")),
+            ..Default::default()
+        };
+        let mut chat = crate::chat::ChatTab::start(opts, "tray test".into()).unwrap();
+        chat.detached = true;
+        let id = chat.id;
+        let mut app = AigApp::placeholder();
+        app.state.chats.push(chat);
+
+        // Stop from the tray while window-less: the chat is closed
+        // without any window existing.
+        app.stop_chat_from_tray(id);
+        assert!(app.state.chats.is_empty(), "chat stopped from the tray");
+
+        // Enqueued commands replay in order on return.
+        app.hidden_in_tray = true;
+        app.enqueue_tray_command(crate::tray::TrayCommand::Show);
+        app.enqueue_tray_command(crate::tray::TrayCommand::Toggle);
+        assert_eq!(app.pending_tray_cmds.len(), 2);
+    }
+
     /// Drive the REAL app frame (top bar, status bar, sidebar, tab bar,
     /// central panel) with an active live chat and assert the composer is
     /// visible: inside the central panel, at the bottom, not covered by the
@@ -2060,6 +2387,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         app.state.chats.push(chat);
@@ -2163,6 +2492,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
@@ -2241,6 +2572,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         // /bin/cat ignores --resume and exits at once: the spawn succeeds,
@@ -2322,6 +2655,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         app.state.refresh();
@@ -2440,6 +2775,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         app.state.chats.push(chat);
@@ -2543,6 +2880,8 @@ mod tests {
             tray: None,
             hidden_in_tray: false,
             quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
             theme_scan_at: None,
         };
         let ctx = egui::Context::default();

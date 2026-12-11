@@ -369,6 +369,17 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::C
         );
         ui.checkbox(&mut state.close_to_tray, t.keep_in_tray)
             .on_hover_text(t.keep_in_tray_hint);
+        // On Wayland a window cannot be hidden, so close-to-tray works
+        // differently there (window destroyed, Show re-creates it) —
+        // say so next to the preference instead of leaving the
+        // behavior a surprise.
+        if !crate::tray::window_can_hide() {
+            ui.label(
+                RichText::new(t.keep_in_tray_wayland_note)
+                    .small()
+                    .color(theme.text_faint),
+            );
+        }
         ui.horizontal(|ui| {
             ui.label(t.system_tray);
             match &state.tray_status {
