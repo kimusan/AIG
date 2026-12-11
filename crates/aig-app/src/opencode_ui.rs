@@ -46,10 +46,14 @@ pub fn take() -> Option<Result<Vec<ProjectInfo>, String>> {
 pub fn spawn_scan(ctx: egui::Context) {
     std::thread::spawn(move || {
         // A missing CLI is surfaced (not swallowed): the sidebar renders
-        // the dedicated "install the CLI" note for it.
-        let result = aig_opencode::list_sessions().and_then(|sessions| {
-            aig_opencode::list_projects()
-                .map(|projects| aig_opencode::group_projects(&sessions, &projects))
+        // the dedicated "install the CLI" note for it. The service is
+        // brought up first if needed — with only the CLI installed
+        // there is no service until something asks for one.
+        let result = aig_opencode::ensure_service().and_then(|_| {
+            aig_opencode::list_sessions().and_then(|sessions| {
+                aig_opencode::list_projects()
+                    .map(|projects| aig_opencode::group_projects(&sessions, &projects))
+            })
         });
         set(result);
         ctx.request_repaint();
@@ -354,6 +358,16 @@ pub fn spawn_ecosystem(ctx: egui::Context) {
         r.unwrap_or_default()
     }
     std::thread::spawn(move || {
+        // Same service contract as the session scan: bring the daemon up
+        // if the CLI is present but nothing is serving.
+        if let Err(e) = aig_opencode::ensure_service() {
+            if let Ok(mut slot) = ECO.lock() {
+                *slot = Some(Err(e));
+                ECO_SET.store(true, Ordering::Release);
+            }
+            ctx.request_repaint();
+            return;
+        }
         let results = (
             aig_opencode::agents(),
             aig_opencode::models(),

@@ -27,9 +27,9 @@ pub mod model;
 
 pub use client::{
     agents, api, available, commands, compact, config_layers, create_session, default_model,
-    delete_session, fork, interrupt, latest_messages, list_projects, list_sessions, mcp_servers,
-    messages, models, permission_reply, permission_requests, plugins, prompt, run_command,
-    service_url, session_info,
+    delete_session, ensure_service, fork, interrupt, latest_messages, list_projects, list_sessions,
+    mcp_servers, messages, models, permission_reply, permission_requests, plugins, prompt,
+    run_command, service_url, session_info,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{

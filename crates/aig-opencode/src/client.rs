@@ -142,6 +142,36 @@ pub fn available() -> bool {
     service_url().is_some()
 }
 
+/// How long `opencode service start` may take to bring the daemon up
+/// (cold start: node boot, project scan).
+const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Make sure the shared background service is running, starting it if
+/// needed. The service only exists while an opencode session is active
+/// or something asked it to serve — with just the CLI installed, AIG
+/// would otherwise see "not running" and show nothing. `opencode
+/// service start` is the CLI's own managed-daemon path; AIG still never
+/// touches the service's port or credentials.
+///
+/// Error contract with the sidebar: a missing CLI propagates the usual
+/// `could not start \`opencode\`` spawn error (rendered as the
+/// install-the-CLI note); a daemon that won't come up gets a distinct
+/// `opencode service …` message.
+pub fn ensure_service() -> Result<(), String> {
+    if service_url().is_some() {
+        return Ok(());
+    }
+    run(&["service", "start"], SERVICE_START_TIMEOUT)
+        .map_err(|e| format!("opencode service failed to start: {e}"))?;
+    if service_url().is_none() {
+        return Err(format!(
+            "opencode service did not come up within {}s",
+            SERVICE_START_TIMEOUT.as_secs()
+        ));
+    }
+    Ok(())
+}
+
 /// All sessions (paged, newest-first from the service), including
 /// subagent children — callers filter by `parent_id`.
 pub fn list_sessions() -> Result<Vec<OcSession>, String> {
