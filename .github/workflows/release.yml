@@ -78,8 +78,12 @@ jobs:
           sha256sum "aig-$VERSION-${{ matrix.platform }}.tar.gz" > "aig-$VERSION-${{ matrix.platform }}.tar.gz.sha256"
           # The static build must be static: catch a stray dynamic dep
           # (e.g. a new C dependency linking glibc) before it ships.
+          # Both verdict strings are success: glibc ldd says
+          # "not a dynamic executable"; a musl binary answers the trace
+          # itself with "statically linked" (musl implements the
+          # LD_TRACE_LOADED_OBJECTS protocol).
           if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
-            if ldd "aig-$VERSION-${{ matrix.platform }}/aig" 2>&1 | grep -q "not a dynamic executable"; then
+            if ldd "aig-$VERSION-${{ matrix.platform }}/aig" 2>&1 | grep -qE "not a dynamic executable|statically linked"; then
               echo "OK: fully static"
             else
               echo "::error::musl binary is not static"
