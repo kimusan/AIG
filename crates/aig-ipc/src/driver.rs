@@ -91,7 +91,10 @@ impl DriverOptions {
 /// the internal tokio runtime and return immediately.
 pub struct DriverHandle {
     tx: Arc<Mutex<tokio::sync::mpsc::Sender<String>>>,
-    child: Arc<Mutex<Option<Child>>>,
+    /// The child process. A std Mutex: the only two operations are the
+    /// spawn-time setup and `stop`'s synchronous kill — nothing awaits
+    /// while holding it.
+    child: Arc<std::sync::Mutex<Option<Child>>>,
     state: Arc<AtomicU8>,
     events: Arc<Mutex<mpsc::Receiver<AppEvent>>>,
     runtime: Arc<RuntimeGuard>,
@@ -168,22 +171,34 @@ impl DriverHandle {
     }
 
     /// Terminate the CLI process (kill signal), leaving the session file on
-    /// disk in a resumable state.
+    /// disk in a resumable state. Synchronous on purpose: the kill is a
+    /// non-blocking OS call, and a runtime task would race the runtime's
+    /// own shutdown at app exit (the task can be cancelled before it
+    /// ever runs).
     pub fn stop(&self) {
-        let child = self.child.clone();
-        let state = self.state.clone();
-        self.runtime.runtime.spawn(async move {
-            let mut guard = child.lock().await;
-            if let Some(mut c) = guard.take() {
-                let _ = c.start_kill();
-            }
-            state.store(STATE_EXITED, Ordering::Relaxed);
-        });
+        if let Some(mut c) = self.child.lock().expect("child lock").take() {
+            let _ = c.start_kill();
+        }
+        self.state.store(STATE_EXITED, Ordering::Relaxed);
     }
 }
 
+/// Owns the driver's tokio runtime. Dropping a tokio runtime BLOCKS the
+/// dropping thread until every worker has shut down — at app exit that
+/// thread is the UI thread, and on Windows worker shutdown can take
+/// seconds (the window freezes, "not responding", then closes).
+/// [`tokio::runtime::Runtime::shutdown_background`] moves the teardown
+/// to a background thread instead; the ManuallyDrop dance is the
+/// standard way to call a by-value method from Drop.
 struct RuntimeGuard {
-    runtime: tokio::runtime::Runtime,
+    runtime: std::mem::ManuallyDrop<tokio::runtime::Runtime>,
+}
+
+impl Drop for RuntimeGuard {
+    fn drop(&mut self) {
+        let runtime = unsafe { std::mem::ManuallyDrop::take(&mut self.runtime) };
+        runtime.shutdown_background();
+    }
 }
 
 /// Spawn a driver. `on_event` is unused for now (events go to the handle's
@@ -304,10 +319,12 @@ impl Driver {
 
         Ok(DriverHandle {
             tx: Arc::new(Mutex::new(stdin_tx)),
-            child: Arc::new(Mutex::new(Some(child))),
+            child: Arc::new(std::sync::Mutex::new(Some(child))),
             state,
             events: Arc::new(Mutex::new(ev_rx_std)),
-            runtime: Arc::new(RuntimeGuard { runtime }),
+            runtime: Arc::new(RuntimeGuard {
+                runtime: std::mem::ManuallyDrop::new(runtime),
+            }),
         })
     }
 }
@@ -374,6 +391,39 @@ mod tests {
             args.windows(2)
                 .any(|w| w == ["--permission-prompt-tool", "stdio"]),
             "got {args:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quit_timing {
+    use super::*;
+
+    /// Mimics app quit: a driver with a turn running, stop() called,
+    /// then the handle dropped (the last Arc<RuntimeGuard> reference) —
+    /// the runtime drops on the caller's thread, exactly like the
+    /// eframe main thread at exit. Times the drop.
+    #[test]
+    fn driver_drop_is_fast_with_a_running_turn() {
+        let opts = DriverOptions {
+            cwd: Some(std::env::temp_dir()),
+            include_partial: true,
+            ..Default::default()
+        };
+        let handle = match Driver::spawn(opts) {
+            Ok(h) => h,
+            Err(_) => return, // no claude CLI in this environment
+        };
+        // Start a turn so the child is mid-work like a real chat.
+        handle.send_user_turn("count slowly to 100, one number per line");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        handle.stop();
+        let t0 = std::time::Instant::now();
+        drop(handle);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "dropping the driver handle (runtime drop) took {elapsed:?}; app quit would block the UI thread that long"
         );
     }
 }
