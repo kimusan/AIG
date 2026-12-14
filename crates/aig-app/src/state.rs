@@ -48,10 +48,16 @@ pub struct OcLive {
     /// Token usage for the context meter (§15.4 step 4), refreshed by
     /// every poll that fetched messages.
     pub usage: Option<OcUsage>,
-    /// The session model's context window, from the ecosystem
+    /// The session's context window, from the ecosystem
     /// catalogue; None when the model (or its limit) is unknown — the
     /// meter degrades to a plain token count.
     pub ctx_limit: Option<u64>,
+    /// The initial transcript load was requested (set at open); the
+    /// update loop consumes it and spawns the fetch.
+    pub load_pending: bool,
+    /// The initial transcript load is in flight — the view shows a
+    /// spinner and the poll loop stands down until it lands.
+    pub loading: bool,
 }
 
 /// What the context meter shows (§15.4 step 4): the prompt the model
@@ -798,6 +804,40 @@ impl AigState {
         self.recompute_index_status();
     }
 
+    /// Apply a landed initial opencode transcript load (from
+    /// [`crate::opencode_ui::take_opens`]): replace the (empty) view
+    /// entries, seed the context meter, and let the poll loop resume
+    /// with the load's `updated` watermark. A failed load surfaces as
+    /// the view's error (shown in place of the transcript).
+    pub fn apply_oc_open(&mut self, result: crate::opencode_ui::OpenResult) {
+        let t = self.t();
+        let Some(open) = self
+            .open_sessions
+            .iter_mut()
+            .find(|s| s.summary.session_id == result.session_id)
+        else {
+            return;
+        };
+        let Some(oc) = open.oc.as_mut() else {
+            return;
+        };
+        oc.loading = false;
+        oc.busy = result.busy;
+        oc.updated = result.updated;
+        match result.entries {
+            Ok(entries) => {
+                oc.usage = result.usage;
+                open.entries = entries;
+                open.auto_scroll = true;
+            }
+            Err(e) => {
+                oc.usage = None;
+                oc.error = Some(t.opencode_load_failed(&e));
+            }
+        }
+        self.update_oc_ctx_limits();
+    }
+
     /// Apply a finished background opencode ecosystem fetch (from
     /// [`crate::opencode_ui`]). Errors (including a missing CLI — the
     /// opencode section renders the dedicated note for that) are stored
@@ -993,47 +1033,40 @@ impl AigState {
             return i;
         }
         // Loading goes through the owning backend: claude transcripts
-        // are files on disk; opencode sessions are paged reads through
-        // the service. (Blocking on click is deliberate for now — an
-        // opencode message load is a few hundred ms; a loading state
-        // can come later if it ever feels slow.)
-        let mut open_usage: Option<OcUsage> = None;
-        let summary_cost = summary.stats.cost_usd;
+        // are files on disk (a fast local read — synchronous is fine);
+        // opencode sessions are paged reads through the service, which
+        // can take seconds on a cold service — those open immediately
+        // with a loading state and the transcript lands in the
+        // background (the update loop spawns the fetch from
+        // `load_pending`).
+        let mut oc = None;
         let entries = match summary.backend {
             aig_core::Backend::Claude => aig_core::sessions::load_transcript(&summary.file_path),
-            aig_core::Backend::Opencode => match aig_opencode::messages(&summary.session_id) {
-                Ok(msgs) => {
-                    // Context meter (§15.4 step 4): seed it from the
-                    // messages being loaded, and make sure the model
-                    // catalogue is fresh enough to know the window.
-                    open_usage = oc_usage_of(&msgs, (summary_cost > 0.0).then_some(summary_cost));
-                    if self
-                        .oc_eco_last
-                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10))
-                    {
-                        self.oc_eco_pending = true;
-                    }
-                    aig_opencode::transcript_entries(&msgs, &summary.session_id)
+            aig_core::Backend::Opencode => {
+                // Context meter (§15.4 step 4): the catalogue must be
+                // fresh enough to know the model's window.
+                if self
+                    .oc_eco_last
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10))
+                {
+                    self.oc_eco_pending = true;
                 }
-                Err(e) => {
-                    self.status = self.t().opencode_load_failed(&e);
-                    Vec::new()
-                }
-            },
+                // The view starts its poll loop immediately — a
+                // session that is running right now (busy > idle in
+                // the listing) keeps streaming after the load lands.
+                oc = Some(OcLive {
+                    busy: summary.is_live(),
+                    load_pending: true,
+                    ..Default::default()
+                });
+                Vec::new()
+            }
         };
         let loaded_size = summary.size_bytes;
         // opencode views carry the live-chat state: a session that is
         // running right now (busy > idle in the listing) starts its
         // poll loop immediately, `updated: 0` forces the first poll to
         // fetch messages.
-        let oc = match summary.backend {
-            aig_core::Backend::Opencode => Some(OcLive {
-                busy: summary.is_live(),
-                usage: open_usage,
-                ..Default::default()
-            }),
-            aig_core::Backend::Claude => None,
-        };
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
         // Restore the user's fold choices and annotations (bookmarks,
         // notes) from the persistent stores.
@@ -1681,6 +1714,118 @@ mod tests {
         assert!(
             !state.opencode_found,
             "spawn failure: the CLI binary is missing"
+        );
+    }
+
+    /// Opening an opencode session is instant: the view appears empty
+    /// with a pending background load — the transcript fetch is a
+    /// service round-trip (seconds on a cold service) and must never
+    /// block the UI thread.
+    #[test]
+    fn opencode_session_opens_async() {
+        let mut state = AigState::default();
+        let summary = aig_core::SessionSummary {
+            session_id: "oc_async".into(),
+            backend: aig_core::Backend::Opencode,
+            file_path: PathBuf::from("opencode://oc_async"),
+            ..Default::default()
+        };
+        let i = state.ensure_session_open(summary);
+        let open = &state.open_sessions[i];
+        assert!(
+            open.entries.is_empty(),
+            "no transcript yet — loads in the background"
+        );
+        let oc = open.oc.as_ref().expect("opencode views carry live state");
+        assert!(
+            oc.load_pending,
+            "load requested, waiting for the update loop"
+        );
+        assert!(!oc.loading, "not in flight until the update loop spawns it");
+    }
+
+    /// A landed initial load fills the view: entries, context-meter
+    /// usage, the poll-loop watermark — and a failed load surfaces as
+    /// the view's error instead of a silent empty transcript.
+    #[test]
+    fn opencode_initial_load_lands_in_view() {
+        let mut state = AigState::default();
+        state.open_sessions.push(OpenSession {
+            summary: aig_core::SessionSummary {
+                session_id: "oc_land".into(),
+                backend: aig_core::Backend::Opencode,
+                file_path: PathBuf::from("opencode://oc_land"),
+                ..Default::default()
+            },
+            oc: Some(OcLive {
+                load_pending: false,
+                loading: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        let bytes: Vec<u8> = concat!(
+            r#"{"type":"user","sessionId":"oc_land","uuid":"u1","message":{"role":"user","content":"hi"}}"#,
+            "\n",
+        )
+        .as_bytes()
+        .to_vec();
+        let entries = aig_core::sessions::parse_transcript_bytes(&bytes);
+        assert_eq!(entries.len(), 1);
+
+        state.apply_oc_open(crate::opencode_ui::OpenResult {
+            session_id: "oc_land".into(),
+            entries: Ok(entries),
+            usage: Some(OcUsage {
+                context: 300,
+                output: 0,
+                cost_usd: 0.0,
+            }),
+            updated: 12345,
+            busy: true,
+        });
+        let open = &state.open_sessions[0];
+        assert!(!open.oc.as_ref().unwrap().loading, "spinner stops");
+        assert_eq!(open.entries.len(), 1, "transcript landed");
+        assert!(open.auto_scroll, "view scrolls to the fresh tail");
+        let oc = open.oc.as_ref().unwrap();
+        assert_eq!(oc.updated, 12345, "poll watermark from the load");
+        assert!(oc.busy, "a mid-turn session keeps polling");
+        assert_eq!(oc.usage.as_ref().unwrap().context, 300);
+
+        // A failed FIRST load: the error shows in the view, transcript
+        // stays empty, no spinner stuck.
+        state.open_sessions.push(OpenSession {
+            summary: aig_core::SessionSummary {
+                session_id: "oc_fail".into(),
+                backend: aig_core::Backend::Opencode,
+                file_path: PathBuf::from("opencode://oc_fail"),
+                ..Default::default()
+            },
+            oc: Some(OcLive {
+                loading: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        state.apply_oc_open(crate::opencode_ui::OpenResult {
+            session_id: "oc_fail".into(),
+            entries: Err("service unreachable".into()),
+            usage: None,
+            updated: 0,
+            busy: false,
+        });
+        let open = &state.open_sessions[1];
+        let oc = open.oc.as_ref().unwrap();
+        assert!(!oc.loading);
+        assert!(open.entries.is_empty());
+        assert!(
+            oc.error
+                .as_deref()
+                .is_some_and(|e| e.contains("service unreachable")),
+            "load failure surfaces in the view: {:?}",
+            oc.error
         );
     }
 

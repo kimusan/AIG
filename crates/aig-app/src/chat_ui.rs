@@ -22,6 +22,20 @@ pub fn show_session(
     t: &'static crate::i18n::Strings,
     ac_ctx: &crate::autocomplete::AcCtx,
 ) {
+    // Async initial load (opencode sessions opened from the sidebar):
+    // a spinner in place of the whole view until the service delivers,
+    // or the load error if it never does — never a frozen window, and
+    // nothing to type into until the conversation is actually there.
+    if let Some(oc) = session.oc.as_ref() {
+        if oc.loading {
+            ui.vertical_centered(|ui| {
+                ui.add_space(48.0);
+                ui.add(egui::Spinner::new().size(28.0));
+                ui.label(egui::RichText::new(t.oc_loading_session).color(theme.text_dim));
+            });
+            return;
+        }
+    }
     // The composer lives in a nested bottom panel: show_inside reserves
     // its space synchronously, so it is always visible at the bottom and
     // the toolbar/transcript above can never push it off-screen.
@@ -330,6 +344,21 @@ pub fn show_session(
             });
     }
     ui.add_space(4.0);
+
+    // A failed initial load with no transcript: the error in place of
+    // the (empty) transcript view. (The loading spinner itself lives at
+    // the top of the view — the composer must not render either.)
+    if let Some(oc) = session.oc.as_ref() {
+        if let Some(err) = &oc.error {
+            if session.entries.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(err).small().color(theme.warning));
+                });
+                return;
+            }
+        }
+    }
 
     // Transcript fills everything between toolbar and composer.
     let mut jumped = false;
@@ -3153,6 +3182,74 @@ mod meta_render_tests {
     /// sits at the bottom without overlapping either. Regression test for
     /// the cramped layout where the toolbar vanished and no transcript
     /// text was visible.
+    /// While an opencode session's initial transcript load is in
+    /// flight, the view shows the spinner note and nothing else — no
+    /// blank transcript, no composer to type into; once the load
+    /// lands, the full view (composer included) returns.
+    #[test]
+    fn oc_session_view_loading_state() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let mut session = session_with(&[]);
+        session.summary.session_id = "oc_loading_view".into();
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.oc = Some(crate::state::OcLive {
+            loading: true,
+            ..Default::default()
+        });
+
+        // Fresh context per phase: read_response keeps widgets from the
+        // previous pass, so "not rendered" needs a context that never
+        // saw the widget. 3 frames per phase: egui panels converge from
+        // a stale default height over a couple of passes, and
+        // read_response only sees the second-to-last one.
+        let render = |session: &mut OpenSession| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(egui::FontDefinitions::default());
+            theme.apply(&ctx);
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                });
+            }
+            ctx
+        };
+
+        // Loading: spinner note, no composer.
+        let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("oc_composer").with("oc_loading_view"))
+                .is_none(),
+            "loading view must not render the composer"
+        );
+
+        // Landed: the full view returns.
+        session.oc.as_mut().unwrap().loading = false;
+        let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("oc_composer").with("oc_loading_view"))
+                .is_some(),
+            "loaded view renders the composer again"
+        );
+    }
+
     #[test]
     fn session_layout_gives_toolbar_transcript_and_composer_space() {
         let ctx = egui::Context::default();

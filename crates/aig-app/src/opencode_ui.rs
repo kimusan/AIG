@@ -90,6 +90,59 @@ static SENDS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
 static CREATED: Mutex<Option<Result<aig_core::SessionSummary, String>>> = Mutex::new(None);
 static CREATED_SET: AtomicBool = AtomicBool::new(false);
 
+/// The initial full message load for a just-opened opencode session
+/// (the open itself must not block the UI thread). `updated` is the
+/// newest message time, so the poll loop doesn't immediately refetch
+/// what the load just delivered.
+pub struct OpenResult {
+    pub session_id: String,
+    pub entries: Result<Vec<TranscriptEntry>, String>,
+    /// Context-meter seeding (§15.4 step 4) from the loaded messages.
+    pub usage: Option<crate::state::OcUsage>,
+    /// Newest `time.updated` across the loaded messages.
+    pub updated: i64,
+    /// Whether the session was mid-turn at open time (kept in the view
+    /// so a live session continues polling after the load lands).
+    pub busy: bool,
+}
+
+static OPENS: Mutex<Vec<OpenResult>> = Mutex::new(Vec::new());
+
+/// Drain landed initial loads.
+pub fn take_opens() -> Vec<OpenResult> {
+    std::mem::take(&mut *OPENS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Fetch a session's full transcript off the UI thread. `cost` is the
+/// session's own cost report (preferred for the context meter);
+/// `busy` is whether it was mid-turn at open time.
+pub fn spawn_open(ctx: egui::Context, session_id: String, cost: Option<f64>, busy: bool) {
+    std::thread::spawn(move || {
+        let result = match aig_opencode::messages(&session_id) {
+            Ok(msgs) => OpenResult {
+                updated: msgs
+                    .iter()
+                    .filter_map(|m| m.time.updated.or(m.time.created))
+                    .max()
+                    .unwrap_or(0),
+                usage: crate::state::oc_usage_of(&msgs, cost.filter(|c| *c > 0.0)),
+                entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
+                session_id,
+                busy,
+            },
+            Err(e) => OpenResult {
+                session_id,
+                entries: Err(e),
+                usage: None,
+                updated: 0,
+                busy,
+            },
+        };
+        push(&OPENS, result);
+        ctx.request_repaint();
+    });
+}
+
 fn push<T>(slot: &Mutex<Vec<T>>, v: T) {
     if let Ok(mut g) = slot.lock() {
         g.push(v);

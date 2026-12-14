@@ -620,13 +620,15 @@ impl AigApp {
         }
         // Busy turns animate the composer spinner, and the CLI can be
         // silent for minutes mid-tool-run — no events would wake the
-        // loop, so guarantee frames while anything is running.
+        // loop, so guarantee frames while anything is running. Initial
+        // opencode loads animate their spinner too (and arrive by
+        // repaint, not user input).
         if self.state.chats.iter().any(|c| c.busy)
             || self
                 .state
                 .open_sessions
                 .iter()
-                .any(|s| s.oc.as_ref().is_some_and(|o| o.busy))
+                .any(|s| s.oc.as_ref().is_some_and(|o| o.busy || o.loading))
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -929,7 +931,12 @@ impl AigApp {
         // Requests out. Index-based loop: the state is mutated in place
         // and nothing is added or removed here.
         for i in 0..self.state.open_sessions.len() {
-            let id = self.state.open_sessions[i].summary.session_id.clone();
+            let summary = &self.state.open_sessions[i].summary;
+            let id = summary.session_id.clone();
+            // Read before the `oc` mutable borrow below (the initial
+            // load spawn needs them).
+            let open_cost = (summary.stats.cost_usd > 0.0).then_some(summary.stats.cost_usd);
+            let open_busy = summary.is_live();
             let Some(oc) = self.state.open_sessions[i].oc.as_mut() else {
                 continue;
             };
@@ -973,7 +980,16 @@ impl AigApp {
                     decision,
                 );
             }
-            if oc.busy && !oc.polling {
+            // Initial transcript load (async open): one fetch, never
+            // stacked — `loading` stands in for "in flight".
+            if oc.load_pending {
+                oc.load_pending = false;
+                oc.loading = true;
+                crate::opencode_ui::spawn_open(ctx.clone(), id.clone(), open_cost, open_busy);
+            }
+            // Polls stand down while the initial load is in flight —
+            // it delivers the whole transcript itself.
+            if oc.busy && !oc.polling && !oc.loading {
                 let due = oc
                     .last_poll
                     .is_none_or(|p| p.elapsed() >= std::time::Duration::from_millis(800));
@@ -983,6 +999,11 @@ impl AigApp {
                     crate::opencode_ui::spawn_poll(ctx.clone(), id, oc.updated);
                 }
             }
+        }
+        // Landed initial loads: entries land, spinner stops, polling
+        // resumes from the load's updated watermark.
+        for open in crate::opencode_ui::take_opens() {
+            self.state.apply_oc_open(open);
         }
 
         // Send/interrupt/reply outcomes in.
