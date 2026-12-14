@@ -187,6 +187,21 @@ pub fn show_session(
             .default_width(380.0)
             .min_width(220.0)
             .show_inside(ui, |ui| terminal_panel(ui, theme, session, t));
+
+        // Grab-space gap: the panel's resize handle is a thin strip on
+        // its left edge with a ~5px grab radius on each side, and the
+        // transcript's scrollbar hugs that same edge — without a
+        // spacer the two compete for the pointer and the splitter is
+        // nearly impossible to grab. A small dead strip (plain
+        // background, no widgets) keeps them apart; the resize grab
+        // still reaches across it.
+        egui::SidePanel::right(
+            egui::Id::new("session_terminal_gap").with(&session.summary.session_id),
+        )
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_width(8.0)
+        .show_inside(ui, |_| {});
     }
 
     // Nothing rendered below may paint into the reserved side panels:
@@ -3927,6 +3942,21 @@ mod meta_render_tests {
         assert!(
             width.right() <= block.left() + 1.0,
             "transcript column overlaps the panel: {width:?} vs block {block:?}"
+        );
+
+        // Grab space: the panel's resize splitter needs clearance from
+        // the transcript's scrollbar (egui's resize grab radius is 5px
+        // each side) — the spacer panel keeps the panel's left edge a
+        // full gap away from the transcript's column.
+        let panel = ctx
+            .read_response(egui::Id::new("terminal_panel_marker").with("oc_clip"))
+            .expect("panel marker rendered")
+            .rect;
+        assert!(
+            panel.left() - width.right() >= 6.0,
+            "no grab space between the transcript scrollbar and the panel \
+             resizer: gap {:.1}px ({width:?} vs {panel:?})",
+            panel.left() - width.right()
         );
     }
 
