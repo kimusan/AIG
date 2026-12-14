@@ -401,6 +401,15 @@ pub fn show_session(
         .stick_to_bottom(session.auto_scroll)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Test probe: the transcript's allocated width. Panels
+            // (minimap, terminal) reserve first, so this rect's right
+            // edge must stay clear of them — tests assert the terminal
+            // panel doesn't render behind the bubbles.
+            let _ = ui.interact(
+                ui.max_rect(),
+                egui::Id::new("transcript_width_marker").with(&session.summary.session_id),
+                egui::Sense::hover(),
+            );
             // Consecutive bookkeeping notes merge into one folded group
             // (a burst of system lines must not fill the screen).
             for run in group_note_runs(&session.entries, session.highlight.as_deref()) {
@@ -742,6 +751,14 @@ fn terminal_panel(
     session: &mut OpenSession,
     t: &'static crate::i18n::Strings,
 ) {
+    // Test probe: the panel's full rect under a stable id — layout
+    // tests assert the panel never grows beyond its default width
+    // (long commands must not poison egui's persisted panel state).
+    let _ = ui.interact(
+        ui.max_rect(),
+        egui::Id::new("terminal_panel_marker").with(&session.summary.session_id),
+        egui::Sense::hover(),
+    );
     egui::Frame::new()
         .fill(theme.code_bg)
         .inner_margin(egui::Margin::same(8))
@@ -759,7 +776,7 @@ fn terminal_panel(
                 });
                 return;
             }
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
@@ -3250,13 +3267,24 @@ mod meta_render_tests {
         );
         assert!(ctx.read_response(block_id).is_none(), "panel closed");
 
-        // Open: the command block renders.
+        // Open: the command block renders — and the transcript's
+        // allocated width must exclude the panel (a panel that paints
+        // without reserving leaves the bubbles running underneath it).
         session.terminal_open = true;
         let ctx = render(&mut session);
         let block = ctx.read_response(block_id).expect("command block rendered");
+        let transcript = ctx
+            .read_response(egui::Id::new("transcript_width_marker").with("oc_term"))
+            .expect("transcript marker rendered");
         assert!(
             block.rect.left() > 700.0 && block.rect.right() > 1100.0,
             "panel sits on the right side: {:?}",
+            block.rect
+        );
+        assert!(
+            transcript.rect.right() <= block.rect.left() + 1.0,
+            "transcript must not run under the terminal panel: transcript {:?}, panel block {:?}",
+            transcript.rect,
             block.rect
         );
 
@@ -3322,6 +3350,96 @@ mod meta_render_tests {
         // by these render frames (the transcript scrolled to the entry
         // and cleared it) — that consume-on-render is itself the
         // tested behavior of the annotations/minimap jumps.
+    }
+
+    /// Long command lines must not poison the terminal panel: the
+    /// panel's content scroll area is scrollable in BOTH axes, so an
+    /// unbounded-width command (a LayoutJob label never wraps) clips
+    /// inside the viewport instead of expanding the panel's min_rect —
+    /// egui persists the panel's content rect as PanelState every
+    /// frame, and a vertical-only scroll area with auto_shrink([false,
+    /// false]) expands to fit content on the cross axis. A poisoned
+    /// state made the resizable panel swallow the whole view on the
+    /// next frame, painting its background behind the bubbles.
+    #[test]
+    fn terminal_panel_long_commands_do_not_grow_the_panel() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+
+        let long_cmd = format!(
+            "cargo build --features {} --release",
+            "very-long-flag ".repeat(40)
+        );
+        let mut session = session_with(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"short"}}]},"uuid":"a1"}"#,
+        ]);
+        session.summary.session_id = "oc_longcmd".into();
+        session.summary.backend = aig_core::Backend::Opencode;
+        {
+            let e = &mut session.entries[0];
+            if let Some(aig_core::TranscriptContent::Assistant(bs)) = e.content.as_mut() {
+                if let Some(aig_core::ContentBlock::ToolUse { input, .. }) = bs.first_mut() {
+                    input["command"] = serde_json::json!(long_cmd);
+                }
+            }
+        }
+        session.terminal_open = true;
+
+        let panel_id = egui::Id::new("terminal_panel_marker").with("oc_longcmd");
+        let transcript_id = egui::Id::new("transcript_width_marker").with("oc_longcmd");
+        let block_id = egui::Id::new("terminal_block").with("a1");
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        // Many frames: the poisoning took one frame to store and one to
+        // load — a stable layout across a dozen frames proves the state
+        // the panel persists never widens.
+        for frame in 0..12 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                },
+            );
+            let panel = ctx
+                .read_response(panel_id)
+                .expect("panel marker rendered")
+                .rect;
+            assert!(
+                panel.width() <= 400.0,
+                "frame {frame}: panel grew past its default width: {panel:?}"
+            );
+            let transcript = ctx
+                .read_response(transcript_id)
+                .expect("transcript marker rendered")
+                .rect;
+            assert!(
+                transcript.right() <= panel.left() + 1.0,
+                "frame {frame}: transcript runs under the panel: {transcript:?} vs {panel:?}"
+            );
+        }
+        // The long command still rendered (clipped/scrollable, not lost).
+        assert!(
+            ctx.read_response(block_id).is_some(),
+            "long command block renders"
+        );
     }
 
     /// The opencode session composer (§15 live chat): opencode sessions
