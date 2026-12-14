@@ -439,12 +439,14 @@ fn session_row(
     // otherwise pixel-identical, and the section header alone wasn't
     // clear enough to tell them apart at a glance.
     backend_chip(ui, theme, t, session.backend);
+    // Selected rows fill with the theme's selection color
+    // (`accent_dim` — dark brown in Midnight, dim in every dark
+    // theme), so the text stays `theme.text`: the old "background
+    // color" choice rendered near-black on that fill and was
+    // unreadable. `row_text_contrast` guards the invariant.
     let resp = ui.add_sized(
         [ui.available_width(), 0.0],
-        egui::Button::selectable(
-            selected,
-            egui::RichText::new(title).color(if selected { theme.bg } else { theme.text }),
-        ),
+        egui::Button::selectable(selected, egui::RichText::new(title).color(theme.text)),
     );
     if resp.clicked() {
         events.clicked = Some(session.clone());
@@ -474,8 +476,11 @@ fn session_row(
         ),
     );
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+        // Same reasoning as the title: the selected row's fill is dim,
+        // so the timestamp brightens to full text instead of staying
+        // faint (which fell below readable contrast in Solarized Dark).
         ui.label(RichText::new(when).small().color(if selected {
-            theme.text_dim
+            theme.text
         } else {
             theme.text_faint
         }));
@@ -520,5 +525,50 @@ fn humansize(bytes: u64) -> String {
         format!("{:.0} KB", b / K)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Selected session rows keep the app-wide selection look: the
+    /// theme's `accent_dim` fill (egui's `selection.bg_fill`) with
+    /// `theme.text` on top. Guard that invariant with a WCAG contrast
+    /// ratio: the previous choice of `theme.bg` for the selected title
+    /// was near-black on Midnight's dark-brown fill (~1.5:1) and
+    /// unreadable in every dark theme. 3.0 is the WCAG bar for large
+    /// text; Solarized Dark's muted palette sits just above it, and
+    /// every other theme clears it comfortably.
+    #[test]
+    fn row_text_contrast() {
+        fn lin(c: f32) -> f32 {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(c: egui::Color32) -> f32 {
+            let [r, g, b, _] = c.to_array();
+            0.2126 * lin(r as f32 / 255.0)
+                + 0.7152 * lin(g as f32 / 255.0)
+                + 0.0722 * lin(b as f32 / 255.0)
+        }
+        fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+            let (la, lb) = (luminance(a), luminance(b));
+            let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        for pref in aig_render::BUILTIN_THEMES {
+            let th = pref.theme();
+            let ratio = contrast(th.text, th.accent_dim);
+            assert!(
+                ratio >= 3.0,
+                "{}: selected-row text {:?} on selection fill {:?} is only {ratio:.2}:1",
+                th.name,
+                th.text,
+                th.accent_dim
+            );
+        }
     }
 }
