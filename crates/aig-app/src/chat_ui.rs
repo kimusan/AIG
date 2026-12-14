@@ -1256,14 +1256,17 @@ fn oc_composer(
         // Context meter (§15.4 step 4): model, the context the last
         // turn consumed against the model's window (from the ecosystem
         // catalogue), and the session cost. Degrades to a plain token
-        // count when the window is unknown.
+        // count when the window is unknown. The labels render above the
+        // input; the fill bar renders on the send row (right-aligned),
+        // so `meter` carries the data down to it.
+        let mut meter: Option<(crate::state::OcUsage, Option<u64>)> = None;
         if let Some(oc) = session.oc.as_ref() {
             if let Some(u) = oc.usage {
-                // Row 1: model + token counts + cost as plain labels —
-                // they keep their natural size and never clip (the old
-                // single-row layout squeezed the bar's text away).
-                // The probe carries the row's rect so tests can check
-                // the two-row layout.
+                // Model + token counts + cost as plain labels above the
+                // input — they keep their natural size and never clip.
+                // The fill bar lives on the send row (right-aligned);
+                // without a known window these labels stand alone.
+                meter = Some((u, oc.ctx_limit.filter(|l| *l > 0)));
                 ui.horizontal(|ui| {
                     if let Some(m) = session.summary.models.first() {
                         ui.label(egui::RichText::new(m).small().color(theme.text_dim));
@@ -1293,33 +1296,6 @@ fn oc_composer(
                         egui::Sense::hover(),
                     );
                 });
-                // Row 2: the fill bar spans the composer's full width
-                // so its inline "context x / limit (n%)" text always
-                // fits. Without a known window the token counts above
-                // stand alone (plain count, no percentage).
-                if let Some(limit) = oc.ctx_limit.filter(|l| *l > 0) {
-                    let frac = (u.context as f32 / limit as f32).min(1.0);
-                    let bar = egui::ProgressBar::new(frac)
-                        .desired_width(ui.available_width())
-                        .text(t.oc_context_meter(u.context, limit));
-                    // Near the window edge the bar turns the
-                    // warning color.
-                    let bar = if frac >= 0.9 {
-                        bar.fill(theme.warning)
-                    } else {
-                        bar
-                    };
-                    // Test probe (prefs-marker pattern): the bar's own
-                    // rect under a stable id, so tests can verify the
-                    // full-width layout without the bar's
-                    // auto-generated id.
-                    let bar_rect = ui.add(bar).rect;
-                    let _ = ui.interact(
-                        bar_rect,
-                        egui::Id::new("oc_ctx_meter_marker").with(&session.summary.session_id),
-                        egui::Sense::hover(),
-                    );
-                }
             }
         }
 
@@ -1387,6 +1363,37 @@ fn oc_composer(
                 if let Some(oc) = session.oc.as_mut() {
                     oc.interrupt = true;
                 }
+            }
+            // Context fill bar (§15.4 step 4), right-aligned on the
+            // send row: it takes whatever width the left controls
+            // leave, so its "context x / limit (n%)" text gets the
+            // whole gap instead of a squeezed slice of a shared row.
+            if let Some((u, limit)) = meter {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let Some(limit) = limit else {
+                        return;
+                    };
+                    let frac = (u.context as f32 / limit as f32).min(1.0);
+                    let bar = egui::ProgressBar::new(frac)
+                        .desired_width(ui.available_width())
+                        .text(t.oc_context_meter(u.context, limit));
+                    // Near the window edge the bar turns the
+                    // warning color.
+                    let bar = if frac >= 0.9 {
+                        bar.fill(theme.warning)
+                    } else {
+                        bar
+                    };
+                    // Test probe (prefs-marker pattern): the bar's own
+                    // rect under a stable id, so tests can verify the
+                    // layout without the bar's auto-generated id.
+                    let bar_rect = ui.add(bar).rect;
+                    let _ = ui.interact(
+                        bar_rect,
+                        egui::Id::new("oc_ctx_meter_marker").with(&session.summary.session_id),
+                        egui::Sense::hover(),
+                    );
+                });
             }
         });
         if send_on_enter || send_on_click {
@@ -2803,13 +2810,13 @@ mod meta_render_tests {
         assert!(session.annotations_open);
     }
 
-    /// The context meter above the opencode composer must show its full
-    /// status: the token labels (in/out) on their own row, and the fill
-    /// bar spanning the composer's width so its inline
-    /// "context x / limit (n%)" text never clips — the old single-row
-    /// layout squeezed the bar (and its parenthesised percentage) away.
+    /// The context meter around the opencode composer must show its
+    /// full status: the token labels (in/out) on their own content-
+    /// sized row above the input, and the fill bar on the send-button
+    /// row, right-aligned, taking the width the left controls leave —
+    /// so its inline "context x / limit (n%)" text never clips.
     #[test]
-    fn oc_context_meter_labels_own_row_and_full_width_bar() {
+    fn oc_context_meter_labels_row_and_bar_on_send_row() {
         static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
             commands: &[],
             cwd: None,
@@ -2862,16 +2869,21 @@ mod meta_render_tests {
         let bar = ctx.read_response(bar).expect("context bar");
         assert!(
             bar.rect.top() >= row.rect.bottom(),
-            "bar must sit on its own row below the labels, not share one cramped row"
+            "bar sits on the send row, below the labels row and the input"
         );
         assert!(
-            bar.rect.width() >= 600.0,
-            "bar must span the composer width so its text cannot clip: {:?}",
+            bar.rect.right() >= 770.0,
+            "bar must be right-aligned on the send row: {:?}",
+            bar.rect
+        );
+        assert!(
+            bar.rect.width() >= 250.0,
+            "bar takes the width the send controls leave, so its text cannot clip: {:?}",
             bar.rect
         );
         assert!(
             row.rect.width() < bar.rect.width(),
-            "labels row is content-sized; the bar takes the rest"
+            "labels row is content-sized; the bar gets the remaining gap"
         );
 
         // The "in" side is labelled explicitly (the context the model
