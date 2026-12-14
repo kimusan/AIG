@@ -70,14 +70,23 @@ pub fn candidates() -> Vec<PathBuf> {
     found
 }
 
-/// Run `--version` on a candidate and parse the reported version.
-/// `None` means the binary doesn't run or prints nothing parseable.
+/// Run `--version` on a candidate and classify it:
+///
+/// - `Some(version)` — a dotted version was printed (any exit code:
+///   some CLIs are sloppy about `--version`'s exit status);
+/// - `Some("")` — the binary *ran* (or the probe timed out — a cold
+///   start can be slow, e.g. Windows scanning the exe) but printed
+///   nothing parseable: an unknown version is assumed current, so a
+///   probe glitch can never demote a working CLI (the empty string
+///   ranks as 0.0.0 in [`pick`], which treats it as usable);
+/// - `None` — the candidate is not runnable at all (spawn error, or a
+///   failing `--version` with no version anywhere in the output).
 fn probe_version(program: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         // Same reason as every other spawn: no console-window flash.
@@ -86,8 +95,10 @@ fn probe_version(program: &Path, timeout: Duration) -> Option<String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
-    // Drain stdout on its own thread before waiting, like client::run.
+    // Drain both pipes on their own threads before waiting, like
+    // client::run — a chatty CLI must not block on a full pipe.
     let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
     let out_handle = std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(p) = stdout.as_mut() {
@@ -95,20 +106,42 @@ fn probe_version(program: &Path, timeout: Duration) -> Option<String> {
         }
         s
     });
+    let err_handle = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(p) = stderr.as_mut() {
+            let _ = p.read_to_string(&mut s);
+        }
+        s
+    });
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
+            Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                break None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
         }
+    };
+    let out = out_handle.join().unwrap_or_default();
+    let err = err_handle.join().unwrap_or_default();
+    match status {
+        // Timed out: slow, not broken — a cold start must not
+        // disqualify a current CLI (that would let a stale PATH
+        // install win).
+        None => Some(String::new()),
+        Some(status) => match parse_version(&format!("{out} {err}")) {
+            Some(v) => Some(v.to_string()),
+            // Ran cleanly but said something unparseable — assumed
+            // current. A FAILING --version with no version anywhere
+            // in the output means the binary is broken: skip it.
+            None if status.success() => Some(String::new()),
+            None => None,
+        },
     }
-    parse_version(&out_handle.join().unwrap_or_default()).map(str::to_string)
 }
 
 /// The first dotted version number in a `--version` output
@@ -155,9 +188,10 @@ fn version_rank(version: &str) -> (u64, u64, u64) {
     (major, minor, patch)
 }
 
-/// Can this version serve the V2 API? An unparseable major (which
-/// [`parse_version`] outputs never have) is assumed current — a format
-/// change must not lock users out.
+/// Can this version serve the V2 API? An unknown version (the empty
+/// string — the binary ran or the probe timed out but printed nothing
+/// parseable) is assumed current: a probe glitch must not lock users
+/// out or demote a working CLI.
 fn is_usable(version: &str) -> bool {
     let major = version_rank(version).0;
     major >= MIN_MAJOR || major == 0
@@ -287,10 +321,43 @@ mod tests {
 
     #[test]
     fn unparseable_versions_stay_usable() {
-        // A `--version` format change must not lock users out: a probe
-        // that yields a version our gate can't read counts as current.
+        // A `--version` format change (or a probe that timed out on a
+        // cold start) must not lock users out: a probe that yields a
+        // version our gate can't read counts as current.
         let cands = vec![(PathBuf::from("bundle"), Some("x.y.z".into()))];
         assert!(matches!(pick(&cands), CliResolution::Usable(_)));
+        // The realistic marker is the empty string (probe_version's
+        // "ran but nothing parseable").
+        let cands = vec![(PathBuf::from("bundle"), Some(String::new()))];
+        assert_eq!(pick(&cands), CliResolution::Usable("bundle".into()));
+    }
+
+    #[test]
+    fn an_unknown_bundle_beats_a_stale_path_cli() {
+        // The Windows cold-start case: the desktop bundle's probe
+        // timed out (unknown), PATH reports 1.9.15. The bundle must
+        // still win — treating the timeout as "not a candidate" is
+        // what let the stale PATH install take over.
+        let cands = vec![
+            (PathBuf::from("bundle"), Some(String::new())),
+            (PathBuf::from("opencode"), Some("1.9.15".into())),
+        ];
+        assert_eq!(pick(&cands), CliResolution::Usable("bundle".into()));
+    }
+
+    #[test]
+    fn an_unknown_candidate_loses_to_a_real_v2() {
+        let cands = vec![
+            (PathBuf::from("bundle"), Some(String::new())),
+            (PathBuf::from("opencode"), Some("2.3.0".into())),
+        ];
+        assert_eq!(pick(&cands), CliResolution::Usable("opencode".into()));
+        // Two unknowns keep priority order (the bundle first).
+        let cands = vec![
+            (PathBuf::from("bundle"), Some(String::new())),
+            (PathBuf::from("opencode"), Some(String::new())),
+        ];
+        assert_eq!(pick(&cands), CliResolution::Usable("bundle".into()));
     }
 
     #[test]

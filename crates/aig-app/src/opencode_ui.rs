@@ -7,9 +7,10 @@
 //! drops the result in a slot the update loop polls
 //! ([`take`]) — the same handoff pattern as the CLI version probe.
 //!
-//! The result distinguishes "opencode isn't installed/running" (quiet —
-//! the sidebar just shows no opencode section) from real failures
-//! (surface as a dim note under the list).
+//! The result distinguishes "no usable CLI" (missing or too old — the
+//! sidebar shows its dedicated note) from real failures (surface as a
+//! dim note under the list) from a working listing (replaces the
+//! list).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;

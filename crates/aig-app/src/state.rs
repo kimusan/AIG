@@ -941,6 +941,12 @@ impl AigState {
     /// Apply a finished background opencode scan (from
     /// [`crate::opencode_ui`]): replaces the list, remembers failures
     /// for the dim note under the sidebar, refreshes the footer count.
+    /// A transient failure (service wouldn't start, a timeout, an API
+    /// error) KEEPS the last good list — a flaky rescan must not wipe
+    /// the sidebar; the note under the list says what failed. Only an
+    /// unusable CLI (missing, or too old for the V2 API) clears: with
+    /// no working CLI the sessions can't be opened or refreshed, so
+    /// the list would be a lie.
     pub fn apply_opencode_scan(&mut self, result: Result<Vec<ProjectInfo>, String>) {
         match result {
             Ok(projects) => {
@@ -948,7 +954,12 @@ impl AigState {
                 self.opencode_error = None;
             }
             Err(e) => {
-                self.opencode_projects.clear();
+                if matches!(
+                    crate::i18n::oc_error_kind(&e),
+                    crate::i18n::OcErrorKind::CliMissing | crate::i18n::OcErrorKind::CliTooOld
+                ) {
+                    self.opencode_projects.clear();
+                }
                 self.opencode_error = Some(e);
             }
         }
@@ -2008,18 +2019,31 @@ mod tests {
             dir_name: "opencode-/home/u/oc".into(),
             sessions: vec![oc_session],
         }];
-        state.apply_opencode_scan(Ok(groups));
+        state.apply_opencode_scan(Ok(groups.clone()));
         assert_eq!(state.opencode_projects.len(), 1);
         assert_eq!(state.opencode_projects[0].sessions.len(), 1);
         assert!(state.opencode_error.is_none());
         // 1 claude fixture session + 1 opencode session; 1 + 1 projects.
         assert_eq!(state.index_status, "2 sessions across 2 projects");
 
-        // A failed scan replaces the list with the error note.
+        // A transient scan failure keeps the last good list — the note
+        // under it says what failed, but a flaky rescan must not wipe
+        // the sidebar.
         state.apply_opencode_scan(Err("service exploded".into()));
-        assert!(state.opencode_projects.is_empty());
+        assert_eq!(state.opencode_projects.len(), 1);
         assert_eq!(state.opencode_error.as_deref(), Some("service exploded"));
-        assert_eq!(state.index_status, "1 sessions across 1 projects");
+        assert_eq!(state.index_status, "2 sessions across 2 projects");
+
+        // An unusable CLI is the one failure that clears: without a
+        // working CLI the sessions can't be opened or refreshed.
+        state.apply_opencode_scan(Err("could not start `opencode`: not found".into()));
+        assert!(state.opencode_projects.is_empty());
+        state.apply_opencode_scan(Ok(groups));
+        assert_eq!(state.opencode_projects.len(), 1);
+        state.apply_opencode_scan(Err(
+            "opencode CLI is too old: found 1.9.15, needs 2.0.0 or newer".into(),
+        ));
+        assert!(state.opencode_projects.is_empty());
 
         fs::remove_dir_all(&home).ok();
     }
