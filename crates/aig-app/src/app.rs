@@ -1860,11 +1860,19 @@ impl AigApp {
                 }
                 if !self.state.opencode_found {
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(t.oc_cli_missing())
-                            .small()
-                            .color(self.theme.warning),
-                    );
+                    // Which note depends on why opencode is unusable:
+                    // nothing installed, or a CLI too old for the V2
+                    // API (the scan error says which).
+                    let note = match self
+                        .state
+                        .opencode_error
+                        .as_deref()
+                        .map(crate::i18n::oc_error_kind)
+                    {
+                        Some(crate::i18n::OcErrorKind::CliTooOld) => t.oc_cli_too_old(),
+                        _ => t.oc_cli_missing(),
+                    };
+                    ui.label(RichText::new(note).small().color(self.theme.warning));
                 }
             });
         if close_requested {

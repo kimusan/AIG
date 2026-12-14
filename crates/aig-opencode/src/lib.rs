@@ -4,9 +4,12 @@
 //! owns sessions and exposes a documented HTTP API. This crate is AIG's
 //! *entire* integration surface with it — no file formats, no process
 //! supervision. Everything is deliberately lazy and lenient: the
-//! service may be absent (nothing installed / not started), the CLI may
-//! be an older version, and the API may grow fields — unknowns degrade
-//! to raw JSON instead of errors, mirroring aig-core's parser style.
+//! service may be absent (nothing installed / not started), and the API
+//! may grow fields — unknowns degrade to raw JSON instead of errors,
+//! mirroring aig-core's parser style. The one hard gate is the CLI
+//! version (see [`cli`]): only a 2.x-or-newer binary can serve the V2
+//! API, and a current CLI bundled with the opencode Desktop app is
+//! preferred over a stale PATH install.
 //!
 //! Transport: the `opencode` CLI itself. `opencode api <method> <path>`
 //! discovers (and, if needed, starts) the background service and
@@ -21,6 +24,7 @@
 //! `aig_core` model ([`aig_core::SessionSummary`],
 //! [`aig_core::TranscriptEntry`]).
 
+pub mod cli;
 pub mod client;
 pub mod convert;
 pub mod model;

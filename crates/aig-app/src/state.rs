@@ -952,14 +952,15 @@ impl AigState {
                 self.opencode_error = Some(e);
             }
         }
-        // Backend availability for the New Chat dialog: only a missing
-        // CLI binary means "not installed" — a service that wouldn't
-        // start, a timeout, … all still mean the CLI exists.
+        // Backend availability for the New Chat dialog: a missing CLI
+        // or one too old for the V2 API means opencode can't be used;
+        // a service that wouldn't start, a timeout, … all still mean
+        // the CLI exists.
         self.opencode_found = match &self.opencode_error {
             None => true,
             Some(err) => !matches!(
                 crate::i18n::oc_error_kind(err),
-                crate::i18n::OcErrorKind::CliMissing
+                crate::i18n::OcErrorKind::CliMissing | crate::i18n::OcErrorKind::CliTooOld
             ),
         };
         self.recompute_index_status();
@@ -2040,6 +2041,13 @@ mod tests {
         assert!(
             !state.opencode_found,
             "spawn failure: the CLI binary is missing"
+        );
+        state.apply_opencode_scan(Err(
+            "opencode CLI is too old: found 1.9.15, needs 2.0.0 or newer".into(),
+        ));
+        assert!(
+            !state.opencode_found,
+            "too old: the CLI can't serve the V2 API"
         );
     }
 

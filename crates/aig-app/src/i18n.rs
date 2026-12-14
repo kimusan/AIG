@@ -522,20 +522,41 @@ impl Strings {
     }
 
     /// The note shown in the sidebar and the opencode Preferences
-    /// section when the `opencode` CLI binary itself is missing: AIG
-    /// reaches opencode's shared background service through the CLI, so
-    /// a desktop-app-only install is invisible to AIG.
+    /// section when no usable `opencode` CLI exists at all: AIG
+    /// reaches opencode's shared background service through the CLI —
+    /// the one on PATH, or the current one bundled with the opencode
+    /// Desktop app (picked up automatically on Windows).
     pub fn oc_cli_missing(&self) -> String {
         match self.lang {
             Lang::Ko => {
-                "opencode CLI를 PATH에서 찾을 수 없습니다. AIG는 opencode의 공유 백그라운드 \
-                서비스에 CLI를 통해 접속합니다 — 데스크톱 앱만 설치되어 있으면 AIG에서 보이지 \
-                않습니다. opencode CLI를 설치하면 세션이 나타납니다."
+                "opencode CLI를 찾을 수 없습니다 — PATH에도 없고 opencode 데스크톱 앱에 포함된 \
+                CLI도 없습니다. AIG는 opencode의 공유 백그라운드 서비스에 CLI를 통해 접속합니다. \
+                opencode CLI(2.0.0 이상)를 설치하면 세션이 나타납니다."
                     .into()
             }
-            _ => "The opencode CLI was not found on PATH. AIG reaches opencode's shared \
-                background service through the CLI, so a desktop-app-only install is \
-                invisible to AIG — install the opencode CLI and its sessions will appear."
+            _ => "No usable opencode CLI was found — neither on PATH nor bundled with the \
+                opencode Desktop app. AIG reaches opencode's shared background service \
+                through the CLI — install the opencode CLI (2.0.0 or newer) and its \
+                sessions will appear."
+                .into(),
+        }
+    }
+
+    /// The note shown when the only `opencode` CLI found predates the
+    /// V2 service API (AIG requires 2.0.0+): the fix is an update, not
+    /// an install — the version bundled with the opencode Desktop app
+    /// works too (and is picked up automatically on Windows).
+    pub fn oc_cli_too_old(&self) -> String {
+        match self.lang {
+            Lang::Ko => {
+                "설치된 opencode CLI가 너무 오래되었습니다 — AIG는 V2 서비스 API가 필요해서 \
+                2.0.0 이상의 CLI가 있어야 합니다. opencode CLI를 업데이트하거나, 최신 CLI를 \
+                포함한 opencode 데스크톱 앱을 설치하면 자동으로 사용됩니다."
+                    .into()
+            }
+            _ => "The installed opencode CLI is too old — AIG needs 2.0.0 or newer (the V2 \
+                service API). Update the opencode CLI, or install the opencode Desktop \
+                app: the current CLI bundled with it is picked up automatically."
                 .into(),
         }
     }
@@ -1097,6 +1118,9 @@ impl Strings {
 pub enum OcErrorKind {
     /// The `opencode` binary is not on PATH → install-the-CLI note.
     CliMissing,
+    /// A CLI exists but predates the V2 service API (< 2.0.0) →
+    /// update-the-CLI note.
+    CliTooOld,
     /// The CLI is there but its background service refused to start →
     /// service note.
     ServiceFailed,
@@ -1117,7 +1141,12 @@ pub enum OcErrorKind {
 /// ("http 413") so digit runs inside session ids never match.
 pub fn oc_error_kind(err: &str) -> OcErrorKind {
     let hay = err.to_lowercase();
-    if hay.contains("could not start `opencode`") {
+    // The too-old check comes first: ensure_service wraps every error
+    // in an "opencode service …" prefix that would otherwise swallow
+    // it into the ServiceFailed note.
+    if hay.contains("cli is too old") {
+        OcErrorKind::CliTooOld
+    } else if hay.contains("could not start `opencode`") {
         OcErrorKind::CliMissing
     } else if hay.contains("opencode service") {
         OcErrorKind::ServiceFailed
@@ -1844,7 +1873,8 @@ mod tests {
     /// the exact error strings aig-opencode produces — pin every shape:
     /// the spawn error (CLI missing), the two service-start failures,
     /// the wrapped spawn error inside a service failure (still the
-    /// missing CLI), and a plain API failure.
+    /// missing CLI), the too-old CLI (bare and service-wrapped), and a
+    /// plain API failure.
     #[test]
     fn oc_error_classification_matches_transport_errors() {
         use OcErrorKind as K;
@@ -1857,6 +1887,19 @@ mod tests {
                 "opencode service failed to start: could not start `opencode`: program not found"
             ),
             K::CliMissing
+        );
+        assert_eq!(
+            oc_error_kind("opencode CLI is too old: found 1.9.15, needs 2.0.0 or newer"),
+            K::CliTooOld
+        );
+        // ensure_service wraps every error in its own prefix — the
+        // too-old class must survive that wrap.
+        assert_eq!(
+            oc_error_kind(
+                "opencode service failed to start: opencode CLI is too old: found 1.9.15, \
+                 needs 2.0.0 or newer"
+            ),
+            K::CliTooOld
         );
         assert_eq!(
             oc_error_kind(

@@ -13,11 +13,14 @@
 //! can't hang a caller forever — callers are still expected to keep
 //! these calls off the UI thread where latency matters.
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::cli::{self, CliResolution};
 use crate::model::{
     parse_message_page, parse_page, OcMessage, OcPermissionRequest, OcProject, OcSession,
 };
@@ -26,13 +29,34 @@ use crate::model::{
 /// start can take a moment; normal calls return in well under a second).
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The resolved CLI (see [`crate::cli`]): the desktop-app bundle when
+/// it's the only current binary, else the newest 2.x+ candidate.
+/// Probed once per process — installing or updating a CLI takes an app
+/// restart, like any PATH change.
+static CLI: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+fn cli() -> &'static Result<PathBuf, String> {
+    CLI.get_or_init(|| match cli::resolve() {
+        CliResolution::Usable(path) => Ok(path),
+        CliResolution::TooOld { version } => Err(format!(
+            "opencode CLI is too old: found {version}, needs 2.0.0 or newer"
+        )),
+        CliResolution::Missing => Err("could not start `opencode`: program not found".to_string()),
+    })
+}
+
 /// Pages fetched per list load. The cursor token embeds the sort order,
 /// so follow-up requests must pass ONLY the cursor (cursor + order is
 /// an API error).
 const PAGE_LIMIT: &str = "100";
 
 fn run(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut cmd = Command::new("opencode");
+    let program = cli().as_ref().map_err(Clone::clone)?;
+    run_with(program, args, timeout)
+}
+
+fn run_with(program: &PathBuf, args: &[&str], timeout: Duration) -> Result<String, String> {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -155,8 +179,10 @@ const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Error contract with the sidebar: a missing CLI propagates the usual
 /// `could not start \`opencode\`` spawn error (rendered as the
-/// install-the-CLI note); a daemon that won't come up gets a distinct
-/// `opencode service …` message.
+/// install-the-CLI note); a too-old CLI propagates its own distinct
+/// `CLI is too old` error (rendered as the update-the-CLI note); a
+/// daemon that won't come up gets a distinct `opencode service …`
+/// message.
 pub fn ensure_service() -> Result<(), String> {
     if service_url().is_some() {
         return Ok(());

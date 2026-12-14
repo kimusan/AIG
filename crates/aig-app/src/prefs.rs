@@ -1880,6 +1880,7 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         // that wouldn't start); raw detail otherwise.
         let note = match crate::i18n::oc_error_kind(err) {
             crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
+            crate::i18n::OcErrorKind::CliTooOld => t.oc_cli_too_old(),
             crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
             // Live-chat failure classes can't happen on a catalogue
             // fetch; if one ever does, oc_error classifies it anyway.
