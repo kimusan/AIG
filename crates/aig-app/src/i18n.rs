@@ -216,6 +216,7 @@ pub struct Strings {
     pub terminal_empty: &'static str,
     pub terminal_loading: &'static str,
     pub terminal_jump_hint: &'static str,
+    pub turn_error_title: &'static str,
     pub minimap_hint: &'static str,
     pub notes_group_hint: &'static str,
     pub remove_bookmark: &'static str,
@@ -548,11 +549,55 @@ impl Strings {
     }
 
     /// opencode live-chat errors (send, interrupt, permission reply,
-    /// poll), shown under the composer.
+    /// poll), shown under the composer. Known failure classes get a
+    /// friendly, actionable message (with the raw detail kept for
+    /// debugging); everything else keeps the raw form.
     pub fn oc_error(&self, err: &str) -> String {
+        match oc_error_kind(err) {
+            OcErrorKind::PayloadTooLarge => {
+                format!("{} ({err})", self.oc_err_context_too_large())
+            }
+            OcErrorKind::RateLimited => format!("{} ({err})", self.oc_err_rate_limited()),
+            _ => match self.lang {
+                Lang::Ko => format!("opencode 오류: {err}"),
+                _ => format!("opencode error: {err}"),
+            },
+        }
+    }
+
+    /// The body of a failed-turn error card (opencode `finish: "error"`
+    /// messages): classified the same way as live-chat errors.
+    pub fn turn_failed(&self, detail: &str) -> String {
+        match oc_error_kind(detail) {
+            OcErrorKind::PayloadTooLarge => self.oc_err_context_too_large(),
+            OcErrorKind::RateLimited => self.oc_err_rate_limited(),
+            _ => match self.lang {
+                Lang::Ko => format!("턴이 실패했습니다: {detail}"),
+                _ => format!("The turn failed: {detail}"),
+            },
+        }
+    }
+
+    /// HTTP 413: the session's context no longer fits what the model
+    /// provider accepts — the actionable fix is a compaction.
+    pub fn oc_err_context_too_large(&self) -> String {
         match self.lang {
-            Lang::Ko => format!("opencode 오류: {err}"),
-            _ => format!("opencode error: {err}"),
+            Lang::Ko => "세션 컨텍스트가 모델 제공자의 크기 제한을 초과했습니다 (HTTP 413). \
+                /compact를 실행하거나 도구 모음의 Compact 버튼으로 대화를 요약해 컨텍스트를 확보하세요."
+                .into(),
+            _ => "The session's context is too large for the model provider (HTTP 413). \
+                Run /compact — or the Compact button in the toolbar — to summarize the conversation and free up context."
+                .into(),
+        }
+    }
+
+    /// HTTP 429: the model provider is throttling.
+    pub fn oc_err_rate_limited(&self) -> String {
+        match self.lang {
+            Lang::Ko => "모델 제공자가 요청을 제한하고 있습니다 (HTTP 429). 잠시 후 다시 시도하세요."
+                .into(),
+            _ => "The model provider is rate-limiting requests (HTTP 429). Wait a moment, then send again."
+                .into(),
         }
     }
 
@@ -1040,18 +1085,40 @@ pub enum OcErrorKind {
     /// The CLI is there but its background service refused to start →
     /// service note.
     ServiceFailed,
+    /// The model provider rejected the request as too large (HTTP 413)
+    /// → the context-overflows-the-model case; the fix is /compact.
+    PayloadTooLarge,
+    /// The model provider is rate-limiting (HTTP 429) → wait and retry.
+    RateLimited,
     /// Anything else → raw error with detail.
     Raw,
 }
 
-/// Classify an opencode scan/fetch error (see [`OcErrorKind`]). Callers
-/// map the kind to the i18n note; a free function so tests can pin the
-/// contract without a UI.
+/// Classify an opencode scan/fetch/live error (see [`OcErrorKind`]).
+/// Callers map the kind to the i18n note; a free function so tests can
+/// pin the contract without a UI. Substring matching is deliberate —
+/// the same failure arrives wrapped differently depending on which CLI
+/// call surfaced it — but the HTTP-status patterns carry context
+/// ("http 413") so digit runs inside session ids never match.
 pub fn oc_error_kind(err: &str) -> OcErrorKind {
-    if err.contains("could not start `opencode`") {
+    let hay = err.to_lowercase();
+    if hay.contains("could not start `opencode`") {
         OcErrorKind::CliMissing
-    } else if err.contains("opencode service") {
+    } else if hay.contains("opencode service") {
         OcErrorKind::ServiceFailed
+    } else if hay.contains("http 413")
+        || hay.contains("413 request")
+        || hay.contains("payload too large")
+        || hay.contains("request entity too large")
+        || hay.contains("request too large")
+        || hay.contains("content too large")
+    {
+        OcErrorKind::PayloadTooLarge
+    } else if hay.contains("http 429")
+        || hay.contains("too many requests")
+        || hay.contains("rate limit")
+    {
+        OcErrorKind::RateLimited
     } else {
         OcErrorKind::Raw
     }
@@ -1178,6 +1245,7 @@ pub static EN: Strings = Strings {
     terminal_empty: "No commands run in this session yet.",
     terminal_loading: "Loading commands…",
     terminal_jump_hint: "Jump to this command in the transcript",
+    turn_error_title: "Turn failed",
     minimap_hint: "Session minimap — click to jump to an entry",
     notes_group_hint: "Consecutive bookkeeping lines (system notices, hook summaries, turn timings) merged into one fold",
     remove_bookmark: "remove bookmark",
@@ -1475,6 +1543,7 @@ pub static KO: Strings = Strings {
     terminal_empty: "이 세션에는 아직 실행한 명령이 없습니다.",
     terminal_loading: "명령을 불러오는 중…",
     terminal_jump_hint: "기록에서 이 명령 위치로 이동",
+    turn_error_title: "턴 실패",
     minimap_hint: "세션 미니맵 — 클릭하면 해당 항목으로 이동",
     notes_group_hint: "연속된 기록 라인(시스템 알림, 훅 요약, 턴 타이밍)을 하나의 접기로 묶었습니다",
     remove_bookmark: "북마크 제거",
@@ -1774,5 +1843,95 @@ mod tests {
             oc_error_kind("`opencode api get /api/session?limit=100` failed: weird detail"),
             K::Raw
         );
+    }
+
+    /// Provider-failure classes: the exact strings a failed opencode
+    /// turn reports for a too-large request (HTTP 413, the real 2.3.0
+    /// shape from the user's session) and a rate limit (HTTP 429), plus
+    /// the guards — the status patterns need context ("http 413", "413
+    /// request") so digit runs inside session/message ids never match.
+    #[test]
+    fn oc_error_classification_matches_provider_failures() {
+        use OcErrorKind as K;
+        // 413: the live-send error and the failed-turn error message.
+        assert_eq!(
+            oc_error_kind("opencode: Provider request failed with HTTP 413"),
+            K::PayloadTooLarge
+        );
+        assert_eq!(
+            oc_error_kind("413 Request Entity Too Large"),
+            K::PayloadTooLarge
+        );
+        assert_eq!(
+            oc_error_kind("ai error: request entity too large"),
+            K::PayloadTooLarge
+        );
+        assert_eq!(
+            oc_error_kind("ai error: content too large for the model"),
+            K::PayloadTooLarge
+        );
+        // 429: live and turn shapes.
+        assert_eq!(
+            oc_error_kind("opencode: Provider request failed with HTTP 429"),
+            K::RateLimited
+        );
+        assert_eq!(oc_error_kind("429 Too Many Requests"), K::RateLimited);
+        assert_eq!(
+            oc_error_kind("provider rate limit exceeded, retry later"),
+            K::RateLimited
+        );
+        // Guards: digit runs inside ids and unrelated numbers must stay
+        // Raw — 413/429 alone (without "http "/"… request" context)
+        // never classify.
+        assert_eq!(
+            oc_error_kind(
+                "`opencode api get /api/session/ses_274101a630019gMCgm4MKI43up/message?limit=413` failed: weird detail"
+            ),
+            K::Raw
+        );
+        assert_eq!(
+            oc_error_kind("opencode: model CodeLLMMax costs 429 tokens"),
+            K::Raw
+        );
+    }
+
+    /// Failed-turn cards and composer errors carry the friendly,
+    /// actionable text for the known classes — proposing /compact for
+    /// 413 in both languages — and keep the raw detail otherwise.
+    #[test]
+    fn provider_failure_text_is_friendly_in_both_languages() {
+        let four13 = "Provider request failed with HTTP 413";
+        let four29 = "Provider request failed with HTTP 429";
+        for t in [&EN, &KO] {
+            let card = t.turn_failed(four13);
+            assert!(card.contains("413"), "{:?}: status kept: {card}", t.lang);
+            assert!(
+                card.to_lowercase().contains("compact"),
+                "{:?}: 413 card proposes a compaction: {card}",
+                t.lang
+            );
+            let card = t.turn_failed(four29);
+            assert!(card.contains("429"), "{:?}: status kept: {card}", t.lang);
+            assert!(
+                !card.to_lowercase().contains("compact"),
+                "{:?}: 429 card is about waiting, not compacting: {card}",
+                t.lang
+            );
+            // Unknown failures keep the raw detail for debugging.
+            assert!(
+                t.turn_failed("weird provider detail")
+                    .contains("weird provider detail"),
+                "{:?}: raw turn failure keeps its detail",
+                t.lang
+            );
+            // The composer error prefixes the friendly text with the
+            // raw detail in parentheses.
+            let err = t.oc_error(four13);
+            assert!(
+                err.contains("compact") && err.contains(four13),
+                "{:?}: live 413 error is friendly AND keeps detail: {err}",
+                t.lang
+            );
+        }
     }
 }

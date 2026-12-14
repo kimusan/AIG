@@ -1881,7 +1881,11 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         let note = match crate::i18n::oc_error_kind(err) {
             crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
             crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
-            crate::i18n::OcErrorKind::Raw => t.oc_error(err),
+            // Live-chat failure classes can't happen on a catalogue
+            // fetch; if one ever does, oc_error classifies it anyway.
+            crate::i18n::OcErrorKind::PayloadTooLarge
+            | crate::i18n::OcErrorKind::RateLimited
+            | crate::i18n::OcErrorKind::Raw => t.oc_error(err),
         };
         ui.label(RichText::new(note).small().color(theme.warning));
         ui.add_space(4.0);

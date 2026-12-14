@@ -335,10 +335,30 @@ pub struct OcMessage {
     pub tokens: Option<OcTokens>,
     pub cost: Option<f64>,
     pub outcome: Option<String>,
+    /// assistant messages: `"error"` when the turn failed at the model
+    /// provider (the failure detail is in [`Self::error`]).
+    pub finish: Option<String>,
+    /// The failure detail of a failed turn: `{type, message, status}`
+    /// (e.g. `provider.invalid-request`, "Provider request failed with
+    /// HTTP 413", 413). Present on `finish: "error"` assistant messages
+    /// and on `outcome: "failed"` idle messages.
+    pub error: Option<OcErrorDetail>,
     /// The original JSON, kept for the viewer's raw view (serde skips
     /// it when deserializing; the page parser fills it in).
     #[serde(skip)]
     pub raw: Value,
+}
+
+/// A provider/turn failure as the service reports it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OcErrorDetail {
+    /// e.g. `provider.invalid-request`, `provider.rate-limit`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// Human-readable cause, e.g. "Provider request failed with HTTP 413".
+    pub message: Option<String>,
+    /// HTTP status when the failure is an HTTP error (413, 429, …).
+    pub status: Option<u16>,
 }
 
 /// Parse one page of a paged list body (`{data: [...], cursor: {next}}`)

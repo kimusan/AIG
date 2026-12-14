@@ -183,13 +183,26 @@ fn message_entry(m: &OcMessage, session_id: &str) -> TranscriptEntry {
             )
         }
         "assistant" => {
-            let blocks = m
+            let mut blocks = m
                 .content
                 .as_deref()
                 .unwrap_or_default()
                 .iter()
                 .flat_map(part_blocks)
                 .collect::<Vec<_>>();
+            // A failed turn (`finish: "error"`) carries no content parts,
+            // only the failure detail — without this the turn renders as
+            // nothing at all and just looks interrupted.
+            if m.finish.as_deref() == Some("error") || m.error.is_some() {
+                blocks.push(ContentBlock::Error {
+                    message: m
+                        .error
+                        .as_ref()
+                        .and_then(|e| e.message.clone())
+                        .or_else(|| m.error.as_ref().and_then(|e| e.kind.clone()))
+                        .unwrap_or_else(|| "unknown provider error".into()),
+                });
+            }
             let mut e = base(
                 MessageKind::Assistant,
                 Some(TranscriptContent::Assistant(blocks)),

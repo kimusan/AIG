@@ -46,6 +46,9 @@ pub fn export_markdown(title: &str, entries: &[TranscriptEntry]) -> String {
                         crate::ContentBlock::Image { media_type, .. } => {
                             out.push_str(&format!("> 🖼️ image ({media_type})\n\n"));
                         }
+                        crate::ContentBlock::Error { message } => {
+                            out.push_str(&format!("> ⚠️ **Turn failed:** {message}\n\n"));
+                        }
                         crate::ContentBlock::Unknown(v) => {
                             out.push_str(&format!("```\n{}\n```\n\n", v));
                         }

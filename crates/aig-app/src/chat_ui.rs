@@ -1058,7 +1058,9 @@ fn minimap_color(theme: &Theme, e: &TranscriptEntry) -> Option<egui::Color32> {
             }
         }
         Some(TranscriptContent::Assistant(bs)) => {
-            if bs.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })) {
+            if bs.iter().any(|b| matches!(b, ContentBlock::Error { .. })) {
+                Some(theme.warning)
+            } else if bs.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })) {
                 Some(theme.accent)
             } else {
                 Some(theme.text_dim)
@@ -2337,6 +2339,33 @@ fn block_ui(
             data_b64,
         } => {
             image_block(ui, theme, id, media_type, data_b64, t);
+        }
+        ContentBlock::Error { message } => {
+            // A turn that failed at the model provider. Always visible,
+            // never folded — the failure must not look like the turn
+            // was simply interrupted (that was the bug: opencode 413s
+            // carry no content parts, so the entry rendered as nothing).
+            egui::Frame::new()
+                .fill(theme.tool_error)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(t.turn_error_title)
+                            .strong()
+                            .color(theme.warning),
+                    );
+                    ui.label(egui::RichText::new(t.turn_failed(message)).color(theme.text));
+                    // Test probe (marker pattern): locate the card in
+                    // render tests without depending on egui's
+                    // auto-generated widget ids.
+                    let _ = ui.interact(
+                        ui.min_rect(),
+                        egui::Id::new("turn_error_marker").with(id),
+                        egui::Sense::hover(),
+                    );
+                });
         }
         ContentBlock::Unknown(v) => {
             collapsible(

@@ -128,7 +128,11 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                 let note = match crate::i18n::oc_error_kind(err) {
                     crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
                     crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
-                    crate::i18n::OcErrorKind::Raw => t.opencode_scan_failed(err),
+                    // Live-chat failure classes can't happen on a scan;
+                    // if one ever does, the raw detail is the best note.
+                    crate::i18n::OcErrorKind::PayloadTooLarge
+                    | crate::i18n::OcErrorKind::RateLimited
+                    | crate::i18n::OcErrorKind::Raw => t.opencode_scan_failed(err),
                 };
                 ui.label(RichText::new(note).small().color(theme.text_faint));
             }

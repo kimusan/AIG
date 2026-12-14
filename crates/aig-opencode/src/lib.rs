@@ -200,6 +200,49 @@ mod tests {
         assert_eq!(entries[3].kind, aig_core::MessageKind::System);
     }
 
+    /// A turn that failed at the model provider (real shape from an
+    /// opencode 2.3.0 session: `finish: "error"`, NO content parts,
+    /// `error: {type, message, status}`) must surface as a visible
+    /// error block — without it the turn rendered as nothing at all
+    /// and just looked interrupted.
+    #[test]
+    fn failed_turn_becomes_visible_error_block() {
+        let msgs: Vec<OcMessage> = serde_json::from_value(json!([
+            {"id": "m1", "type": "user", "time": {"created": 1000}, "text": "go"},
+            {"id": "m2", "type": "assistant", "time": {"created": 2000},
+             "content": [], "finish": "error",
+             "error": {"type": "provider.invalid-request",
+                        "message": "Provider request failed with HTTP 413",
+                        "status": 413,
+                        "response": {"body": "<html>413 Request Entity Too Large</html>"}}},
+            {"id": "m3", "type": "assistant", "time": {"created": 3000},
+             "content": [], "finish": "error"}
+        ]))
+        .unwrap();
+
+        let entries = transcript_entries(&msgs, "ses_a");
+        let blocks = match &entries[1].content {
+            Some(aig_core::TranscriptContent::Assistant(b)) => b.clone(),
+            other => panic!("assistant content blocks, got {other:?}"),
+        };
+        assert!(
+            matches!(&blocks[0], aig_core::ContentBlock::Error { message }
+                if message == "Provider request failed with HTTP 413"),
+            "the provider failure must land as an Error block: {blocks:?}"
+        );
+        // Missing error object: the block still renders, with a
+        // fallback message (never silently empty).
+        let blocks = match &entries[2].content {
+            Some(aig_core::TranscriptContent::Assistant(b)) => b.clone(),
+            other => panic!("assistant content blocks, got {other:?}"),
+        };
+        assert!(
+            matches!(&blocks[0], aig_core::ContentBlock::Error { message }
+                if !message.is_empty()),
+            "finish=error without detail still yields an Error block: {blocks:?}"
+        );
+    }
+
     /// Paged list bodies ({data, cursor}) parse into the session list,
     /// tolerant of a missing cursor (last page / small installs).
     #[test]

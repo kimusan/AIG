@@ -52,6 +52,13 @@ pub enum ContentBlock {
         media_type: String,
         data_b64: String,
     },
+    /// A turn that failed at the model provider (opencode `finish:
+    /// "error"` messages): the provider's error message. Rendered as an
+    /// always-visible error card — a failed turn must never look like
+    /// nothing happened.
+    Error {
+        message: String,
+    },
     /// Anything we don't recognize; rendered as collapsible raw JSON.
     Unknown(Value),
 }
