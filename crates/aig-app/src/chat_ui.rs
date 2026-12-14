@@ -764,8 +764,47 @@ fn terminal_panel(
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let pairs = command_pairs(&session.entries);
-            if pairs.is_empty() {
+
+            // Landed background extractions: apply this session's.
+            // Results for other/closed sessions are dropped.
+            let sid = session.summary.session_id.clone();
+            for (v, pairs) in take_terminal_extracts(&sid) {
+                if session.terminal_cache.pending == Some(v) {
+                    session.terminal_cache.pending = None;
+                    session.terminal_cache.version = v;
+                    session.terminal_cache.pairs = pairs;
+                }
+            }
+
+            // Stale content (first open, or the transcript changed):
+            // extract off the UI thread — never stacked, one in flight
+            // per session. The panel renders the spinner (or the stale
+            // pairs) while it runs and swaps when it lands.
+            let ver = session.transcript_version;
+            if session.terminal_cache.version != ver && session.terminal_cache.pending.is_none() {
+                session.terminal_cache.pending = Some(ver);
+                spawn_terminal_extraction(ui.ctx().clone(), sid, ver, session.entries.clone());
+            }
+
+            // First open: nothing to show while the extraction runs.
+            if session.terminal_cache.pending.is_some() && session.terminal_cache.pairs.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.add(egui::Spinner::new().size(24.0));
+                    ui.label(
+                        egui::RichText::new(t.terminal_loading)
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                });
+                let _ = ui.interact(
+                    ui.min_rect(),
+                    egui::Id::new("terminal_loading_marker").with(&session.summary.session_id),
+                    egui::Sense::hover(),
+                );
+                return;
+            }
+            if session.terminal_cache.pairs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
                     ui.label(
@@ -776,12 +815,16 @@ fn terminal_panel(
                 });
                 return;
             }
+
+            // Clicks are collected and applied after the loop: the
+            // pairs are borrowed from the session across the render.
+            let mut jump_to: Option<String> = None;
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    for (uuid, cmd, result) in pairs {
+                    for (uuid, cmd, result) in &session.terminal_cache.pairs {
                         let block = egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(6, 4))
                             .show(ui, |ui| {
@@ -793,10 +836,9 @@ fn terminal_panel(
                                             .strong()
                                             .color(theme.accent),
                                     );
-                                    aig_render::code::code_line(ui, theme, &cmd, "bash");
+                                    aig_render::code::code_line(ui, theme, cmd, "bash");
                                 });
-                                if let Some((content, is_error)) = &result {
-                                    let out = unwrap_result_json(content);
+                                if let Some((out, is_error)) = result {
                                     if !out.is_empty() {
                                         let color = if *is_error {
                                             theme.warning
@@ -816,31 +858,33 @@ fn terminal_panel(
                         // click target so a block jumps to its entry.
                         let resp = ui.interact(
                             block.response.rect,
-                            egui::Id::new("terminal_block").with(&uuid),
+                            egui::Id::new("terminal_block").with(uuid),
                             egui::Sense::click(),
                         );
                         if resp.clicked() {
-                            session.highlight = Some(uuid);
-                            session.jump_pending = true;
+                            jump_to = Some(uuid.clone());
                         }
                         resp.on_hover_text(t.terminal_jump_hint);
                         ui.add_space(4.0);
                     }
                 });
+            if let Some(uuid) = jump_to {
+                session.highlight = Some(uuid);
+                session.jump_pending = true;
+            }
         });
 }
 
-/// One terminal-panel block: (owning entry uuid, command, result with
-/// its error flag if it landed yet).
-type TerminalPair = (String, String, Option<(String, bool)>);
-
+/// One terminal-panel block lives in [`crate::state::TerminalPair`];
+/// extraction and rendering happen here.
+///
 /// Command/result pairs for the terminal panel, in transcript order:
 /// every ToolUse whose input carries a `command` string, paired with
 /// the ToolResult for its id — which may live in a later entry (claude:
 /// results come back as user turns) or the same one (opencode: a
 /// finished tool part yields use and result together). Owned data: the
 /// caller mutates the session while iterating.
-fn command_pairs(entries: &[TranscriptEntry]) -> Vec<TerminalPair> {
+fn command_pairs(entries: &[TranscriptEntry]) -> Vec<crate::state::TerminalPair> {
     use aig_core::{ContentBlock, TranscriptContent, UserContent};
 
     fn blocks_of(e: &TranscriptEntry) -> Vec<&ContentBlock> {
@@ -912,6 +956,67 @@ fn unwrap_result_json(content: &str) -> String {
         }
     }
     content.to_string()
+}
+
+/// Extract the terminal panel's content: command pairs with result
+/// JSON wrappers already unwrapped. Parsing every result is the heavy
+/// part, so this runs off the UI thread and lands in
+/// [`TERMINAL_EXTRACTS`].
+fn extract_terminal_pairs(entries: &[TranscriptEntry]) -> Vec<crate::state::TerminalPair> {
+    command_pairs(entries)
+        .into_iter()
+        .map(|(uuid, cmd, res)| {
+            (
+                uuid,
+                cmd,
+                res.map(|(content, is_error)| (unwrap_result_json(&content), is_error)),
+            )
+        })
+        .collect()
+}
+
+/// Landed background extractions: (session id, transcript version,
+/// pairs). The panel drains its own session's entries each frame and
+/// leaves the rest (other views, closed sessions) in place.
+static TERMINAL_EXTRACTS: std::sync::Mutex<Vec<(String, u64, Vec<crate::state::TerminalPair>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Take the landed extractions for one session: (transcript version,
+/// pairs). Non-matching entries stay in the slot for their own views.
+pub(crate) fn take_terminal_extracts(
+    session_id: &str,
+) -> Vec<(u64, Vec<crate::state::TerminalPair>)> {
+    let mut slot = TERMINAL_EXTRACTS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = std::mem::take(&mut *slot);
+    let mut mine = Vec::new();
+    let mut others = Vec::new();
+    for entry in all {
+        if entry.0 == session_id {
+            mine.push((entry.1, entry.2));
+        } else {
+            others.push(entry);
+        }
+    }
+    *slot = others;
+    mine
+}
+
+/// Extract a session's terminal content off the UI thread so the panel
+/// opens instantly and fills when the work lands (spinner meanwhile).
+fn spawn_terminal_extraction(
+    ctx: egui::Context,
+    session_id: String,
+    version: u64,
+    entries: Vec<TranscriptEntry>,
+) {
+    std::thread::spawn(move || {
+        let pairs = extract_terminal_pairs(&entries);
+        TERMINAL_EXTRACTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((session_id, version, pairs));
+        ctx.request_repaint();
+    });
 }
 
 /// Tick color for one entry: None = leave a gap.
@@ -3267,12 +3372,71 @@ mod meta_render_tests {
         );
         assert!(ctx.read_response(block_id).is_none(), "panel closed");
 
-        // Open: the command block renders — and the transcript's
-        // allocated width must exclude the panel (a panel that paints
-        // without reserving leaves the bubbles running underneath it).
+        // Open: the panel shows immediately — on the very first frame
+        // the background extraction has just been spawned, so the
+        // spinner note is the only content.
         session.terminal_open = true;
-        let ctx = render(&mut session);
-        let block = ctx.read_response(block_id).expect("command block rendered");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(
+                        ui,
+                        &theme,
+                        &mut session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                        &NO_AC,
+                    );
+                });
+            },
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("terminal_loading_marker").with("oc_term"))
+                .is_some(),
+            "panel opens instantly with the loading spinner"
+        );
+        assert!(
+            ctx.read_response(block_id).is_none(),
+            "content not landed yet"
+        );
+
+        // Drive frames until the background extraction lands (the
+        // thread pushes into the slot; the next frame's panel drains).
+        let mut landed = None;
+        for _ in 0..200 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                },
+            );
+            if let Some(block) = ctx.read_response(block_id) {
+                landed = Some((ctx.clone(), block));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (ctx, block) =
+            landed.expect("background extraction lands and renders the command block");
         let transcript = ctx
             .read_response(egui::Id::new("transcript_width_marker").with("oc_term"))
             .expect("transcript marker rendered");
@@ -3388,6 +3552,11 @@ mod meta_render_tests {
             }
         }
         session.terminal_open = true;
+        // Deterministic content: pre-fill the cache the way the
+        // background extraction would (the async landing path is
+        // covered by terminal_panel_toggles_and_jumps).
+        session.terminal_cache.version = session.transcript_version;
+        session.terminal_cache.pairs = extract_terminal_pairs(&session.entries);
 
         let panel_id = egui::Id::new("terminal_panel_marker").with("oc_longcmd");
         let transcript_id = egui::Id::new("transcript_width_marker").with("oc_longcmd");
@@ -3691,6 +3860,8 @@ mod meta_render_tests {
             compare_requested: false,
             needs_attention: false,
             terminal_open: false,
+            transcript_version: 0,
+            terminal_cache: Default::default(),
             highlight: None,
             jump_pending: false,
             tool_cursor: None,

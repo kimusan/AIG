@@ -1066,6 +1066,7 @@ impl AigApp {
             };
             if poll.full {
                 self.state.open_sessions[idx].entries = tail;
+                self.state.open_sessions[idx].transcript_version += 1;
                 self.state.open_sessions[idx].auto_scroll = true;
                 continue;
             }
@@ -1073,6 +1074,7 @@ impl AigApp {
                 Some(merged) => {
                     if !tail.is_empty() {
                         self.state.open_sessions[idx].entries = merged;
+                        self.state.open_sessions[idx].transcript_version += 1;
                         self.state.open_sessions[idx].auto_scroll = true;
                     }
                 }

@@ -138,6 +138,35 @@ impl OcDecision {
     }
 }
 
+/// One terminal-panel block: (owning entry uuid, command, result with
+/// its error flag if it landed yet).
+pub type TerminalPair = (String, String, Option<(String, bool)>);
+
+/// Terminal panel content cache (per open session): the command/result
+/// pairs extracted from the transcript, with JSON wrappers already
+/// unwrapped. Computed off the UI thread — extracting means cloning
+/// every command and parsing every result, far too heavy for a frame.
+pub struct TerminalCache {
+    /// Transcript version the pairs were computed from; `u64::MAX`
+    /// means "never computed" (a fresh view must extract before it can
+    /// show anything).
+    pub version: u64,
+    pub pairs: Vec<TerminalPair>,
+    /// Transcript version currently being extracted in the background;
+    /// Some while the panel shows its loading spinner.
+    pub pending: Option<u64>,
+}
+
+impl Default for TerminalCache {
+    fn default() -> Self {
+        Self {
+            version: u64::MAX,
+            pairs: Vec::new(),
+            pending: None,
+        }
+    }
+}
+
 /// Which session/view the central panel shows.
 #[derive(Default)]
 pub struct OpenSession {
@@ -169,6 +198,13 @@ pub struct OpenSession {
     /// monospace, terminal-style view. Toggled from the session
     /// toolbar; per-view state like `annotations_open`.
     pub terminal_open: bool,
+    /// Bumped whenever `entries` is replaced (initial load, tail
+    /// merge, full reload, attach refresh) — drives the terminal
+    /// panel's background re-extraction.
+    pub transcript_version: u64,
+    /// Terminal panel content, extracted off the UI thread (see
+    /// [`TerminalCache`]).
+    pub terminal_cache: TerminalCache,
     /// Entry uuid to highlight (from a search hit); cleared with Escape.
     pub highlight: Option<String>,
     /// Scroll the highlighted entry into view on the next frame (once per
@@ -742,6 +778,7 @@ impl AigState {
                 open.needs_attention = true;
             }
             open.entries = aig_core::sessions::load_transcript(&updated.file_path);
+            open.transcript_version += 1;
             open.loaded_size = updated.size_bytes;
             if updated.is_live() {
                 open.auto_scroll = true;
@@ -832,6 +869,7 @@ impl AigState {
             Ok(entries) => {
                 oc.usage = result.usage;
                 open.entries = entries;
+                open.transcript_version += 1;
                 open.auto_scroll = true;
             }
             Err(e) => {
@@ -1098,6 +1136,8 @@ impl AigState {
             compare_requested: false,
             needs_attention: false,
             terminal_open: false,
+            transcript_version: 0,
+            terminal_cache: Default::default(),
             highlight: None,
             jump_pending: false,
             tool_cursor: None,
