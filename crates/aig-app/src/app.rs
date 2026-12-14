@@ -858,6 +858,17 @@ impl AigApp {
     }
 }
 
+/// The main area's panel frame: the themed background plus egui's
+/// conventional 8px inner margin. A zero-margin frame pinned the first
+/// widget of every row to the panel edge — the left-most tab, the ☰
+/// menu button, the composer's input box — clipping their borders
+/// outside the area.
+fn main_area_frame(theme: &Theme) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme.bg)
+        .inner_margin(egui::Margin::same(8))
+}
+
 impl AigApp {
     fn top_bar(&mut self, ctx: &egui::Context) {
         let t = self.state.t();
@@ -909,7 +920,7 @@ impl AigApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(self.theme.bg))
+            .frame(main_area_frame(&self.theme))
             .show(ctx, |ui| {
                 // Session/chat tabs
                 let has_content =
@@ -2290,6 +2301,97 @@ mod tests {
             );
             let _ = cjk;
         }
+    }
+
+    /// The main area pads its contents: the central panel's inner
+    /// margin keeps every piece of chrome clear of the panel edge —
+    /// the left-most tab, the ☰ menu button, the composer's input box
+    /// (both borders) — so no widget border is clipped outside the
+    /// area. Regression for the zero-margin frame that pinned them
+    /// flush to the edge.
+    #[test]
+    fn main_area_pads_its_chrome() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+
+        // One open (claude) session: body()'s central sequence — tab
+        // bar, separator, session view — inside the app's frame.
+        let mut state = AigState::default();
+        state.open_sessions.push(crate::state::OpenSession {
+            summary: aig_core::SessionSummary {
+                session_id: "ses_pad".into(),
+                title: "padding".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        state.active_session = Some(0);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(main_area_frame(&theme))
+                    .show(ctx, |ui| {
+                        tab_bar(ui, &theme, &mut state);
+                        ui.separator();
+                        let t = state.t();
+                        let session = &mut state.open_sessions[0];
+                        crate::chat_ui::show_session(
+                            ui,
+                            &theme,
+                            session,
+                            &crate::chat_ui::MessageFilter::default(),
+                            t,
+                            &NO_AC,
+                        );
+                    });
+            });
+        }
+
+        // No clickable chrome touches the panel's left edge: the
+        // leftmost clickable widget (a tab, or the ☰ menu button)
+        // must sit inside the margin.
+        let mut min_left = f32::MAX;
+        ctx.viewport(|vp| {
+            for (_, widgets) in vp.prev_pass.widgets.layers() {
+                for w in widgets {
+                    if w.sense.contains(egui::Sense::CLICK) {
+                        min_left = min_left.min(w.rect.left());
+                    }
+                }
+            }
+        });
+        assert!(
+            min_left >= 6.0,
+            "chrome touches the panel edge (its border clips): \
+             leftmost clickable widget at x={min_left}"
+        );
+
+        // The composer's input box keeps both its borders inside the
+        // area — neither side may touch the panel edge.
+        let input_rect = ctx
+            .read_response(egui::Id::new("session_composer").with("ses_pad"))
+            .expect("composer box rendered")
+            .rect;
+        assert!(
+            input_rect.left() >= 6.0,
+            "input box left border clips at the panel edge: {input_rect:?}"
+        );
+        assert!(
+            input_rect.right() <= screen.right() - 6.0,
+            "input box right border clips at the panel edge: {input_rect:?}"
+        );
     }
 
     /// The notification dispatcher: session-growth events and fresh chat
