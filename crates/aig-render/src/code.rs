@@ -123,6 +123,47 @@ pub fn code_block(
         });
 }
 
+/// One syntax-highlighted line of monospace text, no frame, padding or
+/// line numbers — for terminal-style views where the caller paints the
+/// background and the surrounding chrome. Multi-line `text` keeps
+/// syntect's cross-line state (strings, heredocs), so a whole command
+/// can be passed in one call.
+pub fn code_line(ui: &mut egui::Ui, theme: &Theme, text: &str, lang: &str) -> egui::Response {
+    let key = (fnv(text.as_bytes()), fnv(lang.as_bytes()), theme.dark);
+    let lines = CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache.get(&key).cloned().unwrap_or_else(|| {
+            let parsed = highlight(text, lang, theme.dark);
+            cache.insert(key, parsed.clone());
+            parsed
+        })
+    });
+
+    let font_id = TextStyle::Monospace.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            job.append(
+                "\n",
+                0.0,
+                TextFormat::simple(font_id.clone(), theme.code_text),
+            );
+        }
+        if line.is_empty() {
+            job.append(
+                "\u{200b}",
+                0.0,
+                TextFormat::simple(font_id.clone(), theme.code_text),
+            );
+        }
+        for (t, rgb) in line.iter() {
+            let color = egui::Color32::from_rgb((*rgb >> 16) as u8, (*rgb >> 8) as u8, *rgb as u8);
+            job.append(t, 0.0, TextFormat::simple(font_id.clone(), color));
+        }
+    }
+    ui.add(egui::Label::new(job).selectable(true))
+}
+
 /// Blocks this long switch to row virtualization (§9): below it a block
 /// still expands inline, which keeps small blocks' selection and
 /// copy-friendly layout unchanged.
@@ -233,4 +274,30 @@ fn highlight(code: &str, lang: &str, dark: bool) -> Arc<Vec<Line>> {
         out.push(spans);
     }
     Arc::new(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// code_line renders highlighted monospace text with no frame
+    /// padding: same span source as code_block (the cache), but the
+    /// response rect hugs the text.
+    #[test]
+    fn code_line_renders_highlighted_text() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = crate::theme::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = code_line(ui, &theme, "cargo test --all", "bash");
+                assert!(resp.rect.width() > 20.0, "text laid out: {:?}", resp.rect);
+                // Multi-line commands keep one response (syntect state
+                // spans the lines).
+                let multi = code_line(ui, &theme, "echo one\necho two", "bash");
+                assert!(multi.rect.height() > resp.rect.height());
+            });
+        });
+    }
 }

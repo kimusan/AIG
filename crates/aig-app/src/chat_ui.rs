@@ -175,6 +175,20 @@ pub fn show_session(
         .exact_width(14.0)
         .show_inside(ui, |ui| minimap(ui, theme, session, t));
 
+    // Terminal panel (right side, toggled from the toolbar): every
+    // command the session ran with its result, in monospace — a
+    // terminal-style view. Added after the minimap so the minimap keeps
+    // the far right edge and the panel sits between it and the
+    // transcript.
+    if session.terminal_open {
+        egui::SidePanel::right(egui::Id::new("session_terminal").with(&session.summary.session_id))
+            .frame(egui::Frame::NONE)
+            .resizable(true)
+            .default_width(380.0)
+            .min_width(220.0)
+            .show_inside(ui, |ui| terminal_panel(ui, theme, session, t));
+    }
+
     // Toolbar: laid out FIRST in the remaining space (top-down), so it
     // always gets its space. Infrequent actions (fold/export/fork/
     // compare/annotations/tool jumps) are packed into ONE menu — they
@@ -267,6 +281,16 @@ pub fn show_session(
                 session.jump_to_tool(true);
             }
             ui.separator();
+            if ui
+                .add(egui::Button::selectable(
+                    session.terminal_open,
+                    t.terminal_btn,
+                ))
+                .on_hover_text(t.terminal_btn_hint)
+                .clicked()
+            {
+                session.terminal_open = !session.terminal_open;
+            }
             if ui
                 .add(
                     egui::Button::new(format!("★ {}", session.bookmarks.len()))
@@ -695,6 +719,172 @@ fn minimap_segment(rect: egui::Rect, step: f32, i: usize) -> egui::Rect {
 fn minimap_hit(rect: egui::Rect, step: f32, n: usize, pos: egui::Pos2) -> usize {
     let rel = (pos.y - rect.top()).max(0.0);
     ((rel / step).floor() as usize).min(n - 1)
+}
+
+/// Right-side terminal panel: every command the session ran (any tool
+/// whose input carries a `command` string — Bash on claude, bash on
+/// opencode) with its result, rendered like a real terminal session:
+/// `$ <highlighted command>` followed by the raw output. Clicking a
+/// block jumps to its entry in the transcript.
+fn terminal_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    session: &mut OpenSession,
+    t: &'static crate::i18n::Strings,
+) {
+    egui::Frame::new()
+        .fill(theme.code_bg)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let pairs = command_pairs(&session.entries);
+            if pairs.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(
+                        egui::RichText::new(t.terminal_empty)
+                            .small()
+                            .color(theme.text_faint),
+                    );
+                });
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (uuid, cmd, result) in pairs {
+                        let block = egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("$")
+                                            .monospace()
+                                            .strong()
+                                            .color(theme.accent),
+                                    );
+                                    aig_render::code::code_line(ui, theme, &cmd, "bash");
+                                });
+                                if let Some((content, is_error)) = &result {
+                                    let out = unwrap_result_json(content);
+                                    if !out.is_empty() {
+                                        let color = if *is_error {
+                                            theme.warning
+                                        } else {
+                                            theme.text_dim
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(out)
+                                                .monospace()
+                                                .small()
+                                                .color(color),
+                                        );
+                                    }
+                                }
+                            });
+                        // The frame itself isn't a widget; overlay a
+                        // click target so a block jumps to its entry.
+                        let resp = ui.interact(
+                            block.response.rect,
+                            egui::Id::new("terminal_block").with(&uuid),
+                            egui::Sense::click(),
+                        );
+                        if resp.clicked() {
+                            session.highlight = Some(uuid);
+                            session.jump_pending = true;
+                        }
+                        resp.on_hover_text(t.terminal_jump_hint);
+                        ui.add_space(4.0);
+                    }
+                });
+        });
+}
+
+/// One terminal-panel block: (owning entry uuid, command, result with
+/// its error flag if it landed yet).
+type TerminalPair = (String, String, Option<(String, bool)>);
+
+/// Command/result pairs for the terminal panel, in transcript order:
+/// every ToolUse whose input carries a `command` string, paired with
+/// the ToolResult for its id — which may live in a later entry (claude:
+/// results come back as user turns) or the same one (opencode: a
+/// finished tool part yields use and result together). Owned data: the
+/// caller mutates the session while iterating.
+fn command_pairs(entries: &[TranscriptEntry]) -> Vec<TerminalPair> {
+    use aig_core::{ContentBlock, TranscriptContent, UserContent};
+
+    fn blocks_of(e: &TranscriptEntry) -> Vec<&ContentBlock> {
+        match &e.content {
+            Some(TranscriptContent::Assistant(bs)) => bs.iter().collect(),
+            Some(TranscriptContent::User(UserContent::Blocks(bs))) => bs.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    let mut results = std::collections::HashMap::new();
+    for e in entries {
+        for b in blocks_of(e) {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = b
+            {
+                results.insert(tool_use_id.clone(), (content.clone(), *is_error));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for e in entries {
+        for b in blocks_of(e) {
+            if let ContentBlock::ToolUse { id, input, .. } = b {
+                if let Some(cmd) = input.get("command").and_then(serde_json::Value::as_str) {
+                    if !cmd.is_empty() {
+                        out.push((e.uuid.clone(), cmd.to_string(), results.get(id).cloned()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strip JSON wrapping from a command result so the terminal panel
+/// reads like a real session: a lone JSON string (`"out\n"`) unescapes
+/// to its text, and a wrapper object — claude's `{"stdout":…,"stderr":…}`
+/// style or opencode's `{"output":…,"metadata":{…}}` — flattens to its
+/// payload fields. Anything else, including JSON the command itself
+/// printed, is returned unchanged.
+fn unwrap_result_json(content: &str) -> String {
+    let trimmed = content.trim();
+    if trimmed.starts_with('"') {
+        if let Ok(s) = serde_json::from_str::<String>(trimmed) {
+            return s;
+        }
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            let mut parts = Vec::new();
+            for key in ["stdout", "stderr", "output", "result", "error"] {
+                if let Some(serde_json::Value::String(s)) = map.get(key) {
+                    if !s.is_empty() {
+                        parts.push(s.clone());
+                    }
+                }
+            }
+            // Only flatten when the object looks like a wrapper (it
+            // carries recognized payload fields).
+            if !parts.is_empty() {
+                return parts.join("\n");
+            }
+        }
+    }
+    content.to_string()
 }
 
 /// Tick color for one entry: None = leave a gap.
@@ -2931,6 +3121,192 @@ mod meta_render_tests {
         );
     }
 
+    /// The terminal panel's JSON handling: wrapper payloads flatten and
+    /// escaped strings unescape so the panel reads like a real terminal
+    /// session, while JSON the command itself printed stays verbatim.
+    #[test]
+    fn terminal_unwrap_result_json() {
+        // Plain output: untouched.
+        assert_eq!(
+            unwrap_result_json("Compiling aig-core\nFinished"),
+            "Compiling aig-core\nFinished"
+        );
+        // A lone JSON string unescapes.
+        assert_eq!(unwrap_result_json("\"line1\\nline2\\n\""), "line1\nline2\n");
+        // stdout/stderr wrapper flattens in terminal order.
+        assert_eq!(
+            unwrap_result_json(r#"{"stdout":"ok","stderr":"warning: unused"}"#),
+            "ok\nwarning: unused"
+        );
+        // opencode-style wrapper: only the payload shows.
+        assert_eq!(
+            unwrap_result_json(
+                r#"{"output":"built in 3s","title":"Bash","metadata":{"exit_code":0,"duration":120}}"#
+            ),
+            "built in 3s"
+        );
+        // JSON the command itself printed is NOT a wrapper: verbatim.
+        let own = r#"{"items":[1,2],"count":2}"#;
+        assert_eq!(unwrap_result_json(own), own);
+        // Broken JSON: verbatim, never a parse error in the UI.
+        let broken = "{\"stdout\": \"unterminated";
+        assert_eq!(unwrap_result_json(broken), broken);
+    }
+
+    /// The terminal panel's source data: every command ToolUse in
+    /// transcript order, paired with its ToolResult wherever that
+    /// landed (a later user entry for claude, the same entry for
+    /// opencode), and non-command tools ignored.
+    #[test]
+    fn terminal_command_pairs_order_and_results() {
+        let session = session_with(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"let me check"}]},"uuid":"a0"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build","description":"build"}}]},"uuid":"a1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Compiling...\nDone","is_error":false}]},"uuid":"u1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/x"}}]},"uuid":"a2"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"cargo test","description":"test"}}]},"uuid":"a3"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"0 failed","is_error":true}]},"uuid":"u3"}"#,
+        ]);
+        let pairs = command_pairs(&session.entries);
+        assert_eq!(pairs.len(), 2, "Read is not a command: {:?}", pairs);
+        assert_eq!(pairs[0].1, "cargo build");
+        assert_eq!(
+            pairs[0].2.as_ref().expect("result paired"),
+            &("Compiling...\nDone".to_string(), false)
+        );
+        assert_eq!(pairs[1].1, "cargo test");
+        assert_eq!(
+            pairs[1].2.as_ref().expect("result paired"),
+            &("0 failed".to_string(), true)
+        );
+        assert_eq!(pairs[0].0, "a1", "entry uuid for the jump");
+    }
+
+    /// The terminal panel renders when toggled, hides the composer-less
+    /// empty state when there are no commands, and clicking a command
+    /// block jumps to its entry in the transcript.
+    #[test]
+    fn terminal_panel_toggles_and_jumps() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+
+        let mut session = session_with(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"uuid":"a1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"stdout\":\"Done\"}","is_error":false}]},"uuid":"u1"}"#,
+        ]);
+        session.summary.session_id = "oc_term".into();
+        let block_id = egui::Id::new("terminal_block").with("a1");
+
+        // Fresh context per phase (read_response keeps prior widgets).
+        let render = |session: &mut OpenSession| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(egui::FontDefinitions::default());
+            theme.apply(&ctx);
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_session(
+                                ui,
+                                &theme,
+                                session,
+                                &MessageFilter::default(),
+                                &crate::i18n::EN,
+                                &NO_AC,
+                            );
+                        });
+                    },
+                );
+            }
+            ctx
+        };
+
+        // Closed: no panel content.
+        let ctx = render(&mut session);
+        assert!(ctx.read_response(block_id).is_none(), "panel closed");
+
+        // Open: the command block renders.
+        session.terminal_open = true;
+        let ctx = render(&mut session);
+        let block = ctx.read_response(block_id).expect("command block rendered");
+        assert!(
+            block.rect.left() > 700.0 && block.rect.right() > 1100.0,
+            "panel sits on the right side: {:?}",
+            block.rect
+        );
+
+        // Clicking the block jumps to the entry in the transcript.
+        let center = block.rect.center();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(
+                        ui,
+                        &theme,
+                        &mut session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                        &NO_AC,
+                    );
+                });
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(
+                        ui,
+                        &theme,
+                        &mut session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                        &NO_AC,
+                    );
+                });
+            },
+        );
+        assert_eq!(
+            session.highlight.as_deref(),
+            Some("a1"),
+            "click highlights the entry"
+        );
+        // jump_pending was set with the highlight and already consumed
+        // by these render frames (the transcript scrolled to the entry
+        // and cleared it) — that consume-on-render is itself the
+        // tested behavior of the annotations/minimap jumps.
+    }
+
     /// The opencode session composer (§15 live chat): opencode sessions
     /// get the API-driven composer instead of the claude-resume one,
     /// Enter delivers the typed prompt to the oc pipe, and the
@@ -3179,6 +3555,7 @@ mod meta_render_tests {
             fork_requested: false,
             compare_requested: false,
             needs_attention: false,
+            terminal_open: false,
             highlight: None,
             jump_pending: false,
             tool_cursor: None,

@@ -165,6 +165,10 @@ pub struct OpenSession {
     /// The transcript grew while this session was not the active view
     /// (attach mode) — shown as a badge until the user looks at it.
     pub needs_attention: bool,
+    /// Terminal panel (right side): commands and their results in a
+    /// monospace, terminal-style view. Toggled from the session
+    /// toolbar; per-view state like `annotations_open`.
+    pub terminal_open: bool,
     /// Entry uuid to highlight (from a search hit); cleared with Escape.
     pub highlight: Option<String>,
     /// Scroll the highlighted entry into view on the next frame (once per
@@ -1093,6 +1097,7 @@ impl AigState {
             fork_requested: false,
             compare_requested: false,
             needs_attention: false,
+            terminal_open: false,
             highlight: None,
             jump_pending: false,
             tool_cursor: None,
