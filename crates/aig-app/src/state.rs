@@ -682,6 +682,10 @@ pub struct AigState {
     /// Per-session bookmarks and notes (`annotations.json` in the config
     /// dir) — same persistence pattern as the fold store.
     pub annotation_store: crate::annotation_store::AnnotationStore,
+    /// Per-session UI flags (`flags.json` in the config dir) — currently
+    /// the terminal panel's open state; same persistence pattern as the
+    /// fold store.
+    pub terminal_store: crate::flag_store::FlagStore,
     /// OS desktop notifications on attention while unfocused (opt-in,
     /// persisted in AppConfig).
     pub notify_on_attention: bool,
@@ -843,6 +847,7 @@ impl AigState {
             paths,
             fold_store: crate::fold_store::FoldStore::load(),
             annotation_store: crate::annotation_store::AnnotationStore::load(),
+            terminal_store: crate::flag_store::FlagStore::load(),
             ..Default::default()
         };
         s.refresh();
@@ -1226,9 +1231,11 @@ impl AigState {
         // fetch messages.
         let history = crate::input_history::InputHistory::load(summary.project_path.as_deref());
         // Restore the user's fold choices and annotations (bookmarks,
-        // notes) from the persistent stores.
+        // notes) from the persistent stores, and the terminal panel's
+        // last open state.
         let folded = self.fold_store.get(&summary.session_id);
         let annotations = self.annotation_store.get(&summary.session_id);
+        let terminal_open = self.terminal_store.get(&summary.session_id);
         let bookmarks = annotations.bookmarks.iter().cloned().collect();
         let notes = annotations.notes.clone();
         self.open_sessions.push(OpenSession {
@@ -1250,7 +1257,9 @@ impl AigState {
             fork_requested: false,
             compare_requested: false,
             needs_attention: false,
-            terminal_open: false,
+            // The terminal panel restores its last open state (the
+            // per-session flags store); untouched sessions stay closed.
+            terminal_open,
             transcript_version: 0,
             terminal_cache: Default::default(),
             highlight: None,
@@ -1283,6 +1292,18 @@ impl AigState {
         if let Some(session) = self.open_sessions.get_mut(idx) {
             session.folded_persisted = folded;
         }
+    }
+
+    /// Write a session's terminal-panel state to the flags store. Safe
+    /// after every rendered frame: the store short-circuits unchanged
+    /// values (and the closed default) before touching disk.
+    pub fn persist_session_terminal(&mut self, idx: usize) {
+        let Some(session) = self.open_sessions.get(idx) else {
+            return;
+        };
+        let session_id = session.summary.session_id.clone();
+        let open = session.terminal_open;
+        self.terminal_store.set(&session_id, open);
     }
 
     /// Write a session's annotations (bookmarks, notes) to the persistent
@@ -1391,6 +1412,7 @@ impl AigState {
         }
         self.persist_session_folds(idx);
         self.persist_session_annotations(idx);
+        self.persist_session_terminal(idx);
         self.open_sessions.remove(idx);
         self.active_session =
             self.active_session
@@ -2346,6 +2368,80 @@ mod tests {
 
         fs::remove_dir_all(&home).ok();
         fs::remove_dir_all(&folds).ok();
+    }
+
+    /// The terminal panel's open state persists across restarts per
+    /// session: toggling it open writes to flags.json, a fresh state
+    /// loading the same store restores the panel, and closing it
+    /// removes the entry. Untouched sessions store nothing.
+    #[test]
+    fn terminal_state_persists_across_restart() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("aig-term-state-{nanos}"));
+        let dir = home.join(".claude/projects/-home-u-proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","sessionId":"s1","uuid":"a1","cwd":"/home/u/proj","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let flags = std::env::temp_dir().join(format!("aig-term-file-{nanos}"));
+        let flags_path = flags.join("flags.json");
+
+        let summary = {
+            let mut state = AigState {
+                paths: ClaudePaths::with_home(&home),
+                terminal_store: crate::flag_store::FlagStore::load_from(Some(flags_path.clone())),
+                ..Default::default()
+            };
+            state.refresh();
+            let summary = state.index.projects[0].sessions[0].clone();
+            let idx = state.ensure_session_open(summary.clone());
+            assert!(
+                !state.open_sessions[idx].terminal_open,
+                "a never-toggled panel starts closed"
+            );
+            // Persisting an untouched session must not write anything.
+            state.persist_session_terminal(idx);
+            assert!(!flags_path.exists(), "no toggle, no file");
+
+            // The user opens the panel.
+            state.open_sessions[idx].terminal_open = true;
+            state.persist_session_terminal(idx);
+            assert!(flags_path.exists(), "the open toggle must save");
+            summary
+        };
+
+        // A fresh app run against the same config dir restores the panel.
+        let mut state = AigState {
+            paths: ClaudePaths::with_home(&home),
+            terminal_store: crate::flag_store::FlagStore::load_from(Some(flags_path.clone())),
+            ..Default::default()
+        };
+        state.refresh();
+        let idx = state.ensure_session_open(summary);
+        assert!(
+            state.open_sessions[idx].terminal_open,
+            "an open terminal panel must survive the restart"
+        );
+
+        // Closing the panel removes the entry — nothing lingers on disk.
+        state.open_sessions[idx].terminal_open = false;
+        state.persist_session_terminal(idx);
+        let reloaded = crate::flag_store::FlagStore::load_from(Some(flags_path.clone()));
+        assert!(
+            !reloaded.get(state.open_sessions[idx].summary.session_id.as_str()),
+            "a closed panel must not linger on disk"
+        );
+
+        fs::remove_dir_all(&home).ok();
+        fs::remove_dir_all(&flags).ok();
     }
 
     /// Opening a session that is running live (a resumed chat keeps the

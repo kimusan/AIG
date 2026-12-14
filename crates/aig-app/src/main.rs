@@ -14,6 +14,7 @@ mod autocomplete;
 mod chat;
 mod chat_ui;
 mod dashboard;
+mod flag_store;
 mod fold_store;
 mod i18n;
 mod input_history;

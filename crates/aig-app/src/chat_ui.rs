@@ -1571,50 +1571,56 @@ fn oc_composer(
                             ui.label(egui::RichText::new(desc).color(theme.text));
                         }
                         let multi = field.kind == "multiselect";
-                        if !field.options.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                for (oi, opt) in field.options.iter().enumerate() {
-                                    let selected = draft.selected.contains(&oi);
-                                    let text = egui::RichText::new(&opt.label);
-                                    let btn = ui.selectable_label(
-                                        selected,
-                                        if selected { text.strong() } else { text },
-                                    );
-                                    let btn = match &opt.description {
-                                        Some(d) => btn.on_hover_text(d),
-                                        None => btn,
-                                    };
-                                    if btn.clicked() {
-                                        if multi {
-                                            if let Some(pos) =
-                                                draft.selected.iter().position(|&s| s == oi)
-                                            {
-                                                draft.selected.remove(pos);
-                                            } else {
-                                                draft.selected.push(oi);
-                                            }
+                        // Options stack vertically as an ordered list —
+                        // one per line with its number in front, like
+                        // the questions they answer.
+                        for (oi, opt) in field.options.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{}.", oi + 1))
+                                        .strong()
+                                        .color(theme.text_dim),
+                                );
+                                let selected = draft.selected.contains(&oi);
+                                let text = egui::RichText::new(&opt.label);
+                                let btn = ui.selectable_label(
+                                    selected,
+                                    if selected { text.strong() } else { text },
+                                );
+                                let btn = match &opt.description {
+                                    Some(d) => btn.on_hover_text(d),
+                                    None => btn,
+                                };
+                                if btn.clicked() {
+                                    if multi {
+                                        if let Some(pos) =
+                                            draft.selected.iter().position(|&s| s == oi)
+                                        {
+                                            draft.selected.remove(pos);
                                         } else {
-                                            // Single choice: picking an
-                                            // option drops typed text.
-                                            draft.selected = vec![oi];
-                                            draft.custom.clear();
+                                            draft.selected.push(oi);
                                         }
+                                    } else {
+                                        // Single choice: picking an
+                                        // option drops typed text.
+                                        draft.selected = vec![oi];
+                                        draft.custom.clear();
                                     }
-                                    // Test probe (prefs-marker pattern):
-                                    // a 1px sliver at the first option of
-                                    // the first field locates the button
-                                    // for clicks (a full-size marker
-                                    // would steal the pointer hit).
-                                    if fi == 0 && oi == 0 {
-                                        let _ = ui.interact(
-                                            egui::Rect::from_min_size(
-                                                btn.rect.left_top(),
-                                                egui::vec2(1.0, btn.rect.height()),
-                                            ),
-                                            egui::Id::new("oc_form_opt_marker").with(&oc_sid),
-                                            egui::Sense::hover(),
-                                        );
-                                    }
+                                }
+                                // Test probe (prefs-marker pattern):
+                                // a 1px sliver at each option's left
+                                // edge locates the buttons for clicks
+                                // and layout assertions (a full-size
+                                // marker would steal the pointer hit).
+                                if fi == 0 {
+                                    let _ = ui.interact(
+                                        egui::Rect::from_min_size(
+                                            btn.rect.left_top(),
+                                            egui::vec2(1.0, btn.rect.height()),
+                                        ),
+                                        egui::Id::new("oc_form_opt_marker").with(&oc_sid).with(oi),
+                                        egui::Sense::hover(),
+                                    );
                                 }
                             });
                         }
@@ -4106,7 +4112,7 @@ mod meta_render_tests {
         session.summary.session_id = "ses_oc".into();
         session.oc = Some(crate::state::OcLive::default());
 
-        let opt_marker = egui::Id::new("oc_form_opt_marker").with("ses_oc");
+        let opt_marker = |oi: usize| egui::Id::new("oc_form_opt_marker").with("ses_oc").with(oi);
         let submit_marker = egui::Id::new("oc_form_submit_marker").with("ses_oc");
         let dismiss_marker = egui::Id::new("oc_form_dismiss_marker").with("ses_oc");
         let edit_marker = egui::Id::new("oc_form_edit_marker").with("ses_oc");
@@ -4195,15 +4201,28 @@ mod meta_render_tests {
         };
 
         // The card renders with the question, its options, the free-text
-        // box and both buttons (3 frames for panel convergence).
+        // box and both buttons (3 frames for panel convergence). The
+        // options stack vertically as an ordered list: one per line,
+        // number in front — the second option starts below the first.
         give_form(&mut session, "");
         for _ in 0..3 {
             render(&mut session, vec![]);
         }
-        assert!(ctx.read_response(opt_marker).is_some());
+        assert!(ctx.read_response(opt_marker(0)).is_some());
+        assert!(ctx.read_response(opt_marker(1)).is_some());
         assert!(ctx.read_response(submit_marker).is_some());
         assert!(ctx.read_response(dismiss_marker).is_some());
         assert!(ctx.read_response(edit_marker).is_some());
+        let first = ctx.read_response(opt_marker(0)).unwrap().rect;
+        let second = ctx.read_response(opt_marker(1)).unwrap().rect;
+        assert!(
+            second.top() >= first.bottom() - 1.0,
+            "options must each sit on a line of their own: {first:?} vs {second:?}"
+        );
+        assert!(
+            second.left() <= first.left() + 1.0,
+            "options align as a list: {first:?} vs {second:?}"
+        );
 
         // Submit before answering: the button stays inert — nothing
         // reaches the reply pipe, the card stays.
@@ -4218,7 +4237,7 @@ mod meta_render_tests {
         assert!(oc.form.is_some(), "the card must stay up");
 
         // Pick the first option: the draft records the selection.
-        let pos = click_button(opt_marker);
+        let pos = click_button(opt_marker(0));
         render(&mut session, click_at(pos));
         render(&mut session, release_at(pos));
         let oc = session.oc.as_ref().expect("live state vanished");

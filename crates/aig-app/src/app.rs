@@ -1305,9 +1305,10 @@ impl AigApp {
         }
         // Fold toggles happened while rendering (show_session mutates the
         // session's fold set); flush diverging fold state to disk. Same
-        // for ★ bookmarks and notes.
+        // for ★ bookmarks and notes, and the terminal toggle.
         self.state.persist_session_folds(idx);
         self.state.persist_session_annotations(idx);
+        self.state.persist_session_terminal(idx);
         if let Some(summary) = fork {
             self.state.split = None; // the forked chat becomes the view
             match summary.backend {
