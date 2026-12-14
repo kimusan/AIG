@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::cli::{self, CliResolution};
+use crate::convert::message_entry;
 use crate::model::{
     parse_message_page, parse_page, OcMessage, OcPermissionRequest, OcProject, OcSession,
 };
@@ -257,6 +258,77 @@ pub fn messages(session_id: &str) -> Result<Vec<OcMessage>, String> {
         cursor = next;
     }
     Ok(msgs)
+}
+
+/// A session's whole transcript loaded through [`load_transcript`]:
+/// the converted entries plus the context-meter and poll-loop
+/// bookkeeping the callers need, so the raw messages never have to
+/// leave this crate.
+#[derive(Default)]
+pub struct TranscriptLoad {
+    /// The whole conversation, oldest first.
+    pub entries: Vec<aig_core::TranscriptEntry>,
+    /// Context-meter source, from the newest assistant message that
+    /// reports tokens: (input + cache-read, output, that message's own
+    /// cost) — the session-level cost is the caller's preference.
+    pub usage: Option<(u64, u64, f64)>,
+    /// Newest `time.updated` across the loaded messages.
+    pub updated: i64,
+}
+
+/// Load a session's transcript page by page, converting each page as
+/// it lands: only ONE page of raw JSON Values is alive at a time. The
+/// Value tree costs roughly an order of magnitude more memory than the
+/// converted entries, so accumulating it for the whole session (as
+/// [`messages`] + [`convert::transcript_entries`] does) briefly doubled
+/// a big session's footprint at open — and the OS heap retains the
+/// peak long after.
+pub fn load_transcript(session_id: &str) -> Result<TranscriptLoad, String> {
+    let first = api(
+        "get",
+        &format!("/api/session/{session_id}/message?limit={PAGE_LIMIT}&order=asc"),
+        None,
+    )?;
+    let (items, mut cursor) = parse_message_page(first);
+    let mut load = TranscriptLoad::default();
+    absorb_page(items, session_id, &mut load);
+    while let Some(tok) = cursor.take() {
+        let page = api(
+            "get",
+            &format!("/api/session/{session_id}/message?limit={PAGE_LIMIT}&cursor={tok}"),
+            None,
+        )?;
+        let (items, next) = parse_message_page(page);
+        if items.is_empty() {
+            break;
+        }
+        absorb_page(items, session_id, &mut load);
+        cursor = next;
+    }
+    Ok(load)
+}
+
+/// Fold one ascending page of messages into the load: entries append,
+/// the usage tracker keeps the newest assistant message that reports
+/// tokens (pages arrive oldest-first, so a later one wins), and the
+/// `updated` watermark takes the newest timestamp seen.
+fn absorb_page(items: Vec<OcMessage>, session_id: &str, load: &mut TranscriptLoad) {
+    for m in items {
+        load.updated = load
+            .updated
+            .max(m.time.updated.or(m.time.created).unwrap_or(0));
+        if m.kind == "assistant" {
+            if let Some(tk) = &m.tokens {
+                let read = tk.cache.as_ref().and_then(|c| c.read).unwrap_or(0);
+                load.usage = Some((
+                    tk.input.unwrap_or(0) + read,
+                    tk.output.unwrap_or(0),
+                    m.cost.unwrap_or(0.0),
+                ));
+            }
+        }
+        load.entries.push(message_entry(&m, session_id));
+    }
 }
 
 /// Delete a session on the service (`DELETE /api/session/{id}`).

@@ -65,6 +65,46 @@ pub struct OcLive {
     /// The initial transcript load is in flight — the view shows a
     /// spinner and the poll loop stands down until it lands.
     pub loading: bool,
+    /// Consecutive busy polls that saw no transcript movement and no
+    /// blocking card. The service can report busy *forever* after an
+    /// errored turn (the idle timestamp never flips back), and each
+    /// poll spawns CLI subprocesses — past [`STAGNANT_SLOW`] of these
+    /// the loop backs off to a heartbeat so a stuck flag can't spin
+    /// spawns (and repaints) at turn speed indefinitely.
+    pub stagnant: u32,
+}
+
+/// Polls without movement before the poll loop backs off to its
+/// heartbeat cadence.
+pub const STAGNANT_SLOW: u32 = 5;
+
+impl OcLive {
+    /// The poll cadence for the current stagnation: turn speed while a
+    /// turn plausibly runs, then a slow heartbeat (a long tool still
+    /// gets picked up within seconds of the turn moving again; a send
+    /// resets stagnation, restoring turn speed immediately).
+    pub fn poll_delay(stagnant: u32) -> std::time::Duration {
+        if stagnant >= STAGNANT_SLOW {
+            std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_millis(800)
+        }
+    }
+
+    /// Stagnation tracking for one landed poll: busy with no transcript
+    /// movement and nothing blocking the turn counts up; anything else
+    /// (movement, a permission/form card, an idle service, a send still
+    /// inside its grace window) resets — a fresh send must always
+    /// restore turn-speed polling.
+    pub fn track_stagnation(&mut self, busy: bool, moved: bool, blocked: bool, can_clear: bool) {
+        if !can_clear {
+            self.stagnant = 0;
+        } else if busy && !moved && !blocked {
+            self.stagnant = self.stagnant.saturating_add(1);
+        } else {
+            self.stagnant = 0;
+        }
+    }
 }
 
 /// What the context meter shows (§15.4 step 4): the prompt the model
@@ -1917,6 +1957,49 @@ mod tests {
 
         fs::remove_dir_all(&home).ok();
         fs::remove_dir_all(&ann_dir).ok();
+    }
+
+    /// The oc poll loop backs off when the service's busy flag looks
+    /// stuck: an errored turn never flips the service's busy > idle
+    /// timestamps back, and at turn-speed polling that meant CLI
+    /// subprocess spawns (and repaints) forever on a session where
+    /// nothing is happening.
+    #[test]
+    fn oc_poll_backs_off_when_busy_goes_stagnant() {
+        use std::time::Duration;
+        let mut oc = OcLive::default();
+        let turn_speed = Duration::from_millis(800);
+        let heartbeat = Duration::from_secs(5);
+
+        // Busy, nothing moving, nothing blocking: stagnation climbs,
+        // cadence stays at turn speed until the threshold.
+        for i in 1..STAGNANT_SLOW {
+            oc.track_stagnation(true, false, false, true);
+            assert_eq!(oc.stagnant, i);
+            assert_eq!(OcLive::poll_delay(oc.stagnant), turn_speed);
+        }
+        oc.track_stagnation(true, false, false, true);
+        assert_eq!(oc.stagnant, STAGNANT_SLOW);
+        assert_eq!(OcLive::poll_delay(oc.stagnant), heartbeat);
+
+        // Transcript movement resets (a long tool finished).
+        oc.track_stagnation(true, true, false, true);
+        assert_eq!(oc.stagnant, 0);
+        // So does a blocking card (permission/question) — the turn is
+        // alive, just waiting on the user.
+        oc.stagnant = STAGNANT_SLOW;
+        oc.track_stagnation(true, false, true, true);
+        assert_eq!(oc.stagnant, 0);
+        // So does the service going idle.
+        oc.stagnant = STAGNANT_SLOW;
+        oc.track_stagnation(false, false, false, true);
+        assert_eq!(oc.stagnant, 0);
+        // And a fresh send (inside its grace window): turn speed
+        // always restored immediately.
+        oc.stagnant = STAGNANT_SLOW;
+        oc.track_stagnation(true, false, false, false);
+        assert_eq!(oc.stagnant, 0);
+        assert_eq!(OcLive::poll_delay(oc.stagnant), turn_speed);
     }
 
     /// Deleting a session (sidebar right-click / session menu) removes

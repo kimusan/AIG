@@ -844,15 +844,17 @@ impl AigApp {
 
         // Live chats need repaints while running — claude chats stream
         // events in; opencode sessions are polled by oc_live_tick (a
-        // ~800 ms cadence, so a slower repaint request suffices).
+        // ~800 ms cadence, so a slower repaint request suffices). A
+        // session whose busy flag looks stuck (stagnant — see OcLive)
+        // drops out: its backed-off heartbeat poll repaints on landing,
+        // and a stuck flag must not keep relaying out a huge transcript
+        // several times a second. The open-load spinner animates too.
         if self.state.chats.iter().any(|c| c.busy) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        } else if self
-            .state
-            .open_sessions
-            .iter()
-            .any(|s| s.oc.as_ref().is_some_and(|o| o.busy))
-        {
+        } else if self.state.open_sessions.iter().any(|s| {
+            s.oc.as_ref()
+                .is_some_and(|o| o.loading || (o.busy && o.stagnant < crate::state::STAGNANT_SLOW))
+        }) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
     }
@@ -953,6 +955,7 @@ impl AigApp {
             };
             if let Some(text) = oc.prompt.take() {
                 oc.busy = true;
+                oc.stagnant = 0;
                 oc.error = None;
                 oc.sent_at = Some(std::time::Instant::now());
                 oc.last_poll = None;
@@ -968,6 +971,7 @@ impl AigApp {
             if oc.compact {
                 oc.compact = false;
                 oc.busy = true;
+                oc.stagnant = 0;
                 oc.error = None;
                 oc.sent_at = Some(std::time::Instant::now());
                 oc.last_poll = None;
@@ -977,6 +981,7 @@ impl AigApp {
             // a turn.
             if let Some((name, text)) = oc.command.take() {
                 oc.busy = true;
+                oc.stagnant = 0;
                 oc.error = None;
                 oc.sent_at = Some(std::time::Instant::now());
                 oc.last_poll = None;
@@ -1009,11 +1014,13 @@ impl AigApp {
                 crate::opencode_ui::spawn_open(ctx.clone(), id.clone(), open_cost, open_busy);
             }
             // Polls stand down while the initial load is in flight —
-            // it delivers the whole transcript itself.
+            // it delivers the whole transcript itself. The cadence
+            // backs off once the busy flag looks stuck (see OcLive::
+            // stagnant): each poll spawns CLI subprocesses, so a
+            // forever-busy session must not spin at turn speed.
             if oc.busy && !oc.polling && !oc.loading {
-                let due = oc
-                    .last_poll
-                    .is_none_or(|p| p.elapsed() >= std::time::Duration::from_millis(800));
+                let delay = crate::state::OcLive::poll_delay(oc.stagnant);
+                let due = oc.last_poll.is_none_or(|p| p.elapsed() >= delay);
                 if due {
                     oc.polling = true;
                     oc.last_poll = Some(std::time::Instant::now());
@@ -1059,6 +1066,7 @@ impl AigApp {
                 continue;
             };
             oc.polling = false;
+            let moved = poll.updated != oc.updated;
             oc.updated = poll.updated;
             // Context meter: a poll that fetched messages carries fresh
             // usage; one that skipped the fetch leaves it untouched.
@@ -1071,6 +1079,12 @@ impl AigApp {
                 .sent_at
                 .is_none_or(|s| s.elapsed() >= std::time::Duration::from_secs(2));
             oc.busy = poll.busy || !can_clear;
+            // Stagnation: busy with nothing moving and nothing blocking
+            // the turn. A few in a row are normal turn overhead; many
+            // mean the service's busy flag is stuck (an errored turn
+            // never flips it back) and the loop must back off.
+            let blocked = poll.permission.is_some() || poll.form.is_some();
+            oc.track_stagnation(poll.busy, moved, blocked, can_clear);
             oc.permission = poll.permission;
             // Forms: the poll re-delivers the pending form every cycle;
             // the merge keeps the card (and the user's typed draft) for
@@ -1080,6 +1094,9 @@ impl AigApp {
                 Ok(tail) => Some(tail),
                 Err(e) => {
                     oc.error = Some(t.oc_error(&e));
+                    // A repeatedly failing poll is stagnation too —
+                    // an unreachable service must not be hammered.
+                    oc.stagnant = oc.stagnant.saturating_add(1);
                     None
                 }
             };

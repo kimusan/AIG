@@ -2743,6 +2743,12 @@ fn toggle_fold(folded: &mut std::collections::HashSet<String>, id: &str) {
 }
 
 fn raw_json(ui: &mut egui::Ui, theme: &Theme, v: &serde_json::Value) {
+    // opencode entries keep their raw JSON compacted into a string
+    // (memory: see convert::message_entry) — re-parse it for display.
+    let reparsed = v
+        .as_str()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let v = reparsed.as_ref().unwrap_or(v);
     let text = serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
     aig_render::code::code_block(ui, theme, &text, "json", false);
 }

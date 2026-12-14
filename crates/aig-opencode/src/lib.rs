@@ -32,8 +32,9 @@ pub mod model;
 pub use client::{
     agents, api, available, commands, compact, config_layers, create_session, default_model,
     delete_session, ensure_service, fork, form_cancel, form_reply, forms, interrupt,
-    latest_messages, list_projects, list_sessions, mcp_servers, messages, models, permission_reply,
-    permission_requests, plugins, prompt, run_command, service_url, session_info,
+    latest_messages, list_projects, list_sessions, load_transcript, mcp_servers, messages, models,
+    permission_reply, permission_requests, plugins, prompt, run_command, service_url, session_info,
+    TranscriptLoad,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{
@@ -267,6 +268,29 @@ mod tests {
 
         assert_eq!(entries[2].kind, aig_core::MessageKind::System);
         assert_eq!(entries[3].kind, aig_core::MessageKind::System);
+    }
+
+    /// Entry raw JSON is retained COMPACTED (a string): the serde_json
+    /// Value tree costs roughly an order of magnitude more resident
+    /// memory than its text, and big sessions hold thousands of
+    /// entries for as long as they're open. The string must round-trip
+    /// to the original message JSON — the raw view re-parses it.
+    #[test]
+    fn entry_raw_is_compacted_but_round_trips() {
+        let v = json!({"id": "m1", "type": "user", "time": {"created": 1000}, "text": "hello",
+                        "parts": [{"type": "text", "text": "body"}]});
+        let mut msg: OcMessage = serde_json::from_value(v.clone()).unwrap();
+        // The page parser attaches the raw JSON after deserializing.
+        msg.raw = v.clone();
+
+        let entries = transcript_entries(&[msg], "ses_a");
+        let compact = entries[0]
+            .raw
+            .as_str()
+            .expect("raw retained as a compact JSON string, not a Value tree");
+        let reparsed: serde_json::Value =
+            serde_json::from_str(compact).expect("compact raw re-parses");
+        assert_eq!(reparsed, v);
     }
 
     /// A turn that failed at the model provider (real shape from an

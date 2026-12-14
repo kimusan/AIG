@@ -151,10 +151,11 @@ fn sync_index(index: &mut SearchIndex, sessions: &[SessionSummary]) {
 /// the caller can retry later.
 fn load_entries(summary: &SessionSummary) -> Option<Vec<aig_core::sessions::TranscriptEntry>> {
     match summary.backend {
-        aig_core::Backend::Opencode => {
-            let msgs = aig_opencode::messages(&summary.session_id).ok()?;
-            Some(aig_opencode::transcript_entries(&msgs, &summary.session_id))
-        }
+        aig_core::Backend::Opencode => Some(
+            aig_opencode::load_transcript(&summary.session_id)
+                .ok()?
+                .entries,
+        ),
         aig_core::Backend::Claude => Some(aig_core::sessions::load_transcript(&summary.file_path)),
     }
 }

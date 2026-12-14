@@ -157,8 +157,16 @@ pub fn merge_tail(
     Some(merged)
 }
 
-fn message_entry(m: &OcMessage, session_id: &str) -> TranscriptEntry {
-    let raw = m.raw.clone();
+pub(crate) fn message_entry(m: &OcMessage, session_id: &str) -> TranscriptEntry {
+    // The raw JSON is retained compacted into a string: a serde_json
+    // Value costs roughly an order of magnitude more resident memory
+    // than its text (a heap node per string, number and object), and a
+    // big session holds thousands of entries for as long as it's open
+    // — as Values that ballooned to hundreds of MB. The raw view
+    // re-parses on demand (chat_ui::raw_json); nothing else reads it
+    // (the claude-style meta classifiers see a string, same as they
+    // see no claude "type" field in the real JSON).
+    let raw = Value::String(serde_json::to_string(&m.raw).unwrap_or_default());
     let timestamp = m.time.created.map(ms_to_iso);
     let base = |kind, content| TranscriptEntry {
         kind,

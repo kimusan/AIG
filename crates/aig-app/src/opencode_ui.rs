@@ -120,18 +120,24 @@ pub fn take_opens() -> Vec<OpenResult> {
 
 /// Fetch a session's full transcript off the UI thread. `cost` is the
 /// session's own cost report (preferred for the context meter);
-/// `busy` is whether it was mid-turn at open time.
+/// `busy` is whether it was mid-turn at open time. Pages convert as
+/// they land (see [`aig_opencode::load_transcript`]) so a big session
+/// never holds its whole raw-JSON Value tree at once.
 pub fn spawn_open(ctx: egui::Context, session_id: String, cost: Option<f64>, busy: bool) {
     std::thread::spawn(move || {
-        let result = match aig_opencode::messages(&session_id) {
-            Ok(msgs) => OpenResult {
-                updated: msgs
-                    .iter()
-                    .filter_map(|m| m.time.updated.or(m.time.created))
-                    .max()
-                    .unwrap_or(0),
-                usage: crate::state::oc_usage_of(&msgs, cost.filter(|c| *c > 0.0)),
-                entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
+        let result = match aig_opencode::load_transcript(&session_id) {
+            Ok(load) => OpenResult {
+                updated: load.updated,
+                usage: load.usage.map(|(context, output, msg_cost)| {
+                    crate::state::OcUsage {
+                        context,
+                        output,
+                        // The session's own cost report outranks the
+                        // message's, as in oc_usage_of.
+                        cost_usd: cost.filter(|c| *c > 0.0).or(Some(msg_cost)).unwrap_or(0.0),
+                    }
+                }),
+                entries: Ok(load.entries),
                 session_id,
                 busy,
             },
@@ -373,16 +379,22 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
 /// one fetch covers). Delivered as a `full` poll result.
 pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
     std::thread::spawn(move || {
-        let result = match aig_opencode::messages(&session_id) {
-            Ok(msgs) => PollResult {
+        let result = match aig_opencode::load_transcript(&session_id) {
+            Ok(load) => PollResult {
                 session_id: session_id.clone(),
                 updated,
                 busy: false,
-                entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
+                entries: Ok(load.entries),
                 full: true,
                 permission: None,
                 form: None,
-                usage: crate::state::oc_usage_of(&msgs, None),
+                usage: load
+                    .usage
+                    .map(|(context, output, msg_cost)| crate::state::OcUsage {
+                        context,
+                        output,
+                        cost_usd: msg_cost,
+                    }),
             },
             Err(e) => PollResult {
                 session_id,
