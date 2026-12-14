@@ -275,24 +275,33 @@ fn render_block(
                 }
             }
             let table_id = format!("md-table-{}", ui.id().value());
-            egui::Grid::new(table_id)
-                .striped(true)
-                .num_columns(rows.first().map(|r| r.len()).unwrap_or(1))
+            // A table lays out at its content width (Grid cells never
+            // wrap), so a wide table must scroll, not expand its
+            // parent — without this bound it grew the transcript past
+            // the terminal panel's reserved area and painted over it
+            // (same pattern as code blocks and diff views).
+            egui::ScrollArea::horizontal()
+                .id_salt(format!("md-table-scroll-{}", ui.id().value()))
                 .show(ui, |ui| {
-                    for (ri, row) in rows.iter().enumerate() {
-                        for cell in row {
-                            let mut text = RichText::new(cell).color(if ri == 0 {
-                                theme.accent
-                            } else {
-                                theme.text
-                            });
-                            if ri == 0 {
-                                text = text.strong();
+                    egui::Grid::new(table_id)
+                        .striped(true)
+                        .num_columns(rows.first().map(|r| r.len()).unwrap_or(1))
+                        .show(ui, |ui| {
+                            for (ri, row) in rows.iter().enumerate() {
+                                for cell in row {
+                                    let mut text = RichText::new(cell).color(if ri == 0 {
+                                        theme.accent
+                                    } else {
+                                        theme.text
+                                    });
+                                    if ri == 0 {
+                                        text = text.strong();
+                                    }
+                                    ui.label(text);
+                                }
+                                ui.end_row();
                             }
-                            ui.label(text);
-                        }
-                        ui.end_row();
-                    }
+                        });
                 });
             ui.add_space(theme.spacing.y);
             end + 1

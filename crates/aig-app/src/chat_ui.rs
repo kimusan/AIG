@@ -189,6 +189,15 @@ pub fn show_session(
             .show_inside(ui, |ui| terminal_panel(ui, theme, session, t));
     }
 
+    // Nothing rendered below may paint into the reserved side panels:
+    // egui panels shrink the sibling layout rect but NOT the clip rect,
+    // so any widget that lays out past the reserved width (wide
+    // markdown tables were the live case) would paint over the panel's
+    // background. Widgets are bounded at the source (tables scroll,
+    // like code blocks); this clip is the backstop that keeps a single
+    // oversized widget from breaking the whole layout.
+    ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
+
     // Toolbar: laid out FIRST in the remaining space (top-down), so it
     // always gets its space. Infrequent actions (fold/export/fork/
     // compare/annotations/tool jumps) are packed into ONE menu — they
@@ -464,6 +473,17 @@ pub fn show_session(
                     }
                 }
             }
+            // Test probe: the transcript's laid-out extent. Allocated
+            // width (the probe above) is only half the story — widgets
+            // that cannot wrap (markdown tables, code) used to lay out
+            // past the reserved column and paint over the terminal
+            // panel. Everything that renders here must stay inside the
+            // allocated rect.
+            let _ = ui.interact(
+                ui.min_rect(),
+                egui::Id::new("transcript_extent_marker").with(&session.summary.session_id),
+                egui::Sense::hover(),
+            );
         });
     if jumped {
         session.jump_pending = false;
@@ -3608,6 +3628,96 @@ mod meta_render_tests {
         assert!(
             ctx.read_response(block_id).is_some(),
             "long command block renders"
+        );
+    }
+
+    /// Regression (reported: "panel shows below/behind the session
+    /// text", opencode sessions): markdown tables lay out at content
+    /// width (Grid cells never wrap), so a wide table grew the
+    /// transcript's laid-out extent past its reserved column and
+    /// painted over the terminal panel's background. Tables now sit in
+    /// a horizontal scroll area (like code blocks); this test pins the
+    /// end-to-end invariant — nothing rendered by the transcript may
+    /// lay out past its allocated width.
+    #[test]
+    fn transcript_content_stays_out_of_terminal_panel() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+
+        // One command pair (so the panel has a block to anchor on) and
+        // an assistant turn whose markdown carries a table far wider
+        // than the transcript column — the content that used to lay
+        // out under the panel.
+        let wide_cell = "cell text ".repeat(60);
+        let table_md =
+            format!("Summary:\n\n| Check | Result |\n|---|---|\n| `resolve` | {wide_cell} |\n");
+        let mut session = session_with(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"uuid":"a1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"stdout\":\"Done\"}","is_error":false}]},"uuid":"u1"}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"placeholder"}]},"uuid":"a2"}"#,
+        ]);
+        session.summary.session_id = "oc_clip".into();
+        {
+            let e = &mut session.entries[2];
+            if let Some(aig_core::TranscriptContent::Assistant(bs)) = e.content.as_mut() {
+                if let Some(aig_core::ContentBlock::Text(text)) = bs.first_mut() {
+                    *text = table_md;
+                }
+            }
+        }
+        session.terminal_open = true;
+        session.terminal_cache.version = session.transcript_version;
+        session.terminal_cache.pairs = extract_terminal_pairs(&session.entries);
+
+        let width_id = egui::Id::new("transcript_width_marker").with("oc_clip");
+        let extent_id = egui::Id::new("transcript_extent_marker").with("oc_clip");
+        let block_id = egui::Id::new("terminal_block").with("a1");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                },
+            );
+        }
+        let width = ctx.read_response(width_id).expect("width marker").rect;
+        let extent = ctx.read_response(extent_id).expect("extent marker").rect;
+        let block = ctx
+            .read_response(block_id)
+            .expect("terminal block rendered")
+            .rect;
+
+        // The table must render (bounded and scrollable, not lost).
+        assert!(extent.width() > 100.0, "table content rendered");
+        // …and everything the transcript laid out stays inside its
+        // allocated column, clear of the panel.
+        assert!(
+            extent.right() <= width.right() + 1.0,
+            "transcript content lays out past its column into the terminal panel: \
+             extent {extent:?} vs allocated {width:?}"
+        );
+        assert!(
+            width.right() <= block.left() + 1.0,
+            "transcript column overlaps the panel: {width:?} vs block {block:?}"
         );
     }
 

@@ -113,3 +113,35 @@ fn diff_view_renders_both_themes() {
         });
     }
 }
+
+/// Regression: markdown tables lay out at content width (Grid cells
+/// never wrap), so a wide table must sit in a horizontal scroll area —
+/// without the bound it grew its parent past the available width and,
+/// in the session view, painted over the terminal panel.
+#[test]
+fn wide_markdown_table_does_not_grow_parent() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let theme = ThemePreference::Dark.theme();
+    theme.apply(&ctx);
+
+    let wide_cell = "cell text ".repeat(60);
+    let md = format!("| a | b |\n|---|---|\n| {wide_cell} | {wide_cell} |\n\ntrailing paragraph\n");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown(ui, &theme, &md);
+                assert!(
+                    ui.min_rect().right() <= 400.5,
+                    "wide table must not grow the parent layout: {:?}",
+                    ui.min_rect()
+                );
+            });
+        },
+    );
+}
