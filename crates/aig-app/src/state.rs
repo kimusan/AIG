@@ -45,6 +45,13 @@ pub struct OcLive {
     pub permission: Option<OcPermCard>,
     /// The user answered the pending request; the update loop posts it.
     pub permission_reply: Option<(String, OcDecision)>,
+    /// A pending form (a question the agent asked) blocking this
+    /// session, if any — polled only while busy, like permissions.
+    pub form: Option<OcFormCard>,
+    /// The user submitted the form; the update loop posts it.
+    pub form_reply: Option<(String, serde_json::Value)>,
+    /// The user dismissed the form; the update loop cancels it.
+    pub form_cancel: Option<String>,
     /// Token usage for the context meter (§15.4 step 4), refreshed by
     /// every poll that fetched messages.
     pub usage: Option<OcUsage>,
@@ -97,6 +104,114 @@ pub struct OcPermCard {
     pub action: Option<String>,
     pub resources: Vec<String>,
     pub message: Option<String>,
+}
+
+/// One field's draft answer on a pending form card: the chosen option
+/// indices (one for single choice, many for multiselect) plus free
+/// text — the question tool's automatic "type your own answer"
+/// channel, which every question field allows.
+#[derive(Debug, Clone, Default)]
+pub struct OcFieldDraft {
+    pub selected: Vec<usize>,
+    pub custom: String,
+}
+
+/// A pending form card ([`aig_opencode::forms`]): the form plus the
+/// user's draft answers. The draft lives in the state — not in egui —
+/// so it survives frames, and a poll delivering the same form id keeps
+/// it (only a new id resets the drafts).
+pub struct OcFormCard {
+    pub id: String,
+    pub fields: Vec<aig_opencode::OcFormField>,
+    /// Draft answers, parallel to `fields`.
+    pub draft: Vec<OcFieldDraft>,
+}
+
+impl OcFormCard {
+    pub fn new(form: aig_opencode::OcForm) -> Self {
+        let n = form.fields.len();
+        Self {
+            id: form.id,
+            fields: form.fields,
+            draft: vec![OcFieldDraft::default(); n],
+        }
+    }
+
+    /// Merge a poll's form delivery into the live card: the poll
+    /// re-delivers the pending form every cycle, so the same id keeps
+    /// the card (replacing it would wipe the user's typed answer
+    /// mid-typing), a new id starts fresh, and None clears it.
+    pub fn merge(existing: Option<OcFormCard>, fresh: Option<OcFormCard>) -> Option<OcFormCard> {
+        match (existing, fresh) {
+            (Some(existing), Some(new)) if existing.id == new.id => Some(existing),
+            (_, fresh) => fresh,
+        }
+    }
+
+    /// The reply payload (`POST …/form/{id}/reply`): field key →
+    /// value. Free text answers a string field outright; a multiselect
+    /// appends it to the selected options. Number/integer/boolean
+    /// fields (never produced by the question tool) parse their free
+    /// text. Unanswered fields are omitted.
+    pub fn answer(&self) -> serde_json::Value {
+        let mut answer = serde_json::Map::new();
+        for (field, draft) in self.fields.iter().zip(self.draft.iter()) {
+            if field.kind == "external" {
+                continue;
+            }
+            let text = draft.custom.trim();
+            let selected: Vec<&str> = draft
+                .selected
+                .iter()
+                .filter_map(|&i| field.options.get(i).map(|o| o.value.as_str()))
+                .collect();
+            let value = match field.kind.as_str() {
+                "multiselect" => {
+                    let mut items: Vec<serde_json::Value> =
+                        selected.into_iter().map(Into::into).collect();
+                    if !text.is_empty() {
+                        items.push(text.into());
+                    }
+                    serde_json::Value::Array(items)
+                }
+                "boolean" => serde_json::Value::Bool(text == "true"),
+                "number" => match text.parse::<f64>() {
+                    Ok(n) => serde_json::Value::from(n),
+                    Err(_) => continue,
+                },
+                "integer" => match text.parse::<i64>() {
+                    Ok(n) => serde_json::Value::from(n),
+                    Err(_) => continue,
+                },
+                _ => {
+                    if !text.is_empty() {
+                        text.into()
+                    } else {
+                        match selected.first() {
+                            Some(v) => (*v).into(),
+                            None => continue,
+                        }
+                    }
+                }
+            };
+            answer.insert(field.key.clone(), value);
+        }
+        serde_json::Value::Object(answer)
+    }
+
+    /// Submit is enabled once every rendered field carries an answer
+    /// (a selection or typed text) — the card stays answerable, the
+    /// Dismiss button is the escape hatch.
+    pub fn complete(&self) -> bool {
+        self.fields
+            .iter()
+            .zip(self.draft.iter())
+            .filter(|(f, _)| f.kind != "external")
+            .all(|(f, d)| {
+                !d.selected.is_empty() || !d.custom.trim().is_empty() || f.kind == "boolean"
+                // booleans answer "false" by design
+            })
+    }
 }
 
 /// The opencode ecosystem catalogues (§15 step 3): everything the
@@ -1529,6 +1644,150 @@ mod tests {
         assert_eq!(OcDecision::Once.api(), "once");
         assert_eq!(OcDecision::Always.api(), "always");
         assert_eq!(OcDecision::Reject.api(), "reject");
+    }
+
+    /// A question form fixture in the exact shape the question tool
+    /// sends (`GET /api/session/{id}/form`): one single-choice field
+    /// with free text, one multiselect.
+    fn question_form(id: &str) -> aig_opencode::OcForm {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "sessionID": "ses_oc",
+            "title": "Questions",
+            "metadata": { "kind": "question" },
+            "fields": [
+                {
+                    "key": "q0", "type": "string",
+                    "title": "v1.1.7 release?",
+                    "description": "Cut the release now, or wait for verification?",
+                    "options": [
+                        { "value": "Cut v1.1.7 now", "label": "Cut v1.1.7 now" },
+                        { "value": "Wait", "label": "Wait", "description": "Check first" }
+                    ],
+                    "custom": true
+                },
+                {
+                    "key": "q1", "type": "multiselect",
+                    "title": "Which artifacts?",
+                    "options": [
+                        { "value": "notes", "label": "Release notes" },
+                        { "value": "binaries", "label": "Binaries" }
+                    ],
+                    "custom": true
+                }
+            ]
+        }))
+        .expect("question form must parse")
+    }
+
+    /// The question-form card builds the reply payload the service
+    /// expects (`POST …/form/{id}/reply`, body `{"answer": {key:
+    /// value}}`): a single choice sends the option's value, free text
+    /// overrides it (the tool's automatic "type your own answer"), a
+    /// multiselect sends the selection — appending typed text — as a
+    /// string array, and unanswered fields stay out of the payload.
+    /// Submit only unlocks once every field is answered.
+    #[test]
+    fn oc_form_card_builds_question_answers() {
+        let mut card = OcFormCard::new(question_form("frm_1"));
+        assert!(!card.complete(), "nothing answered: Submit stays locked");
+
+        card.draft[0].selected = vec![0];
+        assert!(!card.complete(), "q1 unanswered: Submit stays locked");
+        card.draft[1].selected = vec![1, 0];
+        assert!(card.complete());
+        assert_eq!(
+            card.answer(),
+            // The reply carries option *values*, not labels.
+            serde_json::json!({ "q0": "Cut v1.1.7 now", "q1": ["binaries", "notes"] })
+        );
+
+        card.draft[0].custom = "my own answer".into();
+        card.draft[1].custom = "and this".into();
+        assert_eq!(
+            card.answer(),
+            serde_json::json!({
+                "q0": "my own answer",
+                "q1": ["binaries", "notes", "and this"]
+            })
+        );
+
+        // Free text alone answers a field (no selection needed).
+        let mut card = OcFormCard::new(question_form("frm_1"));
+        card.draft[0].custom = "typed".into();
+        card.draft[1].custom = "typed too".into();
+        assert!(card.complete());
+        assert_eq!(
+            card.answer(),
+            serde_json::json!({ "q0": "typed", "q1": ["typed too"] })
+        );
+    }
+
+    /// The poll merge: the poll re-delivers the pending form every
+    /// cycle — the same id keeps the card (and the user's typed
+    /// draft), a new id resets the drafts, and a poll with no form
+    /// clears the card.
+    #[test]
+    fn oc_form_card_merge_keeps_the_draft() {
+        let mut card = OcFormCard::new(question_form("frm_1"));
+        card.draft[0].custom = "half-typed answer".into();
+
+        let kept = OcFormCard::merge(Some(card), Some(OcFormCard::new(question_form("frm_1"))))
+            .expect("same id must keep the card");
+        assert_eq!(
+            kept.draft[0].custom, "half-typed answer",
+            "a poll redelivery must not wipe the typed draft"
+        );
+
+        let fresh = OcFormCard::merge(Some(kept), Some(OcFormCard::new(question_form("frm_2"))))
+            .expect("a new id still shows a card");
+        assert!(
+            fresh.draft[0].custom.is_empty(),
+            "a new form starts with fresh drafts"
+        );
+
+        assert!(
+            OcFormCard::merge(Some(fresh), None).is_none(),
+            "no pending form clears the card"
+        );
+        assert!(
+            OcFormCard::merge(None, Some(OcFormCard::new(question_form("frm_3")))).is_some(),
+            "a form arriving on an idle card shows it"
+        );
+    }
+
+    /// Fields the question tool never produces still answer sanely:
+    /// numbers parse their free text, booleans answer by checkbox
+    /// state ("false" is an answer), and external fields stay out of
+    /// the payload and never block Submit.
+    #[test]
+    fn oc_form_card_handles_typed_and_external_fields() {
+        let form = serde_json::from_value::<aig_opencode::OcForm>(serde_json::json!({
+            "id": "frm_x", "sessionID": "ses_oc", "title": "Elicitation",
+            "fields": [
+                { "key": "port", "type": "integer" },
+                { "key": "ratio", "type": "number" },
+                { "key": "live", "type": "boolean", "title": "Live?" },
+                { "key": "ext", "type": "external", "url": "https://example.invalid" }
+            ]
+        }))
+        .expect("elicitation form must parse");
+        let mut card = OcFormCard::new(form);
+        // The boolean answers "false" by design; external fields never
+        // block — but the numeric fields need their text first.
+        assert!(!card.complete());
+        card.draft[0].custom = "8080".into();
+        card.draft[1].custom = "1.5".into();
+        assert!(card.complete());
+        assert_eq!(
+            card.answer(),
+            serde_json::json!({ "port": 8080, "ratio": 1.5, "live": false })
+        );
+        // Unparseable numeric text counts as answered (the service
+        // rejects it with an error AIG shows under the composer) but
+        // stays out of the payload.
+        card.draft[0].custom = "not a number".into();
+        assert_eq!(card.answer().get("port"), None);
     }
 
     /// run_search is async (background worker); tests need the results

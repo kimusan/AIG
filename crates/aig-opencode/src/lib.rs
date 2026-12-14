@@ -27,15 +27,15 @@ pub mod model;
 
 pub use client::{
     agents, api, available, commands, compact, config_layers, create_session, default_model,
-    delete_session, ensure_service, fork, interrupt, latest_messages, list_projects, list_sessions,
-    mcp_servers, messages, models, permission_reply, permission_requests, plugins, prompt,
-    run_command, service_url, session_info,
+    delete_session, ensure_service, fork, form_cancel, form_reply, forms, interrupt,
+    latest_messages, list_projects, list_sessions, mcp_servers, messages, models, permission_reply,
+    permission_requests, plugins, prompt, run_command, service_url, session_info,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{
-    parse_wrapped, parse_wrapped_list, OcAgent, OcCommand, OcConfigLayer, OcMcpServer, OcMessage,
-    OcModel, OcModelCapabilities, OcModelInfo, OcModelLimit, OcModelVariant, OcPermissionRequest,
-    OcPlugin, OcProject, OcSession, OcTime, OcTokens,
+    parse_wrapped, parse_wrapped_list, OcAgent, OcCommand, OcConfigLayer, OcForm, OcFormField,
+    OcFormOption, OcMcpServer, OcMessage, OcModel, OcModelCapabilities, OcModelInfo, OcModelLimit,
+    OcModelVariant, OcPermissionRequest, OcPlugin, OcProject, OcSession, OcTime, OcTokens,
 };
 
 #[cfg(test)]
@@ -64,6 +64,71 @@ mod tests {
         assert_eq!(model::ms_to_iso(1_795_610_389_730), "2026-11-25T12:39:49");
         // Missing time degrades to nothing rather than panicking.
         assert_eq!(model::ms_to_iso(-1), "");
+    }
+
+    /// The question tool's form parses (`GET /api/session/{id}/form`):
+    /// the tool maps each question to a `q0..qN` field — `title` is
+    /// the question's header, `description` its text, every option's
+    /// `value` equals its `label`, and `custom` is always set (the
+    /// "Type your own answer" option is automatic). This fixture is
+    /// the exact wire shape a 2.3.0 service delivers.
+    #[test]
+    fn question_form_parses_the_question_tool_shape() {
+        let form: OcForm = serde_json::from_value(json!({
+            "id": "frm_9xYrUrEum1vewpkcqcz2p",
+            "sessionID": "ses_ded47d3acffedo0sGUjuGGhRt9",
+            "title": "Questions",
+            "metadata": {
+                "kind": "question",
+                "tool": { "messageID": "msg_273632", "id": "tool_1" }
+            },
+            "fields": [
+                {
+                    "key": "q0",
+                    "type": "string",
+                    "title": "v1.1.7 release?",
+                    "description": "Cut the release now, or wait until you've verified the 413 card?",
+                    "options": [
+                        { "value": "Cut v1.1.7 now", "label": "Cut v1.1.7 now",
+                          "description": "Tag, build, publish" },
+                        { "value": "Wait for my verification", "label": "Wait for my verification" }
+                    ],
+                    "custom": true
+                },
+                {
+                    "key": "q1",
+                    "type": "multiselect",
+                    "title": "Which extras?",
+                    "options": [
+                        { "value": "Release notes", "label": "Release notes" },
+                        { "value": "Binaries", "label": "Binaries" }
+                    ],
+                    "custom": true
+                }
+            ]
+        }))
+        .expect("question form must parse");
+        assert_eq!(form.id, "frm_9xYrUrEum1vewpkcqcz2p");
+        assert_eq!(form.session_id, "ses_ded47d3acffedo0sGUjuGGhRt9");
+        assert_eq!(form.title, "Questions");
+        assert_eq!(form.metadata.unwrap()["kind"], "question");
+
+        let single = &form.fields[0];
+        assert_eq!(single.key, "q0");
+        assert_eq!(single.kind, "string");
+        assert_eq!(single.title.as_deref(), Some("v1.1.7 release?"));
+        assert_eq!(single.custom, Some(true));
+        assert_eq!(single.options.len(), 2);
+        assert_eq!(single.options[0].value, single.options[0].label);
+        assert_eq!(
+            single.options[0].description.as_deref(),
+            Some("Tag, build, publish")
+        );
+        assert_eq!(single.options[1].description, None);
+
+        let multi = &form.fields[1];
+        assert_eq!(multi.kind, "multiselect");
+        assert_eq!(multi.options[1].value, "Binaries");
     }
 
     /// Sessions convert to shared summaries with the opencode backend

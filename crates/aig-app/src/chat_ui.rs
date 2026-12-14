@@ -1525,6 +1525,180 @@ fn oc_composer(
         ui.add_space(4.0);
         ui.separator();
 
+        // Question form card: the agent asked a question mid-turn and
+        // blocks on the answer. The card is taken out of the state for
+        // rendering (the drafts need mutable access) and put back
+        // afterwards; submit/dismiss leave it out and deliver to the
+        // pipes instead.
+        let oc_sid = session.summary.session_id.clone();
+        let mut form_card = session.oc.as_mut().and_then(|o| o.form.take());
+        if let Some(card) = form_card.as_mut() {
+            let mut gone = false;
+            egui::Frame::new()
+                .fill(theme.tool_card)
+                .corner_radius(egui::CornerRadius::same(theme.radius as u8))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(t.oc_question_title)
+                            .strong()
+                            .color(theme.warning),
+                    );
+                    for (fi, (field, draft)) in
+                        card.fields.iter().zip(card.draft.iter_mut()).enumerate()
+                    {
+                        if field.kind == "external" {
+                            continue;
+                        }
+                        ui.add_space(4.0);
+                        // Booleans have no options: one checkbox.
+                        if field.kind == "boolean" {
+                            let label = field.title.clone().unwrap_or_default();
+                            let mut checked = draft.custom == "true";
+                            ui.checkbox(&mut checked, &label);
+                            draft.custom = if checked {
+                                "true".into()
+                            } else {
+                                "false".into()
+                            };
+                            continue;
+                        }
+                        if let Some(title) = &field.title {
+                            ui.label(egui::RichText::new(title).strong().color(theme.text));
+                        }
+                        if let Some(desc) = &field.description {
+                            ui.label(egui::RichText::new(desc).color(theme.text));
+                        }
+                        let multi = field.kind == "multiselect";
+                        if !field.options.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for (oi, opt) in field.options.iter().enumerate() {
+                                    let selected = draft.selected.contains(&oi);
+                                    let text = egui::RichText::new(&opt.label);
+                                    let btn = ui.selectable_label(
+                                        selected,
+                                        if selected { text.strong() } else { text },
+                                    );
+                                    let btn = match &opt.description {
+                                        Some(d) => btn.on_hover_text(d),
+                                        None => btn,
+                                    };
+                                    if btn.clicked() {
+                                        if multi {
+                                            if let Some(pos) =
+                                                draft.selected.iter().position(|&s| s == oi)
+                                            {
+                                                draft.selected.remove(pos);
+                                            } else {
+                                                draft.selected.push(oi);
+                                            }
+                                        } else {
+                                            // Single choice: picking an
+                                            // option drops typed text.
+                                            draft.selected = vec![oi];
+                                            draft.custom.clear();
+                                        }
+                                    }
+                                    // Test probe (prefs-marker pattern):
+                                    // a 1px sliver at the first option of
+                                    // the first field locates the button
+                                    // for clicks (a full-size marker
+                                    // would steal the pointer hit).
+                                    if fi == 0 && oi == 0 {
+                                        let _ = ui.interact(
+                                            egui::Rect::from_min_size(
+                                                btn.rect.left_top(),
+                                                egui::vec2(1.0, btn.rect.height()),
+                                            ),
+                                            egui::Id::new("oc_form_opt_marker").with(&oc_sid),
+                                            egui::Sense::hover(),
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                        // Free text: every question field is `custom`
+                        // (the tool adds "type your own answer"
+                        // automatically), and option-less fields
+                        // answer as plain text.
+                        if field.custom.unwrap_or(false) || field.options.is_empty() {
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut draft.custom)
+                                    .hint_text(t.oc_form_custom_hint)
+                                    .id(egui::Id::new("oc_form_custom")
+                                        .with(&oc_sid)
+                                        .with(&field.key)),
+                            );
+                            // Typing drops a single choice (the text is
+                            // the answer); a multiselect keeps both.
+                            if edit.changed() && !multi && !field.options.is_empty() {
+                                draft.selected.clear();
+                            }
+                            if fi == 0 {
+                                let _ = ui.interact(
+                                    egui::Rect::from_min_size(
+                                        edit.rect.left_top(),
+                                        egui::vec2(1.0, edit.rect.height()),
+                                    ),
+                                    egui::Id::new("oc_form_edit_marker").with(&oc_sid),
+                                    egui::Sense::hover(),
+                                );
+                            }
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let complete = card.complete();
+                        let submit = ui.add_enabled(complete, egui::Button::new(t.oc_form_submit));
+                        let submit_clicked = submit.clicked();
+                        let _ = ui.interact(
+                            egui::Rect::from_min_size(
+                                submit.rect.left_top(),
+                                egui::vec2(1.0, submit.rect.height()),
+                            ),
+                            egui::Id::new("oc_form_submit_marker").with(&oc_sid),
+                            egui::Sense::hover(),
+                        );
+                        if complete {
+                            submit.on_hover_text(t.oc_form_submit_hint);
+                        } else {
+                            submit.on_hover_text(t.oc_form_submit_blocked);
+                        }
+                        if submit_clicked {
+                            if let Some(oc) = session.oc.as_mut() {
+                                oc.form_reply = Some((card.id.clone(), card.answer()));
+                            }
+                            gone = true;
+                        }
+                        let dismiss = ui.button(t.oc_form_dismiss);
+                        let dismiss_clicked = dismiss.clicked();
+                        let _ = ui.interact(
+                            egui::Rect::from_min_size(
+                                dismiss.rect.left_top(),
+                                egui::vec2(1.0, dismiss.rect.height()),
+                            ),
+                            egui::Id::new("oc_form_dismiss_marker").with(&oc_sid),
+                            egui::Sense::hover(),
+                        );
+                        dismiss.on_hover_text(t.oc_form_dismiss_hint);
+                        if dismiss_clicked {
+                            if let Some(oc) = session.oc.as_mut() {
+                                oc.form_cancel = Some(card.id.clone());
+                            }
+                            gone = true;
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+            if gone {
+                form_card = None;
+            }
+        }
+        if let Some(oc) = session.oc.as_mut() {
+            oc.form = form_card;
+        }
+
         // Permission card: a tool call is blocking on the service until
         // answered. Cloned out of the state so the borrows below stay
         // short (the composer needs `session` mutably).
@@ -3911,6 +4085,193 @@ mod meta_render_tests {
             .expect("clicking an answer must deliver a reply");
         assert_eq!(reply.0, "req_1");
         assert_eq!(reply.1, crate::state::OcDecision::Reject);
+    }
+
+    /// The question form card: a pending form (the question tool
+    /// blocking mid-turn) renders with its options; picking one and
+    /// Submit delivers (form id, answer payload) to the reply pipe,
+    /// typing an own answer overrides the pick, Dismiss delivers to the
+    /// cancel pipe — and Submit stays inert until the question is
+    /// answered.
+    #[test]
+    fn oc_composer_answers_question_forms() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+        let mut session = session_with(&[]);
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.summary.session_id = "ses_oc".into();
+        session.oc = Some(crate::state::OcLive::default());
+
+        let opt_marker = egui::Id::new("oc_form_opt_marker").with("ses_oc");
+        let submit_marker = egui::Id::new("oc_form_submit_marker").with("ses_oc");
+        let dismiss_marker = egui::Id::new("oc_form_dismiss_marker").with("ses_oc");
+        let edit_marker = egui::Id::new("oc_form_edit_marker").with("ses_oc");
+
+        // A pending question form in the exact shape the question tool
+        // sends; `draft_custom` pre-fills the free-text answer.
+        let give_form = |session: &mut OpenSession, draft_custom: &str| {
+            let form = aig_opencode::OcForm {
+                id: "frm_1".into(),
+                session_id: "ses_oc".into(),
+                title: "Questions".into(),
+                metadata: None,
+                fields: vec![aig_opencode::OcFormField {
+                    key: "q0".into(),
+                    kind: "string".into(),
+                    title: Some("v1.1.7 release?".into()),
+                    description: Some("Cut the release now, or wait for verification?".into()),
+                    required: None,
+                    custom: Some(true),
+                    options: vec![
+                        aig_opencode::OcFormOption {
+                            value: "Cut v1.1.7 now".into(),
+                            label: "Cut v1.1.7 now".into(),
+                            description: None,
+                        },
+                        aig_opencode::OcFormOption {
+                            value: "Wait".into(),
+                            label: "Wait".into(),
+                            description: Some("Check the 413 card first".into()),
+                        },
+                    ],
+                }],
+            };
+            let mut card = crate::state::OcFormCard::new(form);
+            card.draft[0].custom = draft_custom.into();
+            session.oc.as_mut().unwrap().form = Some(card);
+        };
+
+        let render = |session: &mut OpenSession, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_session(
+                        ui,
+                        &theme,
+                        session,
+                        &MessageFilter::default(),
+                        &crate::i18n::EN,
+                        &NO_AC,
+                    );
+                });
+            });
+        };
+        let click_at = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let release_at = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let click_button = |marker: egui::Id| -> egui::Pos2 {
+            let rect = ctx
+                .read_response(marker)
+                .expect("question card must render its buttons")
+                .rect;
+            egui::Pos2::new(rect.right() + 5.0, rect.center().y)
+        };
+
+        // The card renders with the question, its options, the free-text
+        // box and both buttons (3 frames for panel convergence).
+        give_form(&mut session, "");
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        assert!(ctx.read_response(opt_marker).is_some());
+        assert!(ctx.read_response(submit_marker).is_some());
+        assert!(ctx.read_response(dismiss_marker).is_some());
+        assert!(ctx.read_response(edit_marker).is_some());
+
+        // Submit before answering: the button stays inert — nothing
+        // reaches the reply pipe, the card stays.
+        let pos = click_button(submit_marker);
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        assert!(
+            oc.form_reply.is_none(),
+            "an unanswered question must not submit"
+        );
+        assert!(oc.form.is_some(), "the card must stay up");
+
+        // Pick the first option: the draft records the selection.
+        let pos = click_button(opt_marker);
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        assert_eq!(
+            oc.form.as_ref().unwrap().draft[0].selected,
+            vec![0],
+            "clicking an option must select it"
+        );
+
+        // Submit: the reply pipe gets (form id, {q0: option value}) and
+        // the card comes down.
+        let pos = click_button(submit_marker);
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        let (form_id, answer) = oc
+            .form_reply
+            .as_ref()
+            .expect("submitting must deliver a reply");
+        assert_eq!(form_id, "frm_1");
+        assert_eq!(answer, &serde_json::json!({ "q0": "Cut v1.1.7 now" }));
+        assert!(oc.form.is_none(), "the card must come down on submit");
+
+        // An own answer overrides the pick: the typed text is q0.
+        session.oc.as_mut().unwrap().form_reply = None;
+        give_form(&mut session, "my own answer");
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        let pos = click_button(submit_marker);
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        assert_eq!(
+            oc.form_reply.as_ref().unwrap().1,
+            serde_json::json!({ "q0": "my own answer" }),
+            "typed text must win over any selection"
+        );
+
+        // Dismiss: the cancel pipe gets the form id, no reply, card
+        // down.
+        session.oc.as_mut().unwrap().form_reply = None;
+        give_form(&mut session, "");
+        for _ in 0..3 {
+            render(&mut session, vec![]);
+        }
+        let pos = click_button(dismiss_marker);
+        render(&mut session, click_at(pos));
+        render(&mut session, release_at(pos));
+        let oc = session.oc.as_ref().expect("live state vanished");
+        assert_eq!(oc.form_cancel.as_deref(), Some("frm_1"));
+        assert!(oc.form_reply.is_none());
+        assert!(oc.form.is_none(), "the card must come down on dismiss");
     }
 
     /// The oc composer routes "/name args" to the service's command

@@ -199,6 +199,50 @@ pub struct OcPermissionRequest {
     pub message: Option<String>,
 }
 
+/// One selectable choice on a form field (its `value` is what a reply
+/// must carry; the question tool sets both to the option's label).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcFormOption {
+    pub value: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// One field of a pending form. The question tool maps each question
+/// to a `q0..qN` key: `string` with options (single choice, plus free
+/// text through `custom`) or `multiselect` (many choices, plus free
+/// text). Number/integer/boolean fields exist in the form schema for
+/// other askers (MCP elicitation); AIG answers them through the free
+/// text channel.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcFormField {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub required: Option<bool>,
+    /// The field accepts a value outside `options` (free text).
+    pub custom: Option<bool>,
+    pub options: Vec<OcFormOption>,
+}
+
+/// A pending form (`GET /api/session/{id}/form`) — the shape the
+/// question tool blocks on: title "Questions", one field per question
+/// (`title` = the question's header, `description` = its text).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcForm {
+    pub id: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    pub title: String,
+    pub metadata: Option<serde_json::Value>,
+    pub fields: Vec<OcFormField>,
+}
+
 /// An agent definition (`GET /api/agent`): the named personas with
 /// their models, system prompts and permission rules.
 #[derive(Debug, Clone, Deserialize, Default)]

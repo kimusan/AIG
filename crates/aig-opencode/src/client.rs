@@ -362,6 +362,46 @@ pub fn permission_reply(session_id: &str, request_id: &str, decision: &str) -> R
     .map(|_| ())
 }
 
+/// Pending forms for one session (`GET /api/session/{id}/form`) — the
+/// question tool blocks on one mid-turn; the list is empty otherwise.
+pub fn forms(session_id: &str) -> Result<Vec<crate::model::OcForm>, String> {
+    let body = api("get", &format!("/api/session/{session_id}/form"), None)?;
+    Ok(body
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Submit an answer to a pending form: field key → value ("q0": a
+/// label string, or a string array for multiselect fields). Unknown
+/// keys and values outside a non-custom field's options are rejected
+/// server-side.
+pub fn form_reply(session_id: &str, form_id: &str, answer: &Value) -> Result<(), String> {
+    let body = serde_json::json!({ "answer": answer }).to_string();
+    api(
+        "post",
+        &format!("/api/session/{session_id}/form/{form_id}/reply"),
+        Some(&body),
+    )
+    .map(|_| ())
+}
+
+/// Cancel a pending form (Dismiss): the question tool treats a plain
+/// cancel as "The user dismissed this question" and ends the step.
+pub fn form_cancel(session_id: &str, form_id: &str) -> Result<(), String> {
+    api(
+        "delete",
+        &format!("/api/session/{session_id}/form/{form_id}"),
+        None,
+    )
+    .map(|_| ())
+}
+
 // ---------------------------------------------------------------------------
 // Ecosystem inspection (§15 step 3): the read-only catalogues behind
 // the opencode section of Preferences.

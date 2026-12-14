@@ -79,6 +79,10 @@ pub struct PollResult {
     /// A permission request blocking this session, if any (polled only
     /// while busy — requests only exist mid-turn).
     pub permission: Option<OcPermCard>,
+    /// A pending form (a question the agent asked) blocking this
+    /// session, if any (polled only while busy — the question tool
+    /// blocks mid-turn).
+    pub form: Option<crate::state::OcFormCard>,
     /// Fresh token usage for the context meter (§15.4 step 4), when
     /// this poll fetched messages. None = nothing changed; the caller
     /// keeps the previous value.
@@ -203,6 +207,30 @@ pub fn spawn_permission_reply(
     });
 }
 
+/// Submit a pending form's answers (a question the agent asked).
+pub fn spawn_form_reply(
+    ctx: egui::Context,
+    session_id: String,
+    form_id: String,
+    answer: serde_json::Value,
+) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::form_reply(&session_id, &form_id, &answer);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
+/// Dismiss a pending form: the question tool treats the cancel as
+/// "The user dismissed this question".
+pub fn spawn_form_cancel(ctx: egui::Context, session_id: String, form_id: String) {
+    std::thread::spawn(move || {
+        let result = aig_opencode::form_cancel(&session_id, &form_id);
+        push(&SENDS, (session_id, result));
+        ctx.request_repaint();
+    });
+}
+
 /// Compact a session. The summarization runs like a turn on the
 /// service; the outcome lands in the sends slot (the caller sets the
 /// busy/grace flags so the poll loop tracks the compaction turn).
@@ -294,6 +322,15 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                 } else {
                     None
                 };
+                let form = if busy {
+                    aig_opencode::forms(&session_id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .next()
+                        .map(crate::state::OcFormCard::new)
+                } else {
+                    None
+                };
                 Ok(PollResult {
                     session_id: session_id.clone(),
                     updated: info.time.updated.unwrap_or(known_updated),
@@ -301,6 +338,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     entries,
                     full: false,
                     permission,
+                    form,
                     usage,
                 })
             }
@@ -321,6 +359,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     entries: Err(e),
                     full: false,
                     permission: None,
+                    form: None,
                     usage: None,
                 },
             ),
@@ -341,6 +380,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                 entries: Ok(aig_opencode::transcript_entries(&msgs, &session_id)),
                 full: true,
                 permission: None,
+                form: None,
                 usage: crate::state::oc_usage_of(&msgs, None),
             },
             Err(e) => PollResult {
@@ -350,6 +390,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                 entries: Err(e),
                 full: true,
                 permission: None,
+                form: None,
                 usage: None,
             },
         };

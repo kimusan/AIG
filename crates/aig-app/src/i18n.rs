@@ -179,6 +179,21 @@ pub struct Strings {
     /// "Always allow" answer on the opencode permission card.
     pub allow_always: &'static str,
     pub allow_always_hint: &'static str,
+    /// opencode question form card: the banner above a pending form
+    /// (a question the agent asked mid-turn).
+    pub oc_question_title: &'static str,
+    /// Placeholder in a form field's free-text answer box.
+    pub oc_form_custom_hint: &'static str,
+    /// Submit button on the question form card.
+    pub oc_form_submit: &'static str,
+    /// Hover for Submit.
+    pub oc_form_submit_hint: &'static str,
+    /// Hover for Submit while some field is unanswered.
+    pub oc_form_submit_blocked: &'static str,
+    /// Dismiss button on the question form card.
+    pub oc_form_dismiss: &'static str,
+    /// Hover for Dismiss.
+    pub oc_form_dismiss_hint: &'static str,
     /// New-chat dialog: the single Start button starts on the selected
     /// backend. The choice row only appears when both backends are
     /// installed; with one backend there is nothing to choose.
@@ -1218,6 +1233,13 @@ pub static EN: Strings = Strings {
     oc_permission_title: "⚠ Permission needed — opencode is waiting",
     allow_always: "Always allow",
     allow_always_hint: "Allow and save the suggested permission rule",
+    oc_question_title: "❓ opencode has a question",
+    oc_form_custom_hint: "Type your own answer…",
+    oc_form_submit: "Submit",
+    oc_form_submit_hint: "Send your answers to the waiting question",
+    oc_form_submit_blocked: "Answer the question first",
+    oc_form_dismiss: "Dismiss",
+    oc_form_dismiss_hint: "Cancel the question — the agent stops waiting",
     backend_label: "Backend",
     backend_claude: "claude",
     claude_start_hint: "Starts a claude-cli session in the project folder",
@@ -1516,6 +1538,13 @@ pub static KO: Strings = Strings {
     oc_permission_title: "⚠ 권한 필요 — opencode가 대기 중입니다",
     allow_always: "항상 허용",
     allow_always_hint: "허용하고 제안된 권한 규칙을 저장합니다",
+    oc_question_title: "❓ opencode에 질문이 있습니다",
+    oc_form_custom_hint: "직접 답변 입력…",
+    oc_form_submit: "제출",
+    oc_form_submit_hint: "대기 중인 질문에 답변을 보냅니다",
+    oc_form_submit_blocked: "먼저 질문에 답변하세요",
+    oc_form_dismiss: "무시",
+    oc_form_dismiss_hint: "질문을 취소합니다 — 에이전트가 대기를 멈춥니다",
     backend_label: "백엔드",
     backend_claude: "claude",
     claude_start_hint: "프로젝트 폴더에서 claude-cli 세션을 시작합니다",

@@ -980,6 +980,16 @@ impl AigApp {
                     decision,
                 );
             }
+            // Form answers (questions the agent asked): submit or
+            // dismiss; both clear the card while the send runs.
+            if let Some((form_id, answer)) = oc.form_reply.take() {
+                oc.form = None;
+                crate::opencode_ui::spawn_form_reply(ctx.clone(), id.clone(), form_id, answer);
+            }
+            if let Some(form_id) = oc.form_cancel.take() {
+                oc.form = None;
+                crate::opencode_ui::spawn_form_cancel(ctx.clone(), id.clone(), form_id);
+            }
             // Initial transcript load (async open): one fetch, never
             // stacked — `loading` stands in for "in flight".
             if oc.load_pending {
@@ -1051,6 +1061,10 @@ impl AigApp {
                 .is_none_or(|s| s.elapsed() >= std::time::Duration::from_secs(2));
             oc.busy = poll.busy || !can_clear;
             oc.permission = poll.permission;
+            // Forms: the poll re-delivers the pending form every cycle;
+            // the merge keeps the card (and the user's typed draft) for
+            // the same form id.
+            oc.form = crate::state::OcFormCard::merge(oc.form.take(), poll.form);
             let entries = match poll.entries {
                 Ok(tail) => Some(tail),
                 Err(e) => {
