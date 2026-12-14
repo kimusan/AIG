@@ -282,16 +282,6 @@ pub fn show_session(
             }
             ui.separator();
             if ui
-                .add(egui::Button::selectable(
-                    session.terminal_open,
-                    t.terminal_btn,
-                ))
-                .on_hover_text(t.terminal_btn_hint)
-                .clicked()
-            {
-                session.terminal_open = !session.terminal_open;
-            }
-            if ui
                 .add(
                     egui::Button::new(format!("★ {}", session.bookmarks.len()))
                         .shortcut_text(hint(&SessionShortcuts::BOOKMARKS)),
@@ -315,6 +305,26 @@ pub fn show_session(
         })
         .response
         .on_hover_text(t.session_menu);
+        // Terminal panel toggle, visible in the toolbar row (not buried
+        // in the ☰ menu): selectable so the pressed state shows whether
+        // the panel is open.
+        let term_resp = ui
+            .add(egui::Button::selectable(
+                session.terminal_open,
+                t.terminal_btn,
+            ))
+            .on_hover_text(t.terminal_btn_hint);
+        // Test probe: stable id over the button's rect — menu content
+        // only renders when the menu is open, so this marker proves the
+        // toggle sits in the always-visible toolbar row.
+        let _ = ui.interact(
+            term_resp.rect,
+            egui::Id::new("terminal_toggle_marker").with(&session.summary.session_id),
+            egui::Sense::hover(),
+        );
+        if term_resp.clicked() {
+            session.terminal_open = !session.terminal_open;
+        }
         if session.summary.is_live() {
             ui.label(egui::RichText::new(t.live_badge).small().color(theme.live));
         }
@@ -3229,8 +3239,15 @@ mod meta_render_tests {
             ctx
         };
 
-        // Closed: no panel content.
+        // Closed: no panel content — but the toolbar toggle itself must
+        // be visible (a button buried in the ☰ menu would not render
+        // with the menu closed).
         let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("terminal_toggle_marker").with("oc_term"))
+                .is_some(),
+            "terminal toggle must sit in the visible toolbar row"
+        );
         assert!(ctx.read_response(block_id).is_none(), "panel closed");
 
         // Open: the command block renders.
