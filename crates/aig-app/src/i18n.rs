@@ -896,11 +896,12 @@ impl Strings {
         }
     }
 
-    /// opencode context meter without a known window.
-    pub fn oc_context_plain(&self, used: u64) -> String {
+    /// opencode context meter: input tokens of the last turn (input +
+    /// cache read — the context the model saw).
+    pub fn oc_tokens_in(&self, used: u64) -> String {
         match self.lang {
-            Lang::Ko => format!("컨텍스트 {} 토큰", fmt_tokens(used)),
-            _ => format!("context {} tokens", fmt_tokens(used)),
+            Lang::Ko => format!("입력 {}", fmt_tokens(used)),
+            _ => format!("{} in", fmt_tokens(used)),
         }
     }
 

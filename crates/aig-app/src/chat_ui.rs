@@ -1259,44 +1259,20 @@ fn oc_composer(
         // count when the window is unknown.
         if let Some(oc) = session.oc.as_ref() {
             if let Some(u) = oc.usage {
+                // Row 1: model + token counts + cost as plain labels —
+                // they keep their natural size and never clip (the old
+                // single-row layout squeezed the bar's text away).
+                // The probe carries the row's rect so tests can check
+                // the two-row layout.
                 ui.horizontal(|ui| {
                     if let Some(m) = session.summary.models.first() {
                         ui.label(egui::RichText::new(m).small().color(theme.text_dim));
                     }
-                    match oc.ctx_limit {
-                        Some(limit) if limit > 0 => {
-                            let frac = (u.context as f32 / limit as f32).min(1.0);
-                            let bar = egui::ProgressBar::new(frac)
-                                .desired_width(160.0)
-                                .text(t.oc_context_meter(u.context, limit));
-                            // Near the window edge the bar turns the
-                            // warning color.
-                            let bar = if frac >= 0.9 {
-                                bar.fill(theme.warning)
-                            } else {
-                                bar
-                            };
-                            ui.add(bar);
-                            // Test probe (prefs-marker pattern): 1px
-                            // under a stable id so tests can see the
-                            // meter without depending on the bar's
-                            // auto-generated id.
-                            let rect = ui.min_rect();
-                            let _ = ui.interact(
-                                egui::Rect::from_min_size(rect.left_top(), egui::vec2(1.0, 1.0)),
-                                egui::Id::new("oc_ctx_meter_marker")
-                                    .with(&session.summary.session_id),
-                                egui::Sense::hover(),
-                            );
-                        }
-                        _ => {
-                            ui.label(
-                                egui::RichText::new(t.oc_context_plain(u.context))
-                                    .small()
-                                    .color(theme.text_faint),
-                            );
-                        }
-                    }
+                    ui.label(
+                        egui::RichText::new(t.oc_tokens_in(u.context))
+                            .small()
+                            .color(theme.text_faint),
+                    );
                     if u.output > 0 {
                         ui.label(
                             egui::RichText::new(t.oc_tokens_out(u.output))
@@ -1311,7 +1287,39 @@ fn oc_composer(
                                 .color(theme.text_faint),
                         );
                     }
+                    let _ = ui.interact(
+                        ui.min_rect(),
+                        egui::Id::new("oc_tokens_row_marker").with(&session.summary.session_id),
+                        egui::Sense::hover(),
+                    );
                 });
+                // Row 2: the fill bar spans the composer's full width
+                // so its inline "context x / limit (n%)" text always
+                // fits. Without a known window the token counts above
+                // stand alone (plain count, no percentage).
+                if let Some(limit) = oc.ctx_limit.filter(|l| *l > 0) {
+                    let frac = (u.context as f32 / limit as f32).min(1.0);
+                    let bar = egui::ProgressBar::new(frac)
+                        .desired_width(ui.available_width())
+                        .text(t.oc_context_meter(u.context, limit));
+                    // Near the window edge the bar turns the
+                    // warning color.
+                    let bar = if frac >= 0.9 {
+                        bar.fill(theme.warning)
+                    } else {
+                        bar
+                    };
+                    // Test probe (prefs-marker pattern): the bar's own
+                    // rect under a stable id, so tests can verify the
+                    // full-width layout without the bar's
+                    // auto-generated id.
+                    let bar_rect = ui.add(bar).rect;
+                    let _ = ui.interact(
+                        bar_rect,
+                        egui::Id::new("oc_ctx_meter_marker").with(&session.summary.session_id),
+                        egui::Sense::hover(),
+                    );
+                }
             }
         }
 
@@ -2793,6 +2801,122 @@ mod meta_render_tests {
             });
         });
         assert!(session.annotations_open);
+    }
+
+    /// The context meter above the opencode composer must show its full
+    /// status: the token labels (in/out) on their own row, and the fill
+    /// bar spanning the composer's width so its inline
+    /// "context x / limit (n%)" text never clips — the old single-row
+    /// layout squeezed the bar (and its parenthesised percentage) away.
+    #[test]
+    fn oc_context_meter_labels_own_row_and_full_width_bar() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+        let mut session = session_with(&[]);
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.summary.session_id = "oc_meter".into();
+        session.summary.models = vec!["anthropic/claude-sonnet-4-5".into()];
+        session.oc = Some(crate::state::OcLive {
+            usage: Some(crate::state::OcUsage {
+                context: 110_150,
+                output: 2_048,
+                cost_usd: 0.0123,
+            }),
+            ctx_limit: Some(262_144),
+            ..Default::default()
+        });
+
+        let tokens_row = egui::Id::new("oc_tokens_row_marker").with("oc_meter");
+        let bar = egui::Id::new("oc_ctx_meter_marker").with("oc_meter");
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                },
+            );
+        }
+
+        let row = ctx.read_response(tokens_row).expect("token labels row");
+        let bar = ctx.read_response(bar).expect("context bar");
+        assert!(
+            bar.rect.top() >= row.rect.bottom(),
+            "bar must sit on its own row below the labels, not share one cramped row"
+        );
+        assert!(
+            bar.rect.width() >= 600.0,
+            "bar must span the composer width so its text cannot clip: {:?}",
+            bar.rect
+        );
+        assert!(
+            row.rect.width() < bar.rect.width(),
+            "labels row is content-sized; the bar takes the rest"
+        );
+
+        // The "in" side is labelled explicitly (the context the model
+        // saw), matching the "out" label — EN and KO.
+        assert!(crate::i18n::EN.oc_tokens_in(110_150).ends_with("in"));
+        assert!(crate::i18n::EN.oc_tokens_out(2_048).ends_with("out"));
+        let ko = &crate::i18n::KO;
+        assert!(ko.oc_tokens_in(110_150).contains("입력"));
+        assert!(ko.oc_tokens_out(2_048).contains("출력"));
+
+        // Unknown window: no bar, but the token labels still carry the
+        // context count.
+        session.oc.as_mut().unwrap().ctx_limit = None;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_session(
+                            ui,
+                            &theme,
+                            &mut session,
+                            &MessageFilter::default(),
+                            &crate::i18n::EN,
+                            &NO_AC,
+                        );
+                    });
+                },
+            );
+        }
+        assert!(
+            ctx.read_response(tokens_row).is_some(),
+            "token labels render even without a known window"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("oc_ctx_meter_marker").with("oc_meter"))
+                .is_none(),
+            "no window: no percentage bar"
+        );
     }
 
     /// The opencode session composer (§15 live chat): opencode sessions
