@@ -7,6 +7,30 @@ use aig_render::Theme;
 
 use crate::state::AigState;
 
+/// What the sidebar's opencode section says below the session rows.
+/// A scan in flight outranks a stale error: the previous scan's
+/// "service could not be started" must not flash under the
+/// already-synced session list while the next scan is demonstrably
+/// running. (A transient scan failure keeps the session list — see
+/// apply_opencode_scan — so its note used to appear under real
+/// sessions and vanish with the next successful rescan.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OcSidebarNote {
+    None,
+    Scanning,
+    Error,
+}
+
+fn oc_sidebar_note(state: &AigState) -> OcSidebarNote {
+    if state.oc_scan_running {
+        OcSidebarNote::Scanning
+    } else if state.opencode_error.is_some() {
+        OcSidebarNote::Error
+    } else {
+        OcSidebarNote::None
+    }
+}
+
 pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let t = state.t();
     // Index size footer at the bottom of the column, below the session
@@ -108,12 +132,13 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         }
 
         // opencode backend (§15): the same rows below a section label.
-        // Empty + no error = opencode simply isn't installed/running;
+        // Empty + no note = opencode simply isn't installed/running;
         // nothing to show — except while a scan is still looking: the
         // first scan of a fresh start takes seconds (service boot),
         // and an empty section must read "looking", not "nothing".
+        let note = oc_sidebar_note(state);
         let oc_scanning = state.oc_scan_running && state.opencode_projects.is_empty();
-        if !state.opencode_projects.is_empty() || state.opencode_error.is_some() || oc_scanning {
+        if !state.opencode_projects.is_empty() || note != OcSidebarNote::None {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(t.opencode_section)
@@ -136,20 +161,25 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
                     ui.label(RichText::new(t.oc_scanning).small().color(theme.text_faint));
                 });
             }
-            if let Some(err) = &state.opencode_error {
-                // Actionable notes for the known causes (missing CLI,
-                // service that wouldn't start); raw detail otherwise.
-                let note = match crate::i18n::oc_error_kind(err) {
-                    crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
-                    crate::i18n::OcErrorKind::CliTooOld => t.oc_cli_too_old(),
-                    crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
-                    // Live-chat failure classes can't happen on a scan;
-                    // if one ever does, the raw detail is the best note.
-                    crate::i18n::OcErrorKind::PayloadTooLarge
-                    | crate::i18n::OcErrorKind::RateLimited
-                    | crate::i18n::OcErrorKind::Raw => t.opencode_scan_failed(err),
-                };
-                ui.label(RichText::new(note).small().color(theme.text_faint));
+            // A scan in flight outranks the previous scan's error: the
+            // stale "service could not be started" must not flash
+            // under the already-synced session list (oc_sidebar_note).
+            if note == OcSidebarNote::Error {
+                if let Some(err) = &state.opencode_error {
+                    // Actionable notes for the known causes (missing CLI,
+                    // service that wouldn't start); raw detail otherwise.
+                    let text = match crate::i18n::oc_error_kind(err) {
+                        crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
+                        crate::i18n::OcErrorKind::CliTooOld => t.oc_cli_too_old(),
+                        crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
+                        // Live-chat failure classes can't happen on a scan;
+                        // if one ever does, the raw detail is the best note.
+                        crate::i18n::OcErrorKind::PayloadTooLarge
+                        | crate::i18n::OcErrorKind::RateLimited
+                        | crate::i18n::OcErrorKind::Raw => t.opencode_scan_failed(err),
+                    };
+                    ui.label(RichText::new(text).small().color(theme.text_faint));
+                }
             }
         }
     });
@@ -549,6 +579,35 @@ fn humansize(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{oc_sidebar_note, AigState, OcSidebarNote};
+
+    /// A scan in flight outranks the previous scan's error (field
+    /// report: the stale "service could not be started" flashed under
+    /// the already-synced session list between successful rescans).
+    #[test]
+    fn oc_sidebar_note_scanning_outranks_stale_error() {
+        let mut state = AigState::new();
+        assert_eq!(oc_sidebar_note(&state), OcSidebarNote::None);
+
+        // A failed scan: the error note shows.
+        state.opencode_error = Some("service did not come up".into());
+        assert_eq!(oc_sidebar_note(&state), OcSidebarNote::Error);
+
+        // The next scan starts: the error must not render while the
+        // scan is demonstrably running.
+        state.oc_scan_running = true;
+        assert_eq!(
+            oc_sidebar_note(&state),
+            OcSidebarNote::Scanning,
+            "a scan in flight outranks the stale error"
+        );
+
+        // Scan lands clean: no note at all.
+        state.oc_scan_running = false;
+        state.opencode_error = None;
+        assert_eq!(oc_sidebar_note(&state), OcSidebarNote::None);
+    }
+
     /// Selected session rows keep the app-wide selection look: the
     /// theme's `accent_dim` fill (egui's `selection.bg_fill`) with
     /// `theme.text` on top. Guard that invariant with a WCAG contrast
