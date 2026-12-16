@@ -66,6 +66,31 @@ pub fn spawn_scan(ctx: egui::Context) {
 // ---------------------------------------------------------------------------
 
 /// One poll's outcome for a session the user has open.
+/// What a poll fetches beyond the cheap `session_info` probe: the
+/// message tail and the blocking cards (permissions, forms). While a
+/// turn plausibly runs, both fetch on every poll — busy alone is
+/// enough. Once the poll is STALLED (the stagnation tracker says
+/// nothing has moved for many polls; the busy flag may be stuck
+/// after an errored turn), only actual MOVEMENT fetches: on Windows
+/// each fetch is a fresh CLI process boot (a full bun boot, 1–2 s+
+/// of CPU), and a stuck-busy session ran four of them every five
+/// seconds, visible in Task Manager. Movement restores the full
+/// battery on the very next poll — a resumed turn is picked up at
+/// turn speed, cards included.
+///
+/// Card safety: a NEW blocking card implies the turn resumed (the
+/// tool call that needs permission is itself a message update), so
+/// `moved` covers it — and a card that is already up keeps the
+/// stagnation tracker at zero (`blocked` resets it), meaning stalled
+/// polls never happen while a card waits on the user.
+pub fn poll_scope(busy: bool, moved: bool, stalled: bool) -> (bool, bool) {
+    if stalled {
+        (moved, moved)
+    } else {
+        (moved || busy, busy)
+    }
+}
+
 pub struct PollResult {
     pub session_id: String,
     /// The session's `time.updated` (change detection for the next poll).
@@ -345,7 +370,7 @@ pub fn spawn_fork(ctx: egui::Context, source: aig_core::SessionSummary) {
 /// Poll one session: cheap change detection first (session info), then
 /// a message fetch only if something moved, plus pending permission
 /// requests while a turn runs.
-pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
+pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64, stalled: bool) {
     std::thread::spawn(move || {
         let result = match aig_opencode::session_info(&session_id) {
             Err(e) => Err(e),
@@ -358,7 +383,11 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                 // Assigned inside the message fetch below.
                 let mut usage: Option<crate::state::OcUsage> = None;
                 let moved = info.time.updated.unwrap_or(0) != known_updated;
-                let entries = if moved || busy {
+                // What this poll fetches beyond the probe: stalled
+                // polls (a possibly-stuck busy flag) only fetch on
+                // movement — see poll_scope.
+                let (fetch_messages, fetch_cards) = poll_scope(busy, moved, stalled);
+                let entries = if fetch_messages {
                     aig_opencode::latest_messages(&session_id, 100).map(|msgs| {
                         // The meter reads the latest assistant
                         // message's usage (input + cache read is the
@@ -370,7 +399,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                 } else {
                     Ok(Vec::new())
                 };
-                let permission = if busy {
+                let permission = if fetch_cards {
                     aig_opencode::permission_requests()
                         .unwrap_or_default()
                         .into_iter()
@@ -384,7 +413,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                 } else {
                     None
                 };
-                let form = if busy {
+                let form = if fetch_cards {
                     aig_opencode::forms(&session_id)
                         .unwrap_or_default()
                         .into_iter()
@@ -578,4 +607,34 @@ pub fn spawn_ecosystem(ctx: egui::Context) {
         }
         ctx.request_repaint();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::poll_scope;
+
+    /// A live turn fetches the full battery every poll; a stalled poll
+    /// (stuck busy flag) fetches only on movement — on Windows every
+    /// fetch is a fresh CLI process boot, and four boots every five
+    /// seconds was 8–12% CPU in Task Manager.
+    #[test]
+    fn poll_scope_stalled_fetches_only_on_movement() {
+        // Live turn (not stalled): busy alone fetches everything.
+        assert_eq!(poll_scope(true, false, false), (true, true));
+        assert_eq!(poll_scope(true, true, false), (true, true));
+        // Idle: nothing to fetch.
+        assert_eq!(poll_scope(false, false, false), (false, false));
+        // Movement with an idle service: the tail, no cards.
+        assert_eq!(poll_scope(false, true, false), (true, false));
+        // Stalled (stuck busy, nothing moving): the cheap probe only.
+        assert_eq!(
+            poll_scope(true, false, true),
+            (false, false),
+            "a stalled poll must not spawn the fetch battery"
+        );
+        // Stalled but the transcript moved: full battery, cards
+        // included — a resumed turn is picked up immediately.
+        assert_eq!(poll_scope(true, true, true), (true, true));
+        assert_eq!(poll_scope(false, true, true), (true, true));
+    }
 }

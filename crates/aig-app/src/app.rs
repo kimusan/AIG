@@ -1027,7 +1027,12 @@ impl AigApp {
                 if due {
                     oc.polling = true;
                     oc.last_poll = Some(std::time::Instant::now());
-                    crate::opencode_ui::spawn_poll(ctx.clone(), id.clone(), oc.updated);
+                    // Stalled (busy with nothing moving for many
+                    // polls): the poll fetches only the cheap probe —
+                    // on Windows every extra fetch is a fresh CLI
+                    // process boot.
+                    let stalled = oc.stagnant >= crate::state::STAGNANT_SLOW;
+                    crate::opencode_ui::spawn_poll(ctx.clone(), id.clone(), oc.updated, stalled);
                 }
             }
             // Idle heartbeat: an open but idle session still checks
@@ -1042,7 +1047,7 @@ impl AigApp {
                 if due {
                     oc.polling = true;
                     oc.last_poll = Some(std::time::Instant::now());
-                    crate::opencode_ui::spawn_poll(ctx.clone(), id, oc.updated);
+                    crate::opencode_ui::spawn_poll(ctx.clone(), id, oc.updated, false);
                 }
             }
         }

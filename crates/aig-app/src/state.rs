@@ -76,8 +76,10 @@ pub struct OcLive {
     /// blocking card. The service can report busy *forever* after an
     /// errored turn (the idle timestamp never flips back), and each
     /// poll spawns CLI subprocesses — past [`STAGNANT_SLOW`] of these
-    /// the loop backs off to a heartbeat so a stuck flag can't spin
-    /// spawns (and repaints) at turn speed indefinitely.
+    /// the loop backs off to a heartbeat (and the polls themselves go
+    /// probe-only, see [`crate::opencode_ui::poll_scope`]); past
+    /// [`STAGNANT_DEEP`] it drops to a deep heartbeat so a stuck flag
+    /// can't spin spawns (and repaints) at any visible cadence.
     pub stagnant: u32,
 }
 
@@ -85,13 +87,23 @@ pub struct OcLive {
 /// heartbeat cadence.
 pub const STAGNANT_SLOW: u32 = 5;
 
+/// Slow-heartbeat polls without movement before the loop drops to its
+/// deep cadence: a busy flag this stuck is almost certainly the
+/// never-clears-after-an-error case, and on Windows each poll is a
+/// full CLI process boot. (5 × 800 ms + 10 × 5 s ≈ one minute.)
+pub const STAGNANT_DEEP: u32 = 15;
+
 impl OcLive {
     /// The poll cadence for the current stagnation: turn speed while a
-    /// turn plausibly runs, then a slow heartbeat (a long tool still
-    /// gets picked up within seconds of the turn moving again; a send
-    /// resets stagnation, restoring turn speed immediately).
+    /// turn plausibly runs, then a slow heartbeat once the busy flag
+    /// looks stuck, then a deep heartbeat once it has been stuck for
+    /// minutes (a long tool still gets picked up within seconds of
+    /// the turn moving again; a send resets stagnation, restoring
+    /// turn speed immediately).
     pub fn poll_delay(stagnant: u32) -> std::time::Duration {
-        if stagnant >= STAGNANT_SLOW {
+        if stagnant >= STAGNANT_DEEP {
+            std::time::Duration::from_secs(20)
+        } else if stagnant >= STAGNANT_SLOW {
             std::time::Duration::from_secs(5)
         } else {
             std::time::Duration::from_millis(800)
@@ -2095,6 +2107,34 @@ mod tests {
         oc.track_stagnation(true, false, false, false);
         assert_eq!(oc.stagnant, 0);
         assert_eq!(OcLive::poll_delay(oc.stagnant), turn_speed);
+    }
+
+    /// Prolonged stagnation backs off further: a stuck busy flag that
+    /// survives minutes of slow-heartbeat polls (nothing moving, no
+    /// blocking card) drops to a deep heartbeat. On Windows every
+    /// poll spawns a CLI process (a full bun boot, 1–2 s+ of CPU), so
+    /// even the 5 s heartbeat is visible in Task Manager — the deep
+    /// tier takes a truly stuck session to negligible cost while
+    /// movement still restores turn speed instantly.
+    #[test]
+    fn oc_poll_deep_backoff_after_prolonged_stagnation() {
+        let turn_speed = std::time::Duration::from_millis(800);
+        let heartbeat = std::time::Duration::from_secs(5);
+        let deep = std::time::Duration::from_secs(20);
+
+        assert_eq!(OcLive::poll_delay(STAGNANT_SLOW), heartbeat);
+        assert_eq!(OcLive::poll_delay(STAGNANT_DEEP - 1), heartbeat);
+        assert_eq!(
+            OcLive::poll_delay(STAGNANT_DEEP),
+            deep,
+            "minutes of stagnant polls drop to the deep heartbeat"
+        );
+        assert_eq!(OcLive::poll_delay(u32::MAX), deep);
+        // Still bounded by the idle heartbeat (which must stay the
+        // slowest cadence of all).
+        assert!(OcLive::poll_delay(u32::MAX) < OcLive::idle_heartbeat());
+        // And turn speed is one movement away, at every depth.
+        assert_eq!(OcLive::poll_delay(0), turn_speed);
     }
 
     /// Deleting a session (sidebar right-click / session menu) removes
