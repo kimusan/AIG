@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -162,6 +162,12 @@ pub fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String
     let out = run(&args, API_TIMEOUT)?;
     // Empty body (e.g. DELETE) is a success, not a JSON error.
     if out.trim().is_empty() {
+        // Only a genuinely successful call proves the service is up —
+        // refresh the freshness stamp so ensure_service can skip its
+        // pre-checks (see SERVICE_OK). Stamping earlier would let a
+        // zero-exit error body ("Error: …" text the CLI prints when
+        // no service runs) count as proof.
+        note_service_ok();
         return Ok(Value::Null);
     }
     let v: Value =
@@ -172,13 +178,18 @@ pub fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String
             return Err(format!("opencode: {msg}"));
         }
     }
+    note_service_ok();
     Ok(v)
 }
 
 /// The background service URL, if one is running (`opencode service
 /// status`). Display-only: AIG never talks to the port directly.
+/// The probe is a full CLI process boot (1–2 s+ on Windows), so
+/// callers with a freshness guarantee should prefer
+/// [`ensure_service`], which skips it when the service was confirmed
+/// up recently.
 pub fn service_url() -> Option<String> {
-    run(&["service", "status"], Duration::from_secs(5))
+    run(&["service", "status"], Duration::from_secs(15))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| s.starts_with("http"))
@@ -189,9 +200,27 @@ pub fn available() -> bool {
     service_url().is_some()
 }
 
+/// When the service was last confirmed up (a successful API call, or
+/// a successful [`ensure_service`]). Within the TTL the pre-checks are
+/// skipped entirely: every `opencode` invocation is a full process
+/// boot — on Windows well over a second — and the status/start
+/// pre-checks multiply every scan's cost and can misfire on slow
+/// boots (a `service status` that exceeds its timeout made AIG try to
+/// "start" an already-running service, or report it down while calls
+/// go through fine). A dead service self-heals: failed calls stop
+/// refreshing the stamp, and once it expires the full check — and a
+/// restart attempt — runs again.
+static SERVICE_OK: Mutex<Option<Instant>> = Mutex::new(None);
+const SERVICE_OK_TTL: Duration = Duration::from_secs(90);
+
+fn note_service_ok() {
+    *SERVICE_OK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
 /// How long `opencode service start` may take to bring the daemon up
-/// (cold start: node boot, project scan).
-const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
+/// (cold start: bun boot, project scan — minutes-slow machines exist,
+/// and killing the start mid-boot can orphan the daemon child).
+const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Make sure the shared background service is running, starting it if
 /// needed. The service only exists while an opencode session is active
@@ -200,6 +229,9 @@ const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// service start` is the CLI's own managed-daemon path; AIG still never
 /// touches the service's port or credentials.
 ///
+/// Cheap when the service is known up: a recent success (see
+/// [`SERVICE_OK`]) returns immediately without spawning anything.
+///
 /// Error contract with the sidebar: a missing CLI propagates the usual
 /// `could not start \`opencode\`` spawn error (rendered as the
 /// install-the-CLI note); a too-old CLI propagates its own distinct
@@ -207,7 +239,15 @@ const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// daemon that won't come up gets a distinct `opencode service …`
 /// message.
 pub fn ensure_service() -> Result<(), String> {
+    if SERVICE_OK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < SERVICE_OK_TTL)
+    {
+        return Ok(());
+    }
     if service_url().is_some() {
+        note_service_ok();
         return Ok(());
     }
     run(&["service", "start"], SERVICE_START_TIMEOUT)
@@ -218,6 +258,7 @@ pub fn ensure_service() -> Result<(), String> {
             SERVICE_START_TIMEOUT.as_secs()
         ));
     }
+    note_service_ok();
     Ok(())
 }
 

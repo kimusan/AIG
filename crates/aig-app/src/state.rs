@@ -1153,10 +1153,13 @@ impl AigState {
                 self.oc_eco = eco;
                 self.oc_eco_error = None;
             }
-            Err(e) => {
-                self.oc_eco = OcEcosystem::default();
-                self.oc_eco_error = Some(e);
-            }
+            // A failed refresh KEEPS the last good catalogues: the
+            // values the user is looking at must not vanish because
+            // one poll misfired (a transient service hiccup used to
+            // blank every prefs tab seconds after real data
+            // appeared). The note under the section says what failed;
+            // the next success replaces the data.
+            Err(e) => self.oc_eco_error = Some(e),
         }
         self.oc_eco_last = Some(std::time::Instant::now());
         // Open opencode views pick up their model's context window.
@@ -2364,6 +2367,33 @@ mod tests {
         );
     }
 
+    /// A failed ecosystem refresh must KEEP the last good catalogues:
+    /// the values the user is looking at must not vanish because one
+    /// poll misfired (a transient service hiccup on Windows used to
+    /// blank every prefs tab seconds after real data appeared). The
+    /// error note still shows; the next successful refresh replaces
+    /// the data.
+    #[test]
+    fn oc_ecosystem_refresh_failure_keeps_data() {
+        let mut state = AigState::default();
+        let eco = crate::state::OcEcosystem {
+            agents: vec![Default::default()],
+            ..Default::default()
+        };
+        state.oc_eco = eco;
+        state.oc_eco_last = Some(std::time::Instant::now());
+        state.apply_oc_ecosystem(Err("service did not come up".into()));
+        assert!(
+            !state.oc_eco.agents.is_empty(),
+            "a failed refresh keeps the last good catalogues"
+        );
+        assert!(state.oc_eco_error.is_some(), "the failure still shows");
+        // A later success clears the error and replaces the data.
+        state.apply_oc_ecosystem(Ok(crate::state::OcEcosystem::default()));
+        assert!(state.oc_eco_error.is_none());
+        assert!(state.oc_eco.agents.is_empty());
+    }
+
     /// The slow list refresh's gating: due when never scanned or the
     /// last scan is a minute old; suppressed while a scan runs or is
     /// armed.
@@ -2650,9 +2680,15 @@ mod tests {
         assert!(state.oc_eco_error.is_none());
         assert!(state.oc_eco_last.is_some(), "fetch timestamp recorded");
 
-        // Real failure: error note, catalogues cleared.
+        // Real failure: error note shows, catalogues KEPT — the user
+        // must not watch their values vanish because one refresh
+        // misfired (see oc_ecosystem_refresh_failure_keeps_data).
         state.apply_oc_ecosystem(Err("service exploded".into()));
-        assert!(state.oc_eco.agents.is_empty());
+        assert_eq!(
+            state.oc_eco.agents.len(),
+            1,
+            "a failed refresh keeps the last good catalogues"
+        );
         assert_eq!(state.oc_eco_error.as_deref(), Some("service exploded"));
 
         // A missing CLI is stored like any error: the sidebar/prefs

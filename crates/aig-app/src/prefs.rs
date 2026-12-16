@@ -1860,13 +1860,37 @@ fn settings_editor_ui(
 
 // --- opencode section (§15 step 3) ------------------------------------------
 
+/// What the opencode section says above the tabs. A fetch in flight
+/// takes precedence over a stale error: the previous refresh's
+/// "service could not be started" must not read as the current state
+/// while the catalogues are demonstrably loading (on Windows a fetch
+/// takes tens of seconds — the warning-while-loading flash was
+/// reported as a bug in its own right).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OcSectionNote {
+    None,
+    Fetching,
+    Error,
+}
+
+fn oc_section_note(state: &AigState) -> OcSectionNote {
+    if state.oc_eco_running {
+        OcSectionNote::Fetching
+    } else if state.oc_eco_error.is_some() {
+        OcSectionNote::Error
+    } else {
+        OcSectionNote::None
+    }
+}
+
 /// The opencode section dispatcher: refresh the catalogues when stale
-/// (10 s while the section is viewed; entering it forces a refresh),
-/// then render the selected subtab from the shared OcEcosystem data.
+/// (a minute while the section is viewed; entering it forces a
+/// refresh), then render the selected subtab from the shared
+/// OcEcosystem data.
 fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
     let stale = state
         .oc_eco_last
-        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
+        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
     // Arm a fetch only when none is in flight: this runs every frame,
     // and a fetch takes seconds — re-arming unconditionally would
     // stampede the CLI with concurrent fetch threads whose slowest
@@ -1875,27 +1899,34 @@ fn oc_section(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         state.oc_eco_pending = true;
     }
     let t = state.t();
-    if let Some(err) = &state.oc_eco_error {
-        // Actionable notes for the known causes (missing CLI, service
-        // that wouldn't start); raw detail otherwise.
-        let note = match crate::i18n::oc_error_kind(err) {
-            crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
-            crate::i18n::OcErrorKind::CliTooOld => t.oc_cli_too_old(),
-            crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
-            // Live-chat failure classes can't happen on a catalogue
-            // fetch; if one ever does, oc_error classifies it anyway.
-            crate::i18n::OcErrorKind::PayloadTooLarge
-            | crate::i18n::OcErrorKind::RateLimited
-            | crate::i18n::OcErrorKind::Raw => t.oc_error(err),
-        };
-        ui.label(RichText::new(note).small().color(theme.warning));
-        ui.add_space(4.0);
-    } else if state.oc_eco_running && state.oc_eco_last.is_none() {
-        // First load: the catalogues take a few seconds (the fetch
-        // shells out to `opencode` once per catalogue) — say so rather
-        // than flashing "No models available" and friends.
-        ui.label(RichText::new(t.oc_fetching).small().color(theme.text_dim));
-        ui.add_space(4.0);
+    match oc_section_note(state) {
+        OcSectionNote::Fetching => {
+            // The catalogues take a few seconds (the fetch shells out
+            // to `opencode` once per catalogue; on Windows each spawn
+            // is a fresh process boot) — say so rather than flashing
+            // "No models available" and friends, and rather than the
+            // previous refresh's error.
+            ui.label(RichText::new(t.oc_fetching).small().color(theme.text_dim));
+            ui.add_space(4.0);
+        }
+        OcSectionNote::Error => {
+            let err = state.oc_eco_error.clone().unwrap_or_default();
+            // Actionable notes for the known causes (missing CLI,
+            // service that wouldn't start); raw detail otherwise.
+            let note = match crate::i18n::oc_error_kind(&err) {
+                crate::i18n::OcErrorKind::CliMissing => t.oc_cli_missing(),
+                crate::i18n::OcErrorKind::CliTooOld => t.oc_cli_too_old(),
+                crate::i18n::OcErrorKind::ServiceFailed => t.oc_service_failed(),
+                // Live-chat failure classes can't happen on a catalogue
+                // fetch; if one ever does, oc_error classifies it anyway.
+                crate::i18n::OcErrorKind::PayloadTooLarge
+                | crate::i18n::OcErrorKind::RateLimited
+                | crate::i18n::OcErrorKind::Raw => t.oc_error(&err),
+            };
+            ui.label(RichText::new(note).small().color(theme.warning));
+            ui.add_space(4.0);
+        }
+        OcSectionNote::None => {}
     }
     match state.prefs_tab {
         0 => oc_agents(state, ui, theme),
@@ -2951,6 +2982,32 @@ mod perm_tests {
         );
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// A fetch in flight outranks a stale error in the section note:
+    /// after a failed refresh the "service could not be started"
+    /// warning must not read as the current state while the retry is
+    /// demonstrably loading — on Windows a fetch takes tens of
+    /// seconds, so the warning-while-loading flash was its own bug
+    /// report.
+    #[test]
+    fn oc_section_note_fetching_outranks_stale_error() {
+        let mut state = AigState::default();
+        assert_eq!(oc_section_note(&state), OcSectionNote::None);
+
+        state.oc_eco_error = Some("service did not come up".into());
+        assert_eq!(oc_section_note(&state), OcSectionNote::Error);
+
+        state.oc_eco_running = true;
+        assert_eq!(
+            oc_section_note(&state),
+            OcSectionNote::Fetching,
+            "a fetch in flight must not show the previous failure's warning"
+        );
+
+        state.oc_eco_running = false;
+        state.oc_eco_error = None;
+        assert_eq!(oc_section_note(&state), OcSectionNote::None);
     }
 
     /// The opencode section arms exactly one ecosystem fetch at a time:
