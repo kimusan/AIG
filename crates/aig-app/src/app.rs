@@ -2600,6 +2600,121 @@ mod tests {
         );
     }
 
+    /// A hovered widget's highlight must paint entirely INSIDE its
+    /// rect — nothing outside, so nothing can be cut by a container
+    /// clip. Regression for the Windows field report: hovering the
+    /// composer input / send button / ☰ menu showed their accent
+    /// borders "clipped" — egui's default hover style paints the
+    /// highlight on the rect expanded by 1px, and AIG's pinned chrome
+    /// (Frame::NONE panels, clip = panel rect exactly) has no
+    /// headroom for that expansion, so the flush sides were cut.
+    /// The test hovers the composer input — flush left and right
+    /// against its panel clip — and scans the tessellated frame for
+    /// accent-colored paint outside the input rect: with expansion 0
+    /// the hover frame (fill + inside stroke) stays within the rect.
+    #[test]
+    fn hovered_highlight_stays_inside_the_widget() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+
+        let mut state = AigState::default();
+        state.open_sessions.push(crate::state::OpenSession {
+            summary: aig_core::SessionSummary {
+                session_id: "ses_hover".into(),
+                title: "hover".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        state.active_session = Some(0);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let mut run = |ctx: &egui::Context, input: egui::RawInput| {
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(main_area_frame(&theme))
+                    .show(ctx, |ui| {
+                        tab_bar(ui, &theme, &mut state);
+                        ui.separator();
+                        let t = state.t();
+                        let session = &mut state.open_sessions[0];
+                        crate::chat_ui::show_session(
+                            ui,
+                            &theme,
+                            session,
+                            &crate::chat_ui::MessageFilter::default(),
+                            t,
+                            &NO_AC,
+                        );
+                    });
+            })
+        };
+
+        // Settle (egui keeps hover state from the previous pass), then
+        // read the composer input's rect from the settled layout.
+        let settle = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let _ = run(&ctx, settle.clone());
+        }
+        let input_rect = ctx
+            .read_response(egui::Id::new("session_composer").with("ses_hover"))
+            .expect("composer input rendered")
+            .rect;
+
+        // Hover the input's center: this pass paints the hover frame.
+        let out = run(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(input_rect.center())],
+                ..Default::default()
+            },
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("session_composer").with("ses_hover"))
+                .expect("composer input rendered under the pointer")
+                .hovered(),
+            "the pointer must hover the input for this test to mean anything"
+        );
+
+        // Scan the tessellated frame: no accent-colored paint may sit
+        // outside the input rect (but near it — the expanded hover
+        // frame lived within ~1.5px of the rect). Alpha is ignored:
+        // anti-aliasing feathers edge vertices' alpha, not their RGB.
+        let accent = theme.accent.to_array();
+        let near = input_rect.expand(2.5);
+        let mut offenders: Vec<egui::Pos2> = Vec::new();
+        for clipped in ctx.tessellate(out.shapes, 1.0) {
+            let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+                continue;
+            };
+            for v in &mesh.vertices {
+                let [r, g, b, _] = v.color.to_array();
+                let is_accent = [r, g, b] == accent[..3];
+                if is_accent && !input_rect.contains(v.pos) && near.contains(v.pos) {
+                    offenders.push(v.pos);
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "hover paint escaped the widget rect (it clips at flush container \
+             edges): {} accent vertices outside {:?}, e.g. {:?}",
+            offenders.len(),
+            input_rect,
+            offenders.first()
+        );
+    }
+
     /// The notification dispatcher: session-growth events and fresh chat
     /// attention edges map to (title, reason) notifications; chats without
     /// a reason get the generic text.

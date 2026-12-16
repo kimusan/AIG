@@ -99,6 +99,22 @@ impl Theme {
         v.selection.stroke.color = self.text;
         v.override_text_color = Some(self.text);
 
+        // Hover/active highlights paint on the rect EXPANDED by
+        // WidgetVisuals::expansion (egui default 1px), on the
+        // assumption that containers carry clip headroom — but that
+        // headroom (clip_rect_margin) only exists inside ScrollAreas;
+        // plain panels clip exactly to their rect. AIG pins chrome
+        // flush to Frame::NONE panel edges (the composer input and
+        // its buttons, the ☰ toolbar), so the expanded highlight was
+        // cut at every flush edge: hovering the composer input, the
+        // send button or the ☰ menu showed their accent borders
+        // missing on the flush sides (Windows field report: "borders
+        // clipped on hover"). Zero expansion paints the highlight
+        // exactly on the widget — nothing outside, nothing to clip,
+        // in every container.
+        v.widgets.hovered.expansion = 0.0;
+        v.widgets.active.expansion = 0.0;
+
         // Both slots: ctx.set_visuals only overrides the currently active
         // one, and a system-theme event would resurrect the other builtin.
         ctx.set_visuals_of(egui::Theme::Dark, v.clone());
@@ -530,6 +546,41 @@ pub fn parse_color(s: &str) -> Option<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hover/active highlights must paint EXACTLY on the widget rect
+    /// (expansion 0). egui's default expands the painted rect by 1px
+    /// on hover, on the assumption that containers carry
+    /// clip-rect headroom — but that headroom (`clip_rect_margin`)
+    /// only exists inside ScrollAreas; plain panels clip exactly to
+    /// their rect. AIG pins its chrome flush to `Frame::NONE` panel
+    /// edges (the composer input and its buttons, the ☰ toolbar), so
+    /// the expanded highlight was cut at every flush edge: hover
+    /// those widgets and their accent border was missing on the
+    /// flush sides (Windows field report: "borders clipped on
+    /// hover"). Zero expansion keeps every edge visible in every
+    /// container.
+    #[test]
+    fn hover_highlights_paint_within_the_widget() {
+        for pref in BUILTIN_THEMES {
+            let ctx = egui::Context::default();
+            pref.theme().apply(&ctx);
+            for slot in [egui::Theme::Dark, egui::Theme::Light] {
+                let v = ctx.style_of(slot).visuals.clone();
+                assert_eq!(
+                    v.widgets.hovered.expansion,
+                    0.0,
+                    "{}: hovered highlight must not expand past the widget rect",
+                    pref.theme().name,
+                );
+                assert_eq!(
+                    v.widgets.active.expansion,
+                    0.0,
+                    "{}: active highlight must not expand past the widget rect",
+                    pref.theme().name,
+                );
+            }
+        }
+    }
 
     /// Both egui style slots must carry the theme's visuals (a system-theme
     /// event must not resurrect egui's builtin dark/light style), buttons
