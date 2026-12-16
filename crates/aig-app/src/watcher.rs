@@ -103,12 +103,20 @@ fn watch_dir(
     }
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         // Only session-relevant writes: anything under projects/ plus the
-        // top-level state file.
+        // top-level state file. Access events (reads, directory opens)
+        // are NOT writes — our own rescan walks the tree with
+        // read_dir, and feeding those events back would mark dirty →
+        // rescan → more Access events: a self-sustaining
+        // repaint-and-rescan loop (~18 Hz measured).
         let relevant = match &res {
-            Ok(ev) => ev.paths.iter().any(|p| {
-                p.to_string_lossy().contains("projects")
-                    || p.file_name().is_some_and(|n| n == ".claude.json")
-            }),
+            Ok(ev) => {
+                let is_write = !matches!(ev.kind, notify::EventKind::Access(_));
+                is_write
+                    && ev.paths.iter().any(|p| {
+                        p.to_string_lossy().contains("projects")
+                            || p.file_name().is_some_and(|n| n == ".claude.json")
+                    })
+            }
             Err(_) => true, // e.g. watch removed: rescan to be safe
         };
         if relevant {

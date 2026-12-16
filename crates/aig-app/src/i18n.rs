@@ -280,6 +280,15 @@ pub struct Strings {
     /// An opencode session's initial transcript load (spinner + note
     /// in place of the transcript while it downloads).
     pub oc_loading_session: &'static str,
+    /// Windowed opencode transcripts: the transcript-top sentinel
+    /// button that fetches the next-older page.
+    pub oc_load_older: &'static str,
+    /// Windowed opencode transcripts: the sentinel's spinner state
+    /// while an older page downloads.
+    pub oc_loading_older: &'static str,
+    /// Sidebar: an opencode session scan is in flight (spinner note
+    /// under the section label — the first scan can take seconds).
+    pub oc_scanning: &'static str,
     /// opencode Config tab note: how the provenance chain reads.
     pub oc_config_hint: &'static str,
     /// opencode Models tab: the model a new turn would use.
@@ -1335,6 +1344,9 @@ pub static EN: Strings = Strings {
     oc_no_plugins: "No plugins loaded",
     oc_fetching: "Fetching opencode catalogues…",
     oc_loading_session: "Loading session…",
+    oc_load_older: "Load older messages",
+    oc_loading_older: "Loading older messages…",
+    oc_scanning: "Finding opencode sessions…",
     oc_config_hint: "opencode resolves its configuration from these files and directories, outermost layer first. Documents show their parsed contents.",
     oc_default_model: "Default model",
     oc_model_limit: "context",
@@ -1639,6 +1651,9 @@ pub static KO: Strings = Strings {
     oc_no_plugins: "로드된 플러그인이 없습니다",
     oc_fetching: "opencode 카탈로그를 가져오는 중…",
     oc_loading_session: "세션을 불러오는 중…",
+    oc_load_older: "이전 메시지 더 불러오기",
+    oc_loading_older: "이전 메시지를 불러오는 중…",
+    oc_scanning: "opencode 세션을 찾는 중…",
     oc_config_hint: "opencode는 이 파일들과 디렉터리에서 설정을 해석하며, 바깥 계층이 먼저 적용됩니다. 문서 항목은 파싱된 내용을 보여줍니다.",
     oc_default_model: "기본 모델",
     oc_model_limit: "컨텍스트",

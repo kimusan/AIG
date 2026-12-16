@@ -36,20 +36,42 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 /// restart, like any PATH change.
 static CLI: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+/// The resolved CLI's own version string (e.g. "2.3.0"), once
+/// resolution has run. Display-only: the status bar shows it the way
+/// the claude backend shows the claude CLI's version.
+static CLI_VERSION: OnceLock<Option<String>> = OnceLock::new();
+
+/// The version of the CLI the transport resolved to, if any.
+pub fn cli_version() -> Option<String> {
+    CLI_VERSION.get().cloned().flatten()
+}
+
 fn cli() -> &'static Result<PathBuf, String> {
-    CLI.get_or_init(|| match cli::resolve() {
-        CliResolution::Usable(path) => Ok(path),
-        CliResolution::TooOld { version } => Err(format!(
-            "opencode CLI is too old: found {version}, needs 2.0.0 or newer"
-        )),
-        CliResolution::Missing => Err("could not start `opencode`: program not found".to_string()),
+    CLI.get_or_init(|| {
+        let resolved = cli::resolve();
+        let _ = CLI_VERSION.set(match &resolved {
+            CliResolution::Usable(_) => cli::resolved_version(),
+            _ => None,
+        });
+        match resolved {
+            CliResolution::Usable(path) => Ok(path),
+            CliResolution::TooOld { version } => Err(format!(
+                "opencode CLI is too old: found {version}, needs 2.0.0 or newer"
+            )),
+            CliResolution::Missing => {
+                Err("could not start `opencode`: program not found".to_string())
+            }
+        }
     })
 }
 
-/// Pages fetched per list load. The cursor token embeds the sort order,
-/// so follow-up requests must pass ONLY the cursor (cursor + order is
-/// an API error).
-const PAGE_LIMIT: &str = "100";
+/// Pages fetched per list load (the service caps `limit` at 200). The
+/// cursor token embeds the sort order, so follow-up requests must pass
+/// ONLY the cursor (cursor + order is an API error). Fewer, bigger
+/// pages matter on Windows, where every `opencode api` call is a
+/// fresh process spawn (~1-2 s) — halving the pages halves the load
+/// time of a big session.
+const PAGE_LIMIT: &str = "200";
 
 fn run(args: &[&str], timeout: Duration) -> Result<String, String> {
     let program = cli().as_ref().map_err(Clone::clone)?;
@@ -260,13 +282,13 @@ pub fn messages(session_id: &str) -> Result<Vec<OcMessage>, String> {
     Ok(msgs)
 }
 
-/// A session's whole transcript loaded through [`load_transcript`]:
-/// the converted entries plus the context-meter and poll-loop
-/// bookkeeping the callers need, so the raw messages never have to
-/// leave this crate.
+/// A session's whole transcript loaded through [`load_transcript`] or
+/// windowed through [`load_recent`]: the converted entries plus the
+/// context-meter and poll-loop bookkeeping the callers need, so the
+/// raw messages never have to leave this crate.
 #[derive(Default)]
 pub struct TranscriptLoad {
-    /// The whole conversation, oldest first.
+    /// The loaded portion of the conversation, oldest first.
     pub entries: Vec<aig_core::TranscriptEntry>,
     /// Context-meter source, from the newest assistant message that
     /// reports tokens: (input + cache-read, output, that message's own
@@ -274,6 +296,10 @@ pub struct TranscriptLoad {
     pub usage: Option<(u64, u64, f64)>,
     /// Newest `time.updated` across the loaded messages.
     pub updated: i64,
+    /// Windowed loads only: the cursor for the next-older page
+    /// (descending). `None` when everything is loaded — or after a
+    /// full [`load_transcript`], which by construction loads all.
+    pub older_cursor: Option<String>,
 }
 
 /// Load a session's transcript page by page, converting each page as
@@ -329,6 +355,48 @@ fn absorb_page(items: Vec<OcMessage>, session_id: &str, load: &mut TranscriptLoa
         }
         load.entries.push(message_entry(&m, session_id));
     }
+}
+
+/// The newest `limit` messages of a session, oldest-first, plus the
+/// cursor for loading older ones ([`load_older`]). One API call
+/// instead of one per 200 messages — on Windows each call is a fresh
+/// process spawn, so a big session opens in seconds, not tens of
+/// seconds — and the view holds only the window, not the whole
+/// conversation, which is what keeps both memory and per-frame layout
+/// cost proportional to the window, not the session.
+pub fn load_recent(session_id: &str, limit: u32) -> Result<TranscriptLoad, String> {
+    let first = api(
+        "get",
+        &format!("/api/session/{session_id}/message?limit={limit}&order=desc"),
+        None,
+    )?;
+    let (items, older_cursor) = parse_message_page(first);
+    // Descending page: newest first. Reverse into ascending so the
+    // entries vector keeps its oldest-first contract.
+    let mut load = TranscriptLoad {
+        older_cursor,
+        ..Default::default()
+    };
+    absorb_page(items.into_iter().rev().collect(), session_id, &mut load);
+    Ok(load)
+}
+
+/// One older page, oldest-first, continuing a windowed load's cursor
+/// ([`TranscriptLoad::older_cursor`]). The returned load's cursor is
+/// the next-older page, or `None` at the beginning of the session.
+pub fn load_older(session_id: &str, cursor: &str) -> Result<TranscriptLoad, String> {
+    let page = api(
+        "get",
+        &format!("/api/session/{session_id}/message?limit={PAGE_LIMIT}&cursor={cursor}"),
+        None,
+    )?;
+    let (items, older_cursor) = parse_message_page(page);
+    let mut load = TranscriptLoad {
+        older_cursor,
+        ..Default::default()
+    };
+    absorb_page(items.into_iter().rev().collect(), session_id, &mut load);
+    Ok(load)
 }
 
 /// Delete a session on the service (`DELETE /api/session/{id}`).

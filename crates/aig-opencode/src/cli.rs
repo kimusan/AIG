@@ -24,6 +24,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Minimum CLI major version: the V2 service API (sessions, paged
@@ -236,7 +237,28 @@ pub fn resolve() -> CliResolution {
             (p, v)
         })
         .collect();
-    pick(&probed)
+    let resolution = pick(&probed);
+    let picked_version = match &resolution {
+        CliResolution::Usable(path) => probed
+            .iter()
+            .find(|(p, _)| p == path)
+            .and_then(|(_, v)| v.clone())
+            // Unknown-version picks ("") have nothing to display.
+            .filter(|v| !v.is_empty()),
+        _ => None,
+    };
+    let _ = RESOLVED.set((resolution.clone(), picked_version));
+    resolution
+}
+
+/// What [`resolve`] decided, with the picked candidate's version —
+/// set by the first `resolve()` call in the process.
+static RESOLVED: OnceLock<(CliResolution, Option<String>)> = OnceLock::new();
+
+/// The version string of the candidate [`resolve`] picked (`None` for
+/// an unknown-version pick, or before resolution ran). Display-only.
+pub fn resolved_version() -> Option<String> {
+    RESOLVED.get().and_then(|(_, v)| v.clone())
 }
 
 #[cfg(test)]

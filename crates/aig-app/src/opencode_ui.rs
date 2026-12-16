@@ -88,6 +88,11 @@ pub struct PollResult {
     /// this poll fetched messages. None = nothing changed; the caller
     /// keeps the previous value.
     pub usage: Option<crate::state::OcUsage>,
+    /// Full windowed reloads only (gap recovery): the load's
+    /// next-older cursor, which replaces the view's. `None` = the
+    /// window covers the whole session (or this is a tail poll, which
+    /// doesn't touch the window).
+    pub older_cursor: Option<String>,
 }
 
 static POLLS: Mutex<Vec<PollResult>> = Mutex::new(Vec::new());
@@ -95,7 +100,7 @@ static SENDS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
 static CREATED: Mutex<Option<Result<aig_core::SessionSummary, String>>> = Mutex::new(None);
 static CREATED_SET: AtomicBool = AtomicBool::new(false);
 
-/// The initial full message load for a just-opened opencode session
+/// The initial message load for a just-opened opencode session
 /// (the open itself must not block the UI thread). `updated` is the
 /// newest message time, so the poll loop doesn't immediately refetch
 /// what the load just delivered.
@@ -109,6 +114,9 @@ pub struct OpenResult {
     /// Whether the session was mid-turn at open time (kept in the view
     /// so a live session continues polling after the load lands).
     pub busy: bool,
+    /// Windowed loads (big sessions): the next-older page's cursor —
+    /// `None` when the window already covers the whole session.
+    pub older_cursor: Option<String>,
 }
 
 static OPENS: Mutex<Vec<OpenResult>> = Mutex::new(Vec::new());
@@ -118,14 +126,36 @@ pub fn take_opens() -> Vec<OpenResult> {
     std::mem::take(&mut *OPENS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Fetch a session's full transcript off the UI thread. `cost` is the
+/// One landed older-page load (the transcript-top sentinel).
+pub struct OlderResult {
+    pub session_id: String,
+    /// The page, oldest-first.
+    pub entries: Result<Vec<TranscriptEntry>, String>,
+    /// The next-older page's cursor (`None` at the session's start).
+    pub older_cursor: Option<String>,
+}
+
+static OLDERS: Mutex<Vec<OlderResult>> = Mutex::new(Vec::new());
+
+/// Drain landed older-page loads.
+pub fn take_olders() -> Vec<OlderResult> {
+    std::mem::take(&mut *OLDERS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// How many messages a windowed open loads: enough to fill a screen
+/// many times over (the user reads the tail), small enough that the
+/// per-frame layout of the whole window stays cheap and the open is a
+/// single CLI spawn (on Windows each spawn is a fresh ~1-2 s process).
+pub const OPEN_WINDOW: u32 = 200;
+
+/// Fetch a session's newest messages off the UI thread. `cost` is the
 /// session's own cost report (preferred for the context meter);
-/// `busy` is whether it was mid-turn at open time. Pages convert as
-/// they land (see [`aig_opencode::load_transcript`]) so a big session
-/// never holds its whole raw-JSON Value tree at once.
+/// `busy` is whether it was mid-turn at open time. Big sessions load
+/// windowed (see [`OPEN_WINDOW`]) — older messages fetch on demand
+/// when the user scrolls to the top ([`spawn_older`]).
 pub fn spawn_open(ctx: egui::Context, session_id: String, cost: Option<f64>, busy: bool) {
     std::thread::spawn(move || {
-        let result = match aig_opencode::load_transcript(&session_id) {
+        let result = match aig_opencode::load_recent(&session_id, OPEN_WINDOW) {
             Ok(load) => OpenResult {
                 updated: load.updated,
                 usage: load.usage.map(|(context, output, msg_cost)| {
@@ -138,6 +168,7 @@ pub fn spawn_open(ctx: egui::Context, session_id: String, cost: Option<f64>, bus
                     }
                 }),
                 entries: Ok(load.entries),
+                older_cursor: load.older_cursor,
                 session_id,
                 busy,
             },
@@ -147,9 +178,33 @@ pub fn spawn_open(ctx: egui::Context, session_id: String, cost: Option<f64>, bus
                 usage: None,
                 updated: 0,
                 busy,
+                older_cursor: None,
             },
         };
         push(&OPENS, result);
+        ctx.request_repaint();
+    });
+}
+
+/// Fetch the next-older page of a windowed session (the transcript-top
+/// sentinel). The page prepends on landing; the result carries the
+/// next-older cursor. A failed fetch re-arms the same cursor so
+/// scrolling up retries.
+pub fn spawn_older(ctx: egui::Context, session_id: String, cursor: String) {
+    std::thread::spawn(move || {
+        let result = match aig_opencode::load_older(&session_id, &cursor) {
+            Ok(load) => OlderResult {
+                session_id,
+                entries: Ok(load.entries),
+                older_cursor: load.older_cursor,
+            },
+            Err(_) => OlderResult {
+                session_id,
+                entries: Err(String::new()),
+                older_cursor: Some(cursor),
+            },
+        };
+        push(&OLDERS, result);
         ctx.request_repaint();
     });
 }
@@ -347,6 +402,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     permission,
                     form,
                     usage,
+                    older_cursor: None,
                 })
             }
         };
@@ -368,6 +424,7 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
                     permission: None,
                     form: None,
                     usage: None,
+                    older_cursor: None,
                 },
             ),
         }
@@ -377,9 +434,14 @@ pub fn spawn_poll(ctx: egui::Context, session_id: String, known_updated: i64) {
 
 /// Full reload after a tail merge found a gap (more new messages than
 /// one fetch covers). Delivered as a `full` poll result.
+/// Reload a session's window after a tail-merge gap (more new
+/// messages arrived than one fetch covers): the newest
+/// [`OPEN_WINDOW`] messages again, replacing the view and resetting
+/// the older-cursor — same shape as the initial open, so the reload
+/// is one CLI spawn and the window stays memory-bounded.
 pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
     std::thread::spawn(move || {
-        let result = match aig_opencode::load_transcript(&session_id) {
+        let result = match aig_opencode::load_recent(&session_id, OPEN_WINDOW) {
             Ok(load) => PollResult {
                 session_id: session_id.clone(),
                 updated,
@@ -395,6 +457,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                         output,
                         cost_usd: msg_cost,
                     }),
+                older_cursor: load.older_cursor,
             },
             Err(e) => PollResult {
                 session_id,
@@ -405,6 +468,7 @@ pub fn spawn_full_load(ctx: egui::Context, session_id: String, updated: i64) {
                 permission: None,
                 form: None,
                 usage: None,
+                older_cursor: None,
             },
         };
         push(&POLLS, result);

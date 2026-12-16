@@ -109,8 +109,11 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 
         // opencode backend (§15): the same rows below a section label.
         // Empty + no error = opencode simply isn't installed/running;
-        // nothing to show.
-        if !state.opencode_projects.is_empty() || state.opencode_error.is_some() {
+        // nothing to show — except while a scan is still looking: the
+        // first scan of a fresh start takes seconds (service boot),
+        // and an empty section must read "looking", not "nothing".
+        let oc_scanning = state.oc_scan_running && state.opencode_projects.is_empty();
+        if !state.opencode_projects.is_empty() || state.opencode_error.is_some() || oc_scanning {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(t.opencode_section)
@@ -121,6 +124,17 @@ pub fn show(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
             ui.separator();
             for project in &state.opencode_projects {
                 project_group(ui, &ctx, project, &mut events);
+            }
+            if oc_scanning {
+                // egui spinners don't drive frames themselves; keep the
+                // animation ticking while the scan runs (bounded — it
+                // ends when the scan lands).
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.label(RichText::new(t.oc_scanning).small().color(theme.text_faint));
+                });
             }
             if let Some(err) = &state.opencode_error {
                 // Actionable notes for the known causes (missing CLI,

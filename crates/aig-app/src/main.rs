@@ -40,7 +40,10 @@ fn main() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_title("AIG — claude & opencode GUI")
+            .with_title(format!(
+                "AIG — claude & opencode GUI v{}",
+                env!("CARGO_PKG_VERSION")
+            ))
             .with_icon(app_icon::icon_data()),
         ..Default::default()
     };

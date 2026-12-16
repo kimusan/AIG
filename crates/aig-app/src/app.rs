@@ -514,7 +514,16 @@ impl AigApp {
         // every refresh, apply whenever the scan lands.
         if self.state.opencode_scan_pending {
             self.state.opencode_scan_pending = false;
+            self.state.oc_scan_running = true;
             crate::opencode_ui::spawn_scan(ctx.clone());
+        }
+        // Slow list refresh: sessions created elsewhere (the CLI, the
+        // desktop app) and live/idle badge changes only reach the
+        // sidebar through a rescan — claude-side file writes don't
+        // trigger one for opencode. Once a minute, cheap on Windows
+        // (a few process spawns) and invisible otherwise.
+        if self.state.opencode_scan_due() {
+            self.state.opencode_scan_pending = true;
         }
         if let Some(result) = crate::opencode_ui::take() {
             self.state.apply_opencode_scan(result);
@@ -618,20 +627,13 @@ impl AigApp {
         for chat in &mut self.state.chats {
             chat.poll();
         }
-        // Busy turns animate the composer spinner, and the CLI can be
-        // silent for minutes mid-tool-run — no events would wake the
-        // loop, so guarantee frames while anything is running. Initial
-        // opencode loads animate their spinner too (and arrive by
-        // repaint, not user input).
-        if self.state.chats.iter().any(|c| c.busy)
-            || self
-                .state
-                .open_sessions
-                .iter()
-                .any(|s| s.oc.as_ref().is_some_and(|o| o.busy || o.loading))
-        {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        // Busy turns animate and wake the loop further down (see the
+        // gated busy-repaint site at the end of `run`): claude chats
+        // stream events in; opencode sessions are polled by
+        // oc_live_tick. There is deliberately NO unconditional
+        // busy-repaint here — an oc session whose busy flag is stuck
+        // (stagnant) must not relay out a huge transcript at 100 ms
+        // forever.
         // The init message's slash-command list is CLI-wide, not
         // per-session: capture it so replayed session views (which carry
         // no init message) can offer the real built-ins too.
@@ -852,8 +854,9 @@ impl AigApp {
         if self.state.chats.iter().any(|c| c.busy) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         } else if self.state.open_sessions.iter().any(|s| {
-            s.oc.as_ref()
-                .is_some_and(|o| o.loading || (o.busy && o.stagnant < crate::state::STAGNANT_SLOW))
+            s.oc.as_ref().is_some_and(|o| {
+                o.loading || o.older_loading || (o.busy && o.stagnant < crate::state::STAGNANT_SLOW)
+            })
         }) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
@@ -1024,6 +1027,21 @@ impl AigApp {
                 if due {
                     oc.polling = true;
                     oc.last_poll = Some(std::time::Instant::now());
+                    crate::opencode_ui::spawn_poll(ctx.clone(), id.clone(), oc.updated);
+                }
+            }
+            // Idle heartbeat: an open but idle session still checks
+            // (slowly) whether a turn started elsewhere — without it
+            // the view sleeps forever once idle and never goes live
+            // again. The landed poll flips `busy` and the loop above
+            // takes over at turn speed.
+            if !oc.busy && !oc.polling && !oc.loading {
+                let due = oc
+                    .last_poll
+                    .is_none_or(|p| p.elapsed() >= crate::state::OcLive::idle_heartbeat());
+                if due {
+                    oc.polling = true;
+                    oc.last_poll = Some(std::time::Instant::now());
                     crate::opencode_ui::spawn_poll(ctx.clone(), id, oc.updated);
                 }
             }
@@ -1032,6 +1050,12 @@ impl AigApp {
         // resumes from the load's updated watermark.
         for open in crate::opencode_ui::take_opens() {
             self.state.apply_oc_open(open);
+        }
+
+        // Landed older pages (the transcript-top sentinel): prepend
+        // and re-arm the next-older cursor.
+        for older in crate::opencode_ui::take_olders() {
+            self.state.apply_oc_older(older);
         }
 
         // Send/interrupt/reply outcomes in.
@@ -1107,9 +1131,13 @@ impl AigApp {
                 continue;
             };
             if poll.full {
-                self.state.open_sessions[idx].entries = tail;
-                self.state.open_sessions[idx].transcript_version += 1;
-                self.state.open_sessions[idx].auto_scroll = true;
+                let open = &mut self.state.open_sessions[idx];
+                open.entries = tail;
+                open.transcript_version += 1;
+                open.auto_scroll = true;
+                if let Some(oc) = open.oc.as_mut() {
+                    oc.older_cursor = poll.older_cursor.clone();
+                }
                 continue;
             }
             match aig_opencode::merge_tail(&self.state.open_sessions[idx].entries, &tail) {
@@ -1148,6 +1176,47 @@ impl AigApp {
         let t = self.state.t();
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                // Backend equality: the footer describes the view the
+                // user is actually in. An opencode session shows the
+                // opencode CLI's version and that session's model;
+                // claude views (live chat, session, dashboard) show the
+                // claude config's model and the claude CLI's version,
+                // as before. Live chat wins when one is open — that's
+                // what central_content shows too.
+                let active_oc_model = if self.state.active_chat.is_none() {
+                    self.state
+                        .active_session
+                        .and_then(|i| self.state.open_sessions.get(i))
+                        .filter(|s| s.summary.backend == aig_core::Backend::Opencode)
+                        .and_then(|s| s.summary.models.first().cloned())
+                } else {
+                    None
+                };
+                if self.is_opencode_view() {
+                    if let Some(m) = &active_oc_model {
+                        ui.label(
+                            RichText::new(t.model_status(m))
+                                .small()
+                                .color(self.theme.text_dim),
+                        );
+                        ui.separator();
+                    }
+                    // The resolved CLI's own version (the transport
+                    // resolves once per process, so this is cheap).
+                    match aig_opencode::cli_version() {
+                        Some(v) => ui.label(
+                            RichText::new(format!("opencode {v}"))
+                                .small()
+                                .color(self.theme.text_faint),
+                        ),
+                        None => ui.label(
+                            RichText::new(t.oc_cli_missing())
+                                .small()
+                                .color(self.theme.warning),
+                        ),
+                    };
+                    return;
+                }
                 if let Some(m) = &self.state.config.model {
                     ui.label(
                         RichText::new(t.model_status(&m.id))
@@ -1171,9 +1240,20 @@ impl AigApp {
                             self.theme.warning
                         }),
                     ),
-                }
+                };
             });
         });
+    }
+
+    /// Whether the central view is an opencode session (the footer
+    /// describes the active backend — see [`Self::status_bar`]).
+    fn is_opencode_view(&self) -> bool {
+        self.state.active_chat.is_none()
+            && self
+                .state
+                .active_session
+                .and_then(|i| self.state.open_sessions.get(i))
+                .is_some_and(|s| s.summary.backend == aig_core::Backend::Opencode)
     }
 
     fn central_content(&mut self, ui: &mut egui::Ui) {

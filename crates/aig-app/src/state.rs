@@ -65,6 +65,13 @@ pub struct OcLive {
     /// The initial transcript load is in flight — the view shows a
     /// spinner and the poll loop stands down until it lands.
     pub loading: bool,
+    /// Windowed transcript (big sessions open with only the newest
+    /// messages): the cursor for the next-older page, from the load.
+    /// `None` = everything is loaded.
+    pub older_cursor: Option<String>,
+    /// An older page is in flight (the "load older" sentinel at the
+    /// transcript top triggered it).
+    pub older_loading: bool,
     /// Consecutive busy polls that saw no transcript movement and no
     /// blocking card. The service can report busy *forever* after an
     /// errored turn (the idle timestamp never flips back), and each
@@ -89,6 +96,16 @@ impl OcLive {
         } else {
             std::time::Duration::from_millis(800)
         }
+    }
+
+    /// How often an IDLE open session checks whether a turn started
+    /// elsewhere (another client, the CLI): the poll loop only tracks
+    /// running turns, so without this the view would sleep forever
+    /// once idle — the user would never see a session go live again.
+    /// One session_info spawn per open session per interval (on
+    /// Windows every spawn is a fresh process, so this stays slow).
+    pub fn idle_heartbeat() -> std::time::Duration {
+        std::time::Duration::from_secs(30)
     }
 
     /// Stagnation tracking for one landed poll: busy with no transcript
@@ -365,6 +382,11 @@ pub struct OpenSession {
     /// Scroll the highlighted entry into view on the next frame (once per
     /// jump — the highlight itself stays until dismissed).
     pub jump_pending: bool,
+    /// Scroll this entry into view on the next frame WITHOUT the
+    /// highlight — used to hold the user's position when older
+    /// messages are prepended (the windowed transcript grows upward,
+    /// which shifts everything down).
+    pub scroll_to_uuid: Option<String>,
     /// Cursor into the tool-call landmarks for sticky tool navigation
     /// (↑/↓ tool); None = before the first tool call.
     pub tool_cursor: Option<usize>,
@@ -626,9 +648,21 @@ pub struct AigState {
     /// Why the last opencode scan failed (None = fine, or opencode
     /// simply not installed/running — that case is silent).
     pub opencode_error: Option<String>,
+    /// An opencode session scan is in flight. The first scan of a
+    /// fresh start can take many seconds (service boot + CLI spawns),
+    /// so the sidebar shows a spinner note meanwhile — an empty
+    /// section must read "looking", not "nothing here".
+    pub oc_scan_running: bool,
     /// The update loop needs to spawn the background opencode scan
     /// (set by every refresh; the app layer owns the egui Context).
     pub opencode_scan_pending: bool,
+    /// When the last opencode scan landed. The sidebar list goes
+    /// stale without a periodic refresh: sessions created elsewhere
+    /// (the CLI, the desktop app) never appear, and the live/idle
+    /// badges of closed sessions never update. A slow cadence — each
+    /// scan is a few CLI spawns, and on Windows every spawn is a
+    /// fresh process.
+    pub opencode_scan_last: Option<std::time::Instant>,
     /// opencode ecosystem catalogues (§15 step 3) for the opencode
     /// section of Preferences, fetched in one background scan.
     pub oc_eco: OcEcosystem,
@@ -987,7 +1021,23 @@ impl AigState {
     /// unusable CLI (missing, or too old for the V2 API) clears: with
     /// no working CLI the sessions can't be opened or refreshed, so
     /// the list would be a lie.
+    /// Whether the slow list refresh should arm another scan: no scan
+    /// in flight, none already armed, and the last landed scan older
+    /// than a minute (or none ever). Sessions created elsewhere and
+    /// live/idle badge changes only reach the sidebar through
+    /// rescans — claude-side file writes don't trigger one for
+    /// opencode.
+    pub fn opencode_scan_due(&self) -> bool {
+        !self.oc_scan_running
+            && !self.opencode_scan_pending
+            && self
+                .opencode_scan_last
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60))
+    }
+
     pub fn apply_opencode_scan(&mut self, result: Result<Vec<ProjectInfo>, String>) {
+        self.oc_scan_running = false;
+        self.opencode_scan_last = Some(std::time::Instant::now());
         match result {
             Ok(projects) => {
                 self.opencode_projects = projects;
@@ -1021,7 +1071,10 @@ impl AigState {
     /// [`crate::opencode_ui::take_opens`]): replace the (empty) view
     /// entries, seed the context meter, and let the poll loop resume
     /// with the load's `updated` watermark. A failed load surfaces as
-    /// the view's error (shown in place of the transcript).
+    /// the view's error (shown in place of the transcript). Big
+    /// sessions load windowed (newest messages only): the load's
+    /// older-cursor arms the transcript-top sentinel to fetch the rest
+    /// on demand.
     pub fn apply_oc_open(&mut self, result: crate::opencode_ui::OpenResult) {
         let t = self.t();
         let Some(open) = self
@@ -1037,6 +1090,7 @@ impl AigState {
         oc.loading = false;
         oc.busy = result.busy;
         oc.updated = result.updated;
+        oc.older_cursor = result.older_cursor;
         match result.entries {
             Ok(entries) => {
                 oc.usage = result.usage;
@@ -1050,6 +1104,43 @@ impl AigState {
             }
         }
         self.update_oc_ctx_limits();
+    }
+
+    /// Apply a landed older-page load (the transcript-top sentinel):
+    /// prepend the page and remember the next-older cursor. The
+    /// user's reading position is held by scrolling the previously
+    /// oldest entry back into view — prepending shifts everything
+    /// down, which would otherwise fling the viewport to the new
+    /// chunk's top.
+    pub fn apply_oc_older(&mut self, result: crate::opencode_ui::OlderResult) {
+        let Some(open) = self
+            .open_sessions
+            .iter_mut()
+            .find(|s| s.summary.session_id == result.session_id)
+        else {
+            return;
+        };
+        let Some(oc) = open.oc.as_mut() else {
+            return;
+        };
+        oc.older_loading = false;
+        match result.entries {
+            Ok(page) => {
+                oc.older_cursor = result.older_cursor;
+                if !page.is_empty() {
+                    // Capture before prepending: this is the entry the
+                    // user was reading at, and scroll_to_uuid puts the
+                    // viewport right back on it after the shift.
+                    open.scroll_to_uuid = open.entries.first().map(|e| e.uuid.clone());
+                    open.entries.splice(0..0, page);
+                    open.transcript_version += 1;
+                }
+            }
+            // A failed older-page fetch keeps the window; the result's
+            // cursor re-arms the sentinel (the fetch thread passes the
+            // same cursor back) so scrolling up retries.
+            Err(_) => oc.older_cursor = result.older_cursor,
+        }
     }
 
     /// Apply a finished background opencode ecosystem fetch (from
@@ -1316,6 +1407,7 @@ impl AigState {
             terminal_cache: Default::default(),
             highlight: None,
             jump_pending: false,
+            scroll_to_uuid: None,
             tool_cursor: None,
             composer_input: String::new(),
             ac: Default::default(),
@@ -2225,6 +2317,7 @@ mod tests {
             }),
             updated: 12345,
             busy: true,
+            older_cursor: None,
         });
         let open = &state.open_sessions[0];
         assert!(!open.oc.as_ref().unwrap().loading, "spinner stops");
@@ -2256,6 +2349,7 @@ mod tests {
             usage: None,
             updated: 0,
             busy: false,
+            older_cursor: None,
         });
         let open = &state.open_sessions[1];
         let oc = open.oc.as_ref().unwrap();
@@ -2267,6 +2361,163 @@ mod tests {
                 .is_some_and(|e| e.contains("service unreachable")),
             "load failure surfaces in the view: {:?}",
             oc.error
+        );
+    }
+
+    /// The slow list refresh's gating: due when never scanned or the
+    /// last scan is a minute old; suppressed while a scan runs or is
+    /// armed.
+    #[test]
+    fn opencode_scan_due_gating() {
+        let mut state = AigState::default();
+        assert!(state.opencode_scan_due(), "never scanned: due");
+
+        state.opencode_scan_pending = true;
+        assert!(!state.opencode_scan_due(), "armed: not due");
+        state.opencode_scan_pending = false;
+
+        state.oc_scan_running = true;
+        assert!(!state.opencode_scan_due(), "in flight: not due");
+        state.oc_scan_running = false;
+
+        // A landed scan stamps the clock and suppresses re-arming.
+        state.apply_opencode_scan(Ok(Vec::new()));
+        assert!(!state.opencode_scan_due(), "fresh scan: not due");
+        assert!(state.opencode_scan_last.is_some());
+        assert!(!state.oc_scan_running, "running flag cleared on landing");
+    }
+
+    /// The idle heartbeat for open-but-idle opencode sessions must be
+    /// far slower than a stagnant busy poll — it exists to notice a
+    /// turn starting elsewhere, and each beat is a CLI spawn (a fresh
+    /// process on Windows).
+    #[test]
+    fn oc_idle_heartbeat_is_slow() {
+        assert!(OcLive::idle_heartbeat() >= std::time::Duration::from_secs(30));
+        assert!(OcLive::idle_heartbeat() > OcLive::poll_delay(u32::MAX));
+    }
+
+    /// Windowed opens (big sessions): the initial load arms the
+    /// transcript-top sentinel with its older-cursor; a landed older
+    /// page PREPENDS (oldest-first order preserved), advances the
+    /// cursor, and holds the reading position; a failed page keeps
+    /// the window and the cursor (scrolling up retries).
+    #[test]
+    fn opencode_older_pages_prepend_and_hold_position() {
+        use crate::opencode_ui::OlderResult;
+        let mk = |uuid: &str| {
+            let bytes = format!(
+                r#"{{"type":"user","uuid":"{uuid}","message":{{"role":"user","content":"hi"}}}}"#
+            )
+            .as_bytes()
+            .to_vec();
+            aig_core::sessions::parse_transcript_bytes(&bytes)
+                .into_iter()
+                .next()
+                .expect("one entry must parse")
+        };
+        let mut state = AigState::default();
+        state.open_sessions.push(OpenSession {
+            summary: SessionSummary {
+                session_id: "oc_win".into(),
+                backend: aig_core::Backend::Opencode,
+                ..Default::default()
+            },
+            oc: Some(OcLive {
+                older_cursor: Some("cursor-1".into()),
+                older_loading: true,
+                ..Default::default()
+            }),
+            entries: vec![mk("m3"), mk("m4")],
+            ..Default::default()
+        });
+
+        // Landing page 1 (m1, m2): prepends before m3, cursor advances,
+        // the reading position is the previously-oldest entry (m3).
+        state.apply_oc_older(OlderResult {
+            session_id: "oc_win".into(),
+            entries: Ok(vec![mk("m1"), mk("m2")]),
+            older_cursor: Some("cursor-2".into()),
+        });
+        let open = &state.open_sessions[0];
+        let oc = open.oc.as_ref().unwrap();
+        assert!(!oc.older_loading);
+        assert_eq!(oc.older_cursor.as_deref(), Some("cursor-2"));
+        assert_eq!(
+            open.entries
+                .iter()
+                .map(|e| e.uuid.as_str())
+                .collect::<Vec<_>>(),
+            ["m1", "m2", "m3", "m4"],
+            "older pages prepend, oldest-first order preserved"
+        );
+        assert_eq!(open.scroll_to_uuid.as_deref(), Some("m3"));
+
+        // The last page (cursor None) ends the sentinel.
+        state.apply_oc_older(OlderResult {
+            session_id: "oc_win".into(),
+            entries: Ok(vec![mk("m0")]),
+            older_cursor: None,
+        });
+        let open = &state.open_sessions[0];
+        assert_eq!(open.entries[0].uuid, "m0");
+        assert!(open.oc.as_ref().unwrap().older_cursor.is_none());
+
+        // A failed page: window untouched, cursor kept, loading cleared.
+        state.apply_oc_older(OlderResult {
+            session_id: "oc_win".into(),
+            entries: Err("service unreachable".into()),
+            older_cursor: Some("cursor-x".into()),
+        });
+        let open = &state.open_sessions[0];
+        let oc = open.oc.as_ref().unwrap();
+        assert!(!oc.older_loading, "spinner must stop");
+        assert_eq!(open.entries.len(), 5, "window untouched on failure");
+        assert!(oc.older_cursor.is_some(), "cursor kept so a retry can arm");
+    }
+
+    /// The initial open arms the sentinel: the load's older-cursor
+    /// lands in the view (a small session loads whole — cursor None).
+    #[test]
+    fn opencode_open_arms_older_cursor() {
+        let mut state = AigState::default();
+        state.open_sessions.push(OpenSession {
+            summary: SessionSummary {
+                session_id: "oc_arm".into(),
+                backend: aig_core::Backend::Opencode,
+                ..Default::default()
+            },
+            oc: Some(OcLive {
+                loading: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        state.apply_oc_open(crate::opencode_ui::OpenResult {
+            session_id: "oc_arm".into(),
+            entries: Ok(vec![{
+                let bytes =
+                    r#"{"type":"user","uuid":"m1","message":{"role":"user","content":"hi"}}"#
+                        .as_bytes()
+                        .to_vec();
+                aig_core::sessions::parse_transcript_bytes(&bytes)
+                    .into_iter()
+                    .next()
+                    .expect("one entry must parse")
+            }]),
+            usage: None,
+            updated: 1,
+            busy: false,
+            older_cursor: Some("cursor-1".into()),
+        });
+        assert_eq!(
+            state.open_sessions[0]
+                .oc
+                .as_ref()
+                .unwrap()
+                .older_cursor
+                .as_deref(),
+            Some("cursor-1")
         );
     }
 

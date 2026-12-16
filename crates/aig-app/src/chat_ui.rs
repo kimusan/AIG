@@ -434,6 +434,69 @@ pub fn show_session(
                 egui::Id::new("transcript_width_marker").with(&session.summary.session_id),
                 egui::Sense::hover(),
             );
+            // Windowed opencode transcripts: a sentinel at the very top
+            // fetches the next-older page on demand. The full
+            // conversation is one click per page — big sessions stay
+            // cheap to open and hold in memory.
+            if let Some(oc) = session.oc.as_ref() {
+                if oc.older_loading {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        // Test probe: the in-flight variant of the
+                        // sentinel (spinner, no button).
+                        let probe = ui.cursor();
+                        let _ = ui.interact(
+                            probe,
+                            egui::Id::new("load_older_loading_marker")
+                                .with(&session.summary.session_id),
+                            egui::Sense::hover(),
+                        );
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(
+                            egui::RichText::new(t.oc_loading_older)
+                                .size(12.0)
+                                .color(theme.text_dim),
+                        );
+                        ui.add_space(4.0);
+                    });
+                } else if let Some(cursor) = oc.older_cursor.clone() {
+                    let sid = session.summary.session_id.clone();
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(6.0);
+                        // Test probe: the armed sentinel (button present,
+                        // at this rect). Absent when the window covers
+                        // the whole session.
+                        let probe = ui.cursor();
+                        let _ = ui.interact(
+                            probe,
+                            egui::Id::new("load_older_marker").with(&session.summary.session_id),
+                            egui::Sense::hover(),
+                        );
+                        if ui
+                            .small_button(
+                                egui::RichText::new(t.oc_load_older)
+                                    .size(12.0)
+                                    .color(theme.text_dim),
+                            )
+                            .clicked()
+                        {
+                            // Reading history: the view must not fight
+                            // the prepend by sticking to the bottom.
+                            session.auto_scroll = false;
+                            if let Some(oc) = session.oc.as_mut() {
+                                oc.older_loading = true;
+                            }
+                            crate::opencode_ui::spawn_older(ui.ctx().clone(), sid, cursor);
+                        }
+                        ui.add_space(2.0);
+                    });
+                }
+            }
+            // An older page just prepended: scroll the entry the user
+            // was reading at back into view (prepending shifts the
+            // whole window down). Same mechanics as the search-hit
+            // jump, without the highlight.
+            let mut hold_position = session.scroll_to_uuid.clone();
             // Consecutive bookkeeping notes merge into one folded group
             // (a burst of system lines must not fill the screen).
             for run in group_note_runs(&session.entries, session.highlight.as_deref()) {
@@ -463,7 +526,16 @@ pub fn show_session(
                                 inner.response.scroll_to_me(Some(egui::Align::Center));
                                 jumped = true;
                             }
+                            if hold_position.as_deref() == Some(e.uuid.as_str()) {
+                                inner.response.scroll_to_me(Some(egui::Align::Min));
+                                hold_position = None;
+                            }
                         } else {
+                            // Capture where this entry starts: an
+                            // older-page prepend scrolls the entry the
+                            // user was reading at back to the top of
+                            // the viewport.
+                            let entry_top = ui.cursor();
                             entry(
                                 ui,
                                 theme,
@@ -473,6 +545,10 @@ pub fn show_session(
                                 &mut session.bookmarks,
                                 t,
                             );
+                            if hold_position.as_deref() == Some(e.uuid.as_str()) {
+                                ui.scroll_to_rect(entry_top, Some(egui::Align::Min));
+                                hold_position = None;
+                            }
                         }
                     }
                     EntryRun::Notes(notes) => {
@@ -503,6 +579,9 @@ pub fn show_session(
     if jumped {
         session.jump_pending = false;
     }
+    // Consumed either way: an unmatched target (filtered-out entry,
+    // cleared highlight) must not scroll on a later frame.
+    session.scroll_to_uuid = None;
     // Escape dismisses the search-hit highlight.
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) && session.highlight.is_some() {
         session.highlight = None;
@@ -1872,7 +1951,16 @@ fn oc_composer(
         let busy = session.oc.as_ref().is_some_and(|o| o.busy);
         let mut send_on_click = false;
         ui.horizontal(|ui| {
-            if busy {
+            if busy
+                && !session.oc.as_ref().is_some_and(|o| {
+                    // egui spinners request full-rate repaints while
+                    // visible; once the poll loop has backed off
+                    // (stagnant — no movement for many polls, possibly a
+                    // stuck busy flag), the "Running…" button label
+                    // carries the state without the animation.
+                    o.stagnant >= crate::state::STAGNANT_SLOW
+                })
+            {
                 // Live activity (the send button stays clickable — a
                 // typed prompt steers the running turn — so the spinner
                 // sits beside it instead of replacing it).
@@ -3311,6 +3399,95 @@ mod meta_render_tests {
         cwd: None,
     };
 
+    /// Windowed opencode transcripts: the transcript-top sentinel
+    /// renders only while older pages exist — armed (button) when a
+    /// cursor is set, spinner while a page is in flight, nothing when
+    /// the window covers the whole session.
+    #[test]
+    fn load_older_sentinel_arms_and_exhausts() {
+        static NO_AC: crate::autocomplete::AcCtx<'static> = crate::autocomplete::AcCtx {
+            commands: &[],
+            cwd: None,
+        };
+        let theme = aig_render::ThemePreference::Dark.theme();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+
+        let mut session = session_with(&[
+            r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}"#,
+        ]);
+        session.summary.session_id = "oc_win".into();
+        session.summary.backend = aig_core::Backend::Opencode;
+        session.oc = Some(crate::state::OcLive {
+            older_cursor: Some("cursor-1".into()),
+            ..Default::default()
+        });
+
+        let render = |session: &mut OpenSession| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(egui::FontDefinitions::default());
+            theme.apply(&ctx);
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_session(
+                                ui,
+                                &theme,
+                                session,
+                                &MessageFilter::default(),
+                                &crate::i18n::EN,
+                                &NO_AC,
+                            );
+                        });
+                    },
+                );
+            }
+            ctx
+        };
+
+        // Armed: the button sentinel sits at the transcript top.
+        let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("load_older_marker").with("oc_win"))
+                .is_some(),
+            "an armed cursor must render the load-older sentinel"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("load_older_loading_marker").with("oc_win"))
+                .is_none(),
+            "no spinner while idle"
+        );
+
+        // Exhausted: nothing to load, no sentinel.
+        session.oc.as_mut().unwrap().older_cursor = None;
+        let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("load_older_marker").with("oc_win"))
+                .is_none(),
+            "a fully-loaded session must not offer more pages"
+        );
+
+        // In flight: the spinner variant replaces the button.
+        let oc = session.oc.as_mut().unwrap();
+        oc.older_cursor = Some("cursor-2".into());
+        oc.older_loading = true;
+        let ctx = render(&mut session);
+        assert!(
+            ctx.read_response(egui::Id::new("load_older_loading_marker").with("oc_win"))
+                .is_some(),
+            "an in-flight page must render the spinner sentinel"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("load_older_marker").with("oc_win"))
+                .is_none(),
+            "no button while a page is in flight"
+        );
+    }
+
     /// The packed-menu shortcuts act on the session when their key
     /// combos arrive (fold-all, fork, bookmarks toggle), and
     /// consume_shortcut means a second pane in the same frame sees
@@ -4419,6 +4596,7 @@ mod meta_render_tests {
             terminal_cache: Default::default(),
             highlight: None,
             jump_pending: false,
+            scroll_to_uuid: None,
             tool_cursor: None,
             history: crate::input_history::InputHistory::empty(),
             composer_input: String::new(),

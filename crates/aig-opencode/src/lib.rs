@@ -30,11 +30,11 @@ pub mod convert;
 pub mod model;
 
 pub use client::{
-    agents, api, available, commands, compact, config_layers, create_session, default_model,
-    delete_session, ensure_service, fork, form_cancel, form_reply, forms, interrupt,
-    latest_messages, list_projects, list_sessions, load_transcript, mcp_servers, messages, models,
-    permission_reply, permission_requests, plugins, prompt, run_command, service_url, session_info,
-    TranscriptLoad,
+    agents, api, available, cli_version, commands, compact, config_layers, create_session,
+    default_model, delete_session, ensure_service, fork, form_cancel, form_reply, forms, interrupt,
+    latest_messages, list_projects, list_sessions, load_older, load_recent, load_transcript,
+    mcp_servers, messages, models, permission_reply, permission_requests, plugins, prompt,
+    run_command, service_url, session_info, TranscriptLoad,
 };
 pub use convert::{group_projects, merge_tail, session_summary, transcript_entries};
 pub use model::{
@@ -550,6 +550,75 @@ mod tests {
             !config_layers().unwrap().is_empty(),
             "config provenance is never empty on a working service"
         );
+    }
+
+    /// Manual smoke test against the real background service
+    /// (`cargo test -p aig-opencode -- --ignored`): the windowed load
+    /// path the GUI uses to open big sessions. `load_recent` must
+    /// deliver the newest ≤200 messages oldest-first; `load_older`
+    /// must walk backwards to the session's start without overlaps or
+    /// gaps, covering exactly what a full load covers.
+    #[test]
+    #[ignore = "requires a running opencode background service"]
+    fn live_windowed_load() {
+        let sessions = list_sessions().expect("service must list sessions");
+        assert!(!sessions.is_empty(), "no sessions on the service?");
+        // The biggest session exercises the paging hardest.
+        let sid = sessions
+            .iter()
+            .max_by_key(|s| s.tokens.as_ref().and_then(|t| t.output).unwrap_or(0))
+            .map(|s| s.id.clone())
+            .expect("at least one session");
+
+        let full = load_transcript(&sid).expect("full load must work");
+        let window = load_recent(&sid, 200).expect("windowed load must work");
+        assert!(window.entries.len() <= 200);
+        // Oldest-first, same as a full load.
+        let ts: Vec<_> = window.entries.iter().map(|e| e.timestamp.clone()).collect();
+        for w in ts.windows(2) {
+            assert!(w[0] <= w[1], "window must load oldest-first");
+        }
+        if full.entries.len() > 200 {
+            // The window is exactly the full load's tail.
+            let tail = &full.entries[full.entries.len() - window.entries.len()..];
+            assert_eq!(
+                window
+                    .entries
+                    .iter()
+                    .map(|e| e.uuid.as_str())
+                    .collect::<Vec<_>>(),
+                tail.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(),
+                "window must be the newest messages"
+            );
+            // Walk older pages to the start: no duplicates, no gaps.
+            let mut seen: Vec<String> = window.entries.iter().map(|e| e.uuid.clone()).collect();
+            let mut cursor = window.older_cursor.clone();
+            assert!(cursor.is_some(), "a longer session must page");
+            while let Some(c) = cursor.clone() {
+                let page = load_older(&sid, &c).expect("older page must load");
+                for e in &page.entries {
+                    assert!(
+                        !seen.contains(&e.uuid),
+                        "older page must not repeat a message"
+                    );
+                    seen.push(e.uuid.clone());
+                }
+                cursor = page.older_cursor;
+            }
+            assert_eq!(
+                seen.len(),
+                full.entries.len(),
+                "window + older pages must cover the whole session"
+            );
+            for e in &full.entries {
+                assert!(seen.contains(&e.uuid), "message {} went missing", e.uuid);
+            }
+        } else {
+            assert!(
+                window.older_cursor.is_none(),
+                "a fully-covered session must not page"
+            );
+        }
     }
 
     /// Manual live-chat cycle against the real background service
