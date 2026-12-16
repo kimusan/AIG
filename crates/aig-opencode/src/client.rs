@@ -182,6 +182,45 @@ pub fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String
     Ok(v)
 }
 
+/// Connection-level failures: the CLI process's own fetch to the
+/// local service died mid-connection (the CLI prints its cause chain
+/// on failure). The request almost certainly never reached the agent,
+/// and on Windows these cluster at first-boot churn for a project —
+/// the service is simultaneously loading config, plugins and LSP for
+/// a brand-new session directory (field report: the FIRST prompt to a
+/// freshly created session failed with ECONNRESET). This is the
+/// retriable class; everything else (service refusals, AIG's own
+/// watchdog timeouts, invalid JSON) is not.
+fn is_transport_error(err: &str) -> bool {
+    const MARKERS: [&str; 5] = [
+        "ECONNRESET",
+        "ECONNREFUSED",
+        "ETIMEDOUT",
+        "socket connection was closed",
+        "fetch failed",
+    ];
+    MARKERS.iter().any(|m| err.contains(m))
+}
+
+/// A turn-initiating POST (prompt, create, fork, command) with one
+/// automatic retry on a transport failure. Worst case the first
+/// attempt landed server-side and only its response socket died, so
+/// the retry duplicates the action (a doubled steer message, an extra
+/// empty session) — far better than losing the user's first message
+/// to a race nothing else retries. The retry sleeps a beat and then
+/// boots a fresh CLI process (1–2 s+ on Windows), which gives the
+/// service time to clear its churn; the double failure reports both
+/// errors.
+fn api_retry(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+    match api(method, path, body) {
+        Err(e) if is_transport_error(&e) => {
+            std::thread::sleep(Duration::from_secs(1));
+            api(method, path, body).map_err(|e2| format!("{e}; retried once: {e2}"))
+        }
+        other => other,
+    }
+}
+
 /// The background service URL, if one is running (`opencode service
 /// status`). Display-only: AIG never talks to the port directly.
 /// The probe is a full CLI process boot (1–2 s+ on Windows), so
@@ -474,7 +513,7 @@ pub fn latest_messages(session_id: &str, limit: usize) -> Result<Vec<OcMessage>,
 /// result). May block until the service accepts the prompt.
 pub fn prompt(session_id: &str, text: &str) -> Result<(), String> {
     let body = serde_json::json!({ "text": text }).to_string();
-    api(
+    api_retry(
         "post",
         &format!("/api/session/{session_id}/prompt"),
         Some(&body),
@@ -496,7 +535,7 @@ pub fn interrupt(session_id: &str) -> Result<(), String> {
 /// service copies the transcript into a fresh session titled
 /// "… (fork #N)" through the latest message and returns it, wrapped.
 pub fn fork(session_id: &str) -> Result<crate::model::OcSession, String> {
-    api(
+    api_retry(
         "post",
         &format!("/api/session/{session_id}/fork"),
         Some("{}"),
@@ -522,7 +561,7 @@ pub fn compact(session_id: &str) -> Result<(), String> {
 /// `text` is the argument string. Runs like a turn; 204 on accept.
 pub fn run_command(session_id: &str, name: &str, text: &str) -> Result<(), String> {
     let body = serde_json::json!({ "name": name, "text": text }).to_string();
-    api(
+    api_retry(
         "post",
         &format!("/api/session/{session_id}/command"),
         Some(&body),
@@ -537,7 +576,7 @@ pub fn create_session(directory: &str, title: Option<&str>) -> Result<OcSession,
     if let Some(t) = title {
         body["title"] = serde_json::json!(t);
     }
-    let resp = api("post", "/api/session", Some(&body.to_string()))?;
+    let resp = api_retry("post", "/api/session", Some(&body.to_string()))?;
     let inner = resp.get("data").cloned().unwrap_or(resp);
     serde_json::from_value(inner).map_err(|e| format!("unexpected session body: {e}"))
 }
@@ -650,4 +689,46 @@ pub fn models() -> Result<Vec<crate::model::OcModelInfo>, String> {
 pub fn default_model() -> Result<crate::model::OcModelInfo, String> {
     api("get", "/api/model/default", None)
         .and_then(|v| crate::model::parse_wrapped(v).ok_or_else(|| "no default model".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_transport_error;
+
+    /// Connection-level failures (the CLI's own fetch to the local
+    /// service died mid-connection) are the retriable class: the
+    /// request almost certainly never reached the agent, and on
+    /// Windows they cluster at first-boot churn for a project. Field
+    /// report: the FIRST prompt to a freshly created session failed
+    /// with ECONNRESET. Service-level refusals and AIG's own timeouts
+    /// must NOT match — retrying those would double-send a request
+    /// the service did process, or hide a genuine deadlock.
+    #[test]
+    fn transport_error_classifier() {
+        // The reported Windows failure, verbatim shape.
+        assert!(is_transport_error(
+            "`opencode api post /api/session/ses_x/prompt` failed: UnknownError: An error occurred \
+             in Effect.tryPromise { [cause]: TypeError: ECONNRESET: The socket connection was \
+             closed unexpectedly. }"
+        ));
+        assert!(is_transport_error(
+            "`opencode api post /api/session` failed: TypeError: ECONNREFUSED"
+        ));
+        assert!(is_transport_error(
+            "`opencode api get /api/session` failed: ETIMEDOUT connecting to 127.0.0.1:49374"
+        ));
+        assert!(is_transport_error(
+            "`opencode api get` failed: fetch failed"
+        ));
+
+        // NOT transport: the service answered (refused the action),
+        // or AIG's own watchdog killed the call.
+        assert!(!is_transport_error(
+            "opencode: session ses_x not found (SessionNotFoundError)"
+        ));
+        assert!(!is_transport_error(
+            "`opencode api post /api/session/ses_x/prompt` timed out after 30s"
+        ));
+        assert!(!is_transport_error("opencode returned invalid JSON:"));
+    }
 }
