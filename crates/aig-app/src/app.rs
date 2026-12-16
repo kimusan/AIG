@@ -1168,12 +1168,10 @@ impl AigApp {
             }
         }
 
-        // The New-chat dialog's opencode start: open what was created.
+        // The New-chat dialog's opencode start (or a fork): open what
+        // was created.
         if let Some(result) = crate::opencode_ui::take_created() {
-            match result {
-                Ok(summary) => self.state.open_session(summary),
-                Err(e) => self.state.status = t.oc_error(&e),
-            }
+            self.apply_created(result);
         }
     }
 
@@ -1427,8 +1425,13 @@ impl AigApp {
             match summary.backend {
                 // opencode forks through the service (§15.4 step 4):
                 // the new session arrives via the created-slot handoff
-                // and opens on arrival.
+                // and opens on arrival. The fork is the same slow path
+                // as a create (CLI boots), so the status bar carries
+                // the creating note while it runs.
                 aig_core::Backend::Opencode => {
+                    self.state.oc_creating = true;
+                    self.state.oc_create_error = None;
+                    self.state.status = self.state.t().oc_creating.to_string();
                     crate::opencode_ui::spawn_fork(ui.ctx().clone(), summary);
                 }
                 aig_core::Backend::Claude => self.start_fork(&summary),
@@ -1821,12 +1824,20 @@ impl AigApp {
             .show(ctx, |ui| {
                 let t = self.state.t();
                 ui.label(t.project_folder);
+                // While a create runs, the inputs are frozen — the
+                // in-flight create already captured the directory.
+                let creating = self.state.oc_creating;
                 ui.horizontal(|ui| {
-                    ui.add(
+                    ui.add_enabled(
+                        !creating,
                         egui::TextEdit::singleline(&mut self.new_chat_dir)
                             .desired_width(ui.available_width() - 110.0),
                     );
-                    if ui.button(t.browse).on_hover_text(t.browse_hint).clicked() {
+                    if ui
+                        .add_enabled(!creating, egui::Button::new(t.browse))
+                        .on_hover_text(t.browse_hint)
+                        .clicked()
+                    {
                         let mut dialog = rfd::FileDialog::new().set_title(t.choose_folder_title);
                         // Start the picker where the current value points, if valid.
                         if let Ok(dir) = std::path::Path::new(&self.new_chat_dir).canonicalize() {
@@ -1878,43 +1889,48 @@ impl AigApp {
                 let claude_ok = self.state.claude_found;
                 let oc_ok = self.state.opencode_found;
                 if claude_ok && oc_ok {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t.backend_label)
-                                .small()
-                                .color(self.theme.text_dim),
-                        );
-                        if ui
-                            .selectable_label(
-                                self.state.new_chat_backend == aig_core::Backend::Claude,
-                                RichText::new(t.backend_claude).small(),
-                            )
-                            .on_hover_text(t.claude_start_hint)
-                            .clicked()
-                        {
-                            self.state.new_chat_backend = aig_core::Backend::Claude;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.state.new_chat_backend == aig_core::Backend::Opencode,
-                                RichText::new(t.opencode_section).small(),
-                            )
-                            .on_hover_text(t.oc_start_hint)
-                            .clicked()
-                        {
-                            self.state.new_chat_backend = aig_core::Backend::Opencode;
-                        }
-                        // Invisible probes: the dialog tests assert the
-                        // choice row renders exactly when both backends
-                        // are available.
-                        let rect = ui.min_rect();
-                        for name in ["new-chat-choice-claude", "new-chat-choice-opencode"] {
-                            let _ = ui.interact(
-                                egui::Rect::from_min_size(rect.left_bottom(), egui::vec2(1.0, 1.0)),
-                                egui::Id::new(name),
-                                egui::Sense::hover(),
+                    ui.add_enabled_ui(!creating, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t.backend_label)
+                                    .small()
+                                    .color(self.theme.text_dim),
                             );
-                        }
+                            if ui
+                                .selectable_label(
+                                    self.state.new_chat_backend == aig_core::Backend::Claude,
+                                    RichText::new(t.backend_claude).small(),
+                                )
+                                .on_hover_text(t.claude_start_hint)
+                                .clicked()
+                            {
+                                self.state.new_chat_backend = aig_core::Backend::Claude;
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.state.new_chat_backend == aig_core::Backend::Opencode,
+                                    RichText::new(t.opencode_section).small(),
+                                )
+                                .on_hover_text(t.oc_start_hint)
+                                .clicked()
+                            {
+                                self.state.new_chat_backend = aig_core::Backend::Opencode;
+                            }
+                            // Invisible probes: the dialog tests assert the
+                            // choice row renders exactly when both backends
+                            // are available.
+                            let rect = ui.min_rect();
+                            for name in ["new-chat-choice-claude", "new-chat-choice-opencode"] {
+                                let _ = ui.interact(
+                                    egui::Rect::from_min_size(
+                                        rect.left_bottom(),
+                                        egui::vec2(1.0, 1.0),
+                                    ),
+                                    egui::Id::new(name),
+                                    egui::Sense::hover(),
+                                );
+                            }
+                        });
                     });
                     ui.add_space(6.0);
                 } else {
@@ -1929,29 +1945,76 @@ impl AigApp {
                     };
                 }
                 ui.horizontal(|ui| {
-                    let start = ui.add_enabled(
-                        claude_ok || oc_ok,
-                        egui::Button::new(RichText::new(t.start).strong()),
-                    );
-                    if start.clicked() {
-                        close_requested = true;
-                        match self.state.new_chat_backend {
-                            aig_core::Backend::Opencode if oc_ok => self.start_oc_chat(ctx),
-                            _ => self.start_chat(),
+                    if creating {
+                        // egui spinners don't drive frames themselves;
+                        // keep the animation ticking while the create
+                        // runs (bounded — it ends when the session
+                        // lands).
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(100));
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(
+                            RichText::new(t.oc_creating)
+                                .small()
+                                .color(self.theme.text_dim),
+                        );
+                        // Invisible probe for the dialog tests: the
+                        // creating spinner is up (and Start is not).
+                        let _ = ui.interact(
+                            egui::Rect::from_min_size(
+                                ui.min_rect().right_bottom(),
+                                egui::vec2(1.0, 1.0),
+                            ),
+                            egui::Id::new("new-chat-creating"),
+                            egui::Sense::hover(),
+                        );
+                    } else {
+                        let start = ui.add_enabled(
+                            claude_ok || oc_ok,
+                            egui::Button::new(RichText::new(t.start).strong()),
+                        );
+                        if start.clicked() {
+                            match self.state.new_chat_backend {
+                                // Keep the dialog open: the create is
+                                // several CLI boots on Windows, and the
+                                // spinner replaces Start until it
+                                // lands (apply_created closes it).
+                                aig_core::Backend::Opencode if oc_ok => self.start_oc_chat(ctx),
+                                _ => {
+                                    close_requested = true;
+                                    self.start_chat();
+                                }
+                            }
                         }
+                        // Invisible probe for the dialog tests: the single
+                        // Start button (exactly one, whichever backends are
+                        // installed).
+                        let _ = ui.interact(
+                            egui::Rect::from_min_size(
+                                start.rect.right_bottom(),
+                                egui::vec2(1.0, 1.0),
+                            ),
+                            egui::Id::new("new-chat-start"),
+                            egui::Sense::hover(),
+                        );
                     }
-                    // Invisible probe for the dialog tests: the single
-                    // Start button (exactly one, whichever backends are
-                    // installed).
-                    let _ = ui.interact(
-                        egui::Rect::from_min_size(start.rect.right_bottom(), egui::vec2(1.0, 1.0)),
-                        egui::Id::new("new-chat-start"),
-                        egui::Sense::hover(),
-                    );
+                    // Cancel stays live during a create: it only closes
+                    // the window — the background create completes and
+                    // its session opens when it lands.
                     if ui.button(t.cancel).clicked() {
                         close_requested = true;
                     }
                 });
+                // A failed create speaks here, next to where Start
+                // was — the retry lives where the action was.
+                if let Some(err) = self.state.oc_create_error.as_deref() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(t.oc_error(err))
+                            .small()
+                            .color(self.theme.warning),
+                    );
+                }
                 if !self.state.claude_found {
                     ui.add_space(4.0);
                     ui.label(
@@ -2006,7 +2069,40 @@ impl AigApp {
         let dir = dir
             .canonicalize()
             .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        // The create runs in the background and lands via the
+        // created-slot handoff; the flag keeps the dialog open with a
+        // spinner on Start until then.
+        self.state.oc_creating = true;
+        self.state.oc_create_error = None;
         crate::opencode_ui::spawn_create(ctx.clone(), dir.display().to_string());
+    }
+
+    /// A created (or forked) opencode session landed. Success opens
+    /// the session and closes a dialog that was waiting on it; a
+    /// failure keeps the dialog open with the error note beside where
+    /// Start was — the retry lives where the action was. The raw error
+    /// is stored; the dialog renders it through `oc_error` so the
+    /// classification (friendly notes for known causes) happens at the
+    /// surface. If the dialog was cancelled mid-create, the created
+    /// session still opens on success — it exists on the service
+    /// either way, and the sidebar would list it regardless.
+    fn apply_created(&mut self, result: Result<aig_core::SessionSummary, String>) {
+        self.state.oc_creating = false;
+        match result {
+            Ok(summary) => {
+                self.state.oc_create_error = None;
+                self.show_new_chat = false;
+                self.state.open_session(summary);
+            }
+            Err(e) => {
+                if self.show_new_chat {
+                    self.state.oc_create_error = Some(e);
+                } else {
+                    let t = self.state.t();
+                    self.state.status = t.oc_error(&e);
+                }
+            }
+        }
     }
 
     fn start_chat(&mut self) {
@@ -2816,6 +2912,128 @@ mod tests {
             "Start renders with only opencode installed"
         );
         assert_eq!(app.state.new_chat_backend, aig_core::Backend::Opencode);
+    }
+
+    /// The New Chat dialog during an opencode creation: on Windows the
+    /// create is several CLI process boots, so the dialog must stay
+    /// open and speak — the Start button becomes a spinner, and no
+    /// second Start can race the in-flight create.
+    #[test]
+    fn new_chat_dialog_shows_creating_state() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
+            new_chat_dir: String::new(),
+            show_new_chat: true,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+            claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
+            theme_scan_at: None,
+        };
+        app.state.claude_found = true;
+        app.state.opencode_found = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let frame = |app: &mut AigApp| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(egui::FontDefinitions::default());
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.new_chat_dialog(ctx));
+            ctx
+        };
+
+        // Idle: Start renders, no creating spinner.
+        let ctx = frame(&mut app);
+        assert!(ctx.read_response(egui::Id::new("new-chat-start")).is_some());
+        assert!(ctx
+            .read_response(egui::Id::new("new-chat-creating"))
+            .is_none());
+
+        // Creating: the spinner replaces Start — no second create can
+        // be spawned while one is in flight.
+        app.state.oc_creating = true;
+        let ctx = frame(&mut app);
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-creating"))
+                .is_some(),
+            "the creating spinner must render while the create runs"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("new-chat-start")).is_none(),
+            "no second Start while a create is in flight"
+        );
+        // The dialog is still open — the spinner is IN it.
+        assert!(app.show_new_chat);
+    }
+
+    /// A created (or forked) opencode session landing: the dialog that
+    /// waited on it closes on success; a failure keeps it open with
+    /// the error next to where Start was, so the retry lives where
+    /// the action was.
+    #[test]
+    fn oc_create_lands_and_failures_stay_in_dialog() {
+        let mut app = AigApp {
+            state: AigState::new(),
+            theme: AigState::new().theme_pref.theme(),
+            app_config: crate::app_config::AppConfig::default(),
+            new_chat_dir: String::new(),
+            show_new_chat: true,
+            watcher: None,
+            palette_query: String::new(),
+            palette_open: false,
+            compare_origin: None,
+            show_compare_dialog: false,
+            attention_requested: false,
+            claude_path: None,
+            tray: None,
+            hidden_in_tray: false,
+            quitting: false,
+            hide_on_exit: false,
+            pending_tray_cmds: Vec::new(),
+            theme_scan_at: None,
+        };
+        app.state.oc_creating = true;
+
+        // Failure: dialog stays open, error ready for its note, the
+        // creating spinner stops. The RAW error is stored — the dialog
+        // renders it through oc_error so the classification (friendly
+        // notes for known causes) happens at the surface, like every
+        // other oc error consumer.
+        app.apply_created(Err("service reset mid-create".into()));
+        assert!(!app.state.oc_creating);
+        assert_eq!(
+            app.state.oc_create_error.as_deref(),
+            Some("service reset mid-create")
+        );
+        assert!(app.show_new_chat, "the retry lives in the dialog");
+
+        // Success: dialog closes, spinner stops, the session opens.
+        app.state.oc_creating = true;
+        let summary = aig_core::SessionSummary {
+            session_id: "ses_new".into(),
+            backend: aig_core::Backend::Opencode,
+            title: "fresh".into(),
+            ..Default::default()
+        };
+        app.apply_created(Ok(summary));
+        assert!(!app.state.oc_creating);
+        assert!(app.state.oc_create_error.is_none());
+        assert!(!app.show_new_chat);
+        assert!(app.state.active_session.is_some());
     }
 
     /// The session composer's resume flow: spawn_chat must start a live

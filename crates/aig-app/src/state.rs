@@ -665,6 +665,15 @@ pub struct AigState {
     /// so the sidebar shows a spinner note meanwhile — an empty
     /// section must read "looking", not "nothing here".
     pub oc_scan_running: bool,
+    /// An opencode session creation is in flight (the New Chat
+    /// dialog's Start, or a fork). On Windows the create is several
+    /// CLI process boots, so the dialog stays open with a spinner on
+    /// Start instead of closing into silence.
+    pub oc_creating: bool,
+    /// Why the last opencode session creation failed (raw form; the
+    /// dialog renders it through oc_error). Shown in the New Chat
+    /// dialog so the retry lives next to the failure.
+    pub oc_create_error: Option<String>,
     /// The update loop needs to spawn the background opencode scan
     /// (set by every refresh; the app layer owns the egui Context).
     pub opencode_scan_pending: bool,
