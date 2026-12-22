@@ -127,7 +127,6 @@ impl AigApp {
         state.zoom = app_config.zoom;
         state.lang = app_config.lang;
         state.check_updates = app_config.check_updates;
-        state.update_url = app_config.update_url.clone();
         // Custom themes (§9): scan before resolving so a persisted
         // selection restores on the very first frame.
         state.selected_custom_theme = app_config.custom_theme.clone();
@@ -583,14 +582,19 @@ impl AigApp {
             self.state.update_check_pending = false;
             self.state.update_check_running = true;
             let ctx2 = ctx.clone();
-            let url = self.state.update_url.clone();
             std::thread::spawn(move || {
-                // The CLI version probe is blocking; this is already the
-                // background thread. A missing CLI just skips that half.
+                // The CLI version probes are blocking; this is already
+                // the background thread. A missing CLI just skips that
+                // source. opencode's resolution is forced here so the
+                // check sees its version even if no opencode view has
+                // run yet this process (at most two subprocess probes).
                 let claude = aig_ipc::driver::claude_version(None);
+                let _ = aig_opencode::cli::resolve();
+                let oc = aig_opencode::cli::resolved_version();
                 crate::update::set_report(crate::update::check(
                     claude.as_deref(),
-                    Some(url.as_str()),
+                    oc.as_deref(),
+                    crate::update::AIG_LATEST_URL,
                 ));
                 ctx2.request_repaint();
             });
@@ -601,17 +605,21 @@ impl AigApp {
                 // One status-bar line for the headline; details live in
                 // the About tab.
                 let t = self.state.t();
-                let msg = [("claude CLI", &report.claude), ("AIG", &report.aig)]
-                    .into_iter()
-                    .find_map(|(what, source)| {
-                        let r = source.as_ref()?;
-                        match &r.status {
-                            crate::update::SourceStatus::Available { latest } => {
-                                Some(t.update_available(what, latest.as_str(), r.current.as_str()))
-                            }
-                            _ => None,
+                let msg = [
+                    ("claude CLI", &report.claude),
+                    ("opencode CLI", &report.oc),
+                    ("AIG", &report.aig),
+                ]
+                .into_iter()
+                .find_map(|(what, source)| {
+                    let r = source.as_ref()?;
+                    match &r.status {
+                        crate::update::SourceStatus::Available { latest } => {
+                            Some(t.update_available(what, latest.as_str(), r.current.as_str()))
                         }
-                    });
+                        _ => None,
+                    }
+                });
                 if let Some(msg) = msg {
                     self.state.status = msg;
                 }
@@ -771,11 +779,8 @@ impl AigApp {
         }
 
         // And for the update checker (roadmap 31).
-        if self.app_config.check_updates != self.state.check_updates
-            || self.app_config.update_url != self.state.update_url
-        {
+        if self.app_config.check_updates != self.state.check_updates {
             self.app_config.check_updates = self.state.check_updates;
-            self.app_config.update_url = self.state.update_url.clone();
             let _ = self.app_config.save();
         }
 

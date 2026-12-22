@@ -1,8 +1,9 @@
 //! Opt-in update checker (roadmap 31): compares the installed claude CLI
-//! against the latest npm release, and (if a release URL is configured)
-//! AIG itself against that endpoint. Privacy-respecting by construction:
-//! off by default, and a check is one plain HTTPS GET per source — no
-//! version or usage data is sent anywhere, no telemetry of any kind.
+//! against the latest npm release, the installed opencode CLI against the
+//! upstream GitHub releases, and AIG itself against its own GitHub
+//! releases. Privacy-respecting by construction: off by default, and a
+//! check is one plain HTTPS GET per source — no version or usage data is
+//! sent anywhere, no telemetry of any kind.
 //!
 //! Fetching goes through the system's own tools (curl on Unix,
 //! PowerShell's Invoke-WebRequest on Windows) on a helper thread with a
@@ -34,14 +35,16 @@ pub struct SourceReport {
 pub struct UpdateReport {
     /// None = claude was not found (or the check was disabled).
     pub claude: Option<SourceReport>,
-    /// None = no AIG release URL configured.
+    /// None = opencode was not found (or the check was disabled).
+    pub oc: Option<SourceReport>,
+    /// None = no AIG release URL (tests pass "" to stay offline).
     pub aig: Option<SourceReport>,
 }
 
 impl UpdateReport {
     /// True when any checked source has a newer version.
     pub fn any_available(&self) -> bool {
-        [self.claude.as_ref(), self.aig.as_ref()]
+        [self.claude.as_ref(), self.oc.as_ref(), self.aig.as_ref()]
             .into_iter()
             .flatten()
             .any(|r| matches!(r.status, SourceStatus::Available { .. }))
@@ -51,9 +54,26 @@ impl UpdateReport {
 /// npm registry endpoint for the claude CLI's latest release.
 const CLAUDE_LATEST_URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest";
 
+/// GitHub releases for the opencode CLI. The `tag_name` field is the
+/// latest version (v-prefixed).
+const OC_LATEST_URL: &str = "https://api.github.com/repos/anomalyco/opencode/releases/latest";
+
+/// GitHub releases for AIG itself — the releases this repository
+/// publishes, checked instead of a manually configured URL (field
+/// report: "AIG is on github so it should be possible to use the
+/// github release system"). `pub` for the app layer to hand to
+/// [`check`]; tests pass "" to stay offline.
+pub const AIG_LATEST_URL: &str = "https://api.github.com/repos/kimusan/AIG/releases/latest";
+
 /// Run a full check on the calling (background) thread. Blocking and
-/// bounded — every fetch has a hard timeout.
-pub fn check(claude_current: Option<&str>, aig_url: Option<&str>) -> UpdateReport {
+/// bounded — every fetch has a hard timeout. `aig_url` is a parameter
+/// only so tests can disable that source; the app always passes
+/// [`AIG_LATEST_URL`].
+pub fn check(
+    claude_current: Option<&str>,
+    oc_current: Option<&str>,
+    aig_url: &str,
+) -> UpdateReport {
     let claude = claude_current.map(|current| {
         let current = version_token(current);
         let status = match fetch_latest(CLAUDE_LATEST_URL) {
@@ -69,9 +89,9 @@ pub fn check(claude_current: Option<&str>, aig_url: Option<&str>) -> UpdateRepor
         };
         SourceReport { current, status }
     });
-    let aig = aig_url.filter(|u| !u.trim().is_empty()).map(|url| {
-        let current = env!("CARGO_PKG_VERSION").to_string();
-        let status = match fetch_latest(url.trim()) {
+    let oc = oc_current.map(|current| {
+        let current = version_token(current);
+        let status = match fetch_latest(OC_LATEST_URL) {
             Ok(latest) => {
                 let latest = latest.trim_start_matches(['v', 'V']).to_string();
                 if is_newer(&latest, &current) {
@@ -84,7 +104,24 @@ pub fn check(claude_current: Option<&str>, aig_url: Option<&str>) -> UpdateRepor
         };
         SourceReport { current, status }
     });
-    UpdateReport { claude, aig }
+    let aig = if aig_url.trim().is_empty() {
+        None
+    } else {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let status = match fetch_latest(aig_url.trim()) {
+            Ok(latest) => {
+                let latest = latest.trim_start_matches(['v', 'V']).to_string();
+                if is_newer(&latest, &current) {
+                    SourceStatus::Available { latest }
+                } else {
+                    SourceStatus::UpToDate
+                }
+            }
+            Err(e) => SourceStatus::Failed(e),
+        };
+        Some(SourceReport { current, status })
+    };
+    UpdateReport { claude, oc, aig }
 }
 
 /// GET `url` and return the latest-version string it advertises. Accepts
@@ -281,16 +318,50 @@ mod tests {
     }
 
     /// The check() plumbing against a live-looking report — no network:
-    /// with no claude and no URL the report is empty, and a URL is only
-    /// consulted when non-empty.
+    /// with no claude, no opencode and no AIG URL the report is empty,
+    /// and the AIG URL is only consulted when non-empty.
     #[test]
     fn check_skips_disabled_sources() {
-        let r = check(None, None);
+        let r = check(None, None, "");
         assert_eq!(r, UpdateReport::default());
         assert!(!r.any_available());
 
-        let r = check(None, Some("   "));
+        let r = check(None, None, "   ");
         assert_eq!(r, UpdateReport::default(), "blank URL = skipped");
+    }
+
+    /// every source counts: an update available from opencode alone
+    /// (or AIG alone) raises the headline, same as claude alone — the
+    /// backends are equals in the checker too.
+    #[test]
+    fn any_available_counts_every_source() {
+        let mk = |status| SourceReport {
+            current: "1.0.0".into(),
+            status,
+        };
+        let r = UpdateReport {
+            oc: Some(mk(SourceStatus::Available {
+                latest: "2.6.6".into(),
+            })),
+            ..Default::default()
+        };
+        assert!(r.any_available(), "opencode alone raises the headline");
+        let r = UpdateReport {
+            aig: Some(mk(SourceStatus::Available {
+                latest: "9.9.9".into(),
+            })),
+            ..Default::default()
+        };
+        assert!(r.any_available(), "AIG alone raises the headline");
+        let r = UpdateReport {
+            claude: Some(mk(SourceStatus::UpToDate)),
+            oc: Some(mk(SourceStatus::Failed("offline".into()))),
+            ..Default::default()
+        };
+        assert!(
+            !r.any_available(),
+            "up-to-date and failed are not available"
+        );
     }
 
     #[test]
@@ -298,5 +369,31 @@ mod tests {
         set_report(UpdateReport::default());
         assert!(take_report().is_some());
         assert!(take_report().is_none(), "second take is empty");
+    }
+
+    /// Manual smoke test against the real endpoints
+    /// (`cargo test -p aig-app -- --ignored`): the AIG half of the
+    /// check must fetch and parse this repository's own GitHub
+    /// release feed. The claude/opencode halves are structurally
+    /// identical (same fetch, same compare); they stay off here so
+    /// the test doesn't depend on which CLIs the box has installed.
+    #[test]
+    #[ignore = "requires network egress to api.github.com"]
+    fn live_update_check_parses_the_release_feed() {
+        let r = check(None, None, AIG_LATEST_URL);
+        let aig = r.aig.as_ref().expect("the AIG source must be checked");
+        assert_eq!(aig.current, env!("CARGO_PKG_VERSION"));
+        assert!(
+            matches!(
+                &aig.status,
+                SourceStatus::UpToDate | SourceStatus::Available { .. }
+            ),
+            "a reachable, parseable feed is UpToDate or Available, got {:?}",
+            aig.status
+        );
+        assert!(
+            !r.any_available() || matches!(&aig.status, SourceStatus::Available { .. }),
+            "with only the AIG source checked, the headline can only come from it"
+        );
     }
 }

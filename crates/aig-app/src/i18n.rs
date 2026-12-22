@@ -423,8 +423,6 @@ pub struct Strings {
     // --- update checker (roadmap 31) ---
     pub check_updates: &'static str,
     pub check_updates_hint: &'static str,
-    pub update_url: &'static str,
-    pub update_url_hint: &'static str,
     pub check_now: &'static str,
     pub checking: &'static str,
     pub updates_section: &'static str,
@@ -1485,11 +1483,8 @@ pub static EN: Strings = Strings {
     data_locations: "Data locations",
     check_updates: "Check for updates on startup",
     check_updates_hint: "One plain HTTPS request per source when AIG starts — the npm \
-         registry for the claude CLI and the URL below for AIG itself. No version or \
-         usage data is sent to anyone; off by default.",
-    update_url: "AIG release URL:",
-    update_url_hint: "optional — JSON with a \"version\" or GitHub-style \"tag_name\" \
-         field, e.g. https://api.github.com/repos/OWNER/REPO/releases/latest",
+         registry for the claude CLI, GitHub releases for the opencode CLI and for AIG \
+         itself. No version or usage data is sent to anyone; off by default.",
     check_now: "Check now",
     checking: "Checking…",
     updates_section: "Updates",
@@ -1793,11 +1788,8 @@ pub static KO: Strings = Strings {
     data_locations: "데이터 위치",
     check_updates: "시작 시 업데이트 확인",
     check_updates_hint: "AIG 시작 시 출처당 일반 HTTPS 요청 한 번 — claude CLI는 npm \
-         레지스트리, AIG 자체는 아래 URL. 버전이나 사용 데이터는 어디에도 전송하지 \
-         않습니다; 기본값은 꺼짐.",
-    update_url: "AIG 릴리스 URL:",
-    update_url_hint: "선택 사항 — \"version\" 또는 GitHub 스타일 \"tag_name\" 필드가 있는 \
-         JSON, 예: https://api.github.com/repos/OWNER/REPO/releases/latest",
+         레지스트리, opencode CLI와 AIG 자체는 GitHub 릴리스. 버전이나 사용 데이터는 \
+         어디에도 전송하지 않습니다; 기본값은 꺼짐.",
     check_now: "지금 확인",
     checking: "확인 중…",
     updates_section: "업데이트",

@@ -412,14 +412,6 @@ fn general(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme, ctx: &egui::C
         ui.separator();
         ui.checkbox(&mut state.check_updates, t.check_updates)
             .on_hover_text(t.check_updates_hint);
-        ui.horizontal(|ui| {
-            ui.label(t.update_url);
-            ui.add(
-                egui::TextEdit::singleline(&mut state.update_url)
-                    .hint_text(t.update_url_hint)
-                    .desired_width(ui.available_width()),
-            );
-        });
     });
     ui.add_space(6.0);
     ui.label(
@@ -2321,7 +2313,11 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         if state.update_check_running {
             ui.label(RichText::new(t.checking).small().color(theme.text_faint));
         } else if let Some(report) = &state.update_report {
-            for (what, source) in [("claude CLI", &report.claude), ("AIG", &report.aig)] {
+            for (what, source) in [
+                ("claude CLI", &report.claude),
+                ("opencode CLI", &report.oc),
+                ("AIG", &report.aig),
+            ] {
                 let Some(r) = source else {
                     continue;
                 };

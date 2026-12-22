@@ -28,13 +28,10 @@ pub struct AppConfig {
     /// UI language ("en" / "ko"); default is the system locale.
     pub lang: crate::i18n::Lang,
     /// Opt-in update check on startup (roadmap 31): one plain HTTPS GET
-    /// per source (npm registry for the claude CLI, `update_url` for AIG
-    /// itself); off by default, and nothing is ever sent anywhere.
+    /// per source (npm registry for the claude CLI, GitHub releases for
+    /// the opencode CLI and for AIG itself); off by default, and
+    /// nothing is ever sent anywhere.
     pub check_updates: bool,
-    /// Endpoint advertising AIG's own latest release (JSON with a
-    /// `version` or GitHub-style `tag_name` field). Empty = AIG check
-    /// stays off even when `check_updates` is on.
-    pub update_url: String,
     /// Selected custom theme by name (§9, `themes/*.toml`); None = the
     /// builtin `theme`. Falls back to the builtin when the file is gone.
     pub custom_theme: Option<String>,
@@ -52,7 +49,6 @@ impl Default for AppConfig {
             zoom: 1.0,
             lang: crate::i18n::Lang::detect(),
             check_updates: false,
-            update_url: String::new(),
             custom_theme: None,
         }
     }
@@ -149,11 +145,6 @@ impl AppConfig {
                 .get("checkUpdates")
                 .and_then(|b| b.as_bool())
                 .unwrap_or(false),
-            update_url: v
-                .get("updateUrl")
-                .and_then(|s| s.as_str())
-                .unwrap_or_default()
-                .to_string(),
             custom_theme: v
                 .get("customTheme")
                 .and_then(|s| s.as_str())
@@ -175,7 +166,6 @@ impl AppConfig {
             "zoom": self.zoom,
             "lang": self.lang.key(),
             "checkUpdates": self.check_updates,
-            "updateUrl": self.update_url,
             "customTheme": self.custom_theme,
         })
         .to_string();
@@ -249,7 +239,6 @@ mod tests {
             zoom: 1.25,
             lang: crate::i18n::Lang::Ko,
             check_updates: true,
-            update_url: "https://example.invalid/releases/latest".into(),
             custom_theme: Some("my-theme".into()),
         };
         cfg.save_to(&path).unwrap();

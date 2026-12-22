@@ -728,9 +728,6 @@ pub struct AigState {
     /// Only meaningful when both backends are installed (the choice row
     /// is hidden otherwise); auto-set to the sole available backend.
     pub new_chat_backend: aig_core::Backend,
-    /// Optional endpoint advertising AIG's own latest release; empty =
-    /// the AIG half of the check stays off.
-    pub update_url: String,
     /// Latest finished update check; shown in the About tab.
     pub update_report: Option<crate::update::UpdateReport>,
     /// A check was requested (startup pref or "Check now") and needs
