@@ -2273,6 +2273,41 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
         if let Some(v) = &state.claude_version {
             ui.label(RichText::new(v).small().color(theme.text_dim));
         }
+        // The opencode twin (the backends are equals here — the About
+        // tab reports on both). The version comes from the transport's
+        // one-time CLI resolution (the same source the status bar
+        // shows).
+        let _ = ui.interact(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            egui::Id::new("about-claude-cli"),
+            egui::Sense::hover(),
+        );
+        ui.label(
+            RichText::new(if state.opencode_found {
+                t.oc_cli_found
+            } else {
+                t.oc_cli_not_found
+            })
+            .color(if state.opencode_found {
+                theme.success
+            } else {
+                theme.warning
+            }),
+        );
+        if state.opencode_found {
+            if let Some(v) = aig_opencode::cli_version() {
+                ui.label(
+                    RichText::new(format!("opencode {v}"))
+                        .small()
+                        .color(theme.text_dim),
+                );
+            }
+        }
+        let _ = ui.interact(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            egui::Id::new("about-opencode-cli"),
+            egui::Sense::hover(),
+        );
         // Update check (roadmap 31): headline result per source, plus a
         // manual trigger — the startup check is the opt-in pref in
         // General.
@@ -2363,6 +2398,57 @@ fn about(state: &mut AigState, ui: &mut egui::Ui, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The About tab treats the backends equally: the claude CLI's
+    /// presence line has an opencode twin (field report: "shows
+    /// version info about claude, but not about opencode"). Both
+    /// status lines must render, whatever the install state.
+    #[test]
+    fn about_tab_shows_both_backends() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let theme = aig_render::ThemePreference::Dark.theme();
+        theme.apply(&ctx);
+        let mut state = AigState {
+            show_prefs: true,
+            prefs_section: 4, // About
+            ..Default::default()
+        };
+
+        // Both installed: both status lines render.
+        state.claude_found = true;
+        state.opencode_found = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            show(&mut state, ctx, &theme);
+        });
+        assert!(
+            ctx.read_response(egui::Id::new("about-claude-cli"))
+                .is_some(),
+            "the claude status line must render"
+        );
+        assert!(
+            ctx.read_response(egui::Id::new("about-opencode-cli"))
+                .is_some(),
+            "the opencode status line must render"
+        );
+
+        // Neither installed: both lines still render (as warnings) —
+        // the tab reports on both backends either way.
+        state.claude_found = false;
+        state.opencode_found = false;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        theme.apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            show(&mut state, ctx, &theme);
+        });
+        assert!(ctx
+            .read_response(egui::Id::new("about-claude-cli"))
+            .is_some());
+        assert!(ctx
+            .read_response(egui::Id::new("about-opencode-cli"))
+            .is_some());
+    }
 
     /// The preferences window must keep the same size on every tab (fixed
     /// size, content scrolls), and every tab must render headlessly.

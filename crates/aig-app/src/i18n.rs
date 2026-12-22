@@ -411,6 +411,10 @@ pub struct Strings {
     pub must_be_json_object: &'static str,
     pub claude_cli_found: &'static str,
     pub claude_cli_not_found: &'static str,
+    /// About tab: the opencode CLI's presence line, the twin of the
+    /// claude one (the backends are equals there).
+    pub oc_cli_found: &'static str,
+    pub oc_cli_not_found: &'static str,
     pub search_index_section: &'static str,
     pub rebuild_index: &'static str,
     pub rebuild_index_hint: &'static str,
@@ -1471,6 +1475,8 @@ pub static EN: Strings = Strings {
     edit_user_settings: "Edit user settings…",
     must_be_json_object: "settings must be a JSON object",
     claude_cli_found: "claude CLI: found",
+    oc_cli_found: "opencode CLI: found",
+    oc_cli_not_found: "opencode CLI: NOT found on PATH",
     search_index_section: "Search index",
     rebuild_index: "Rebuild index",
     rebuild_index_hint: "Discard the search index and re-read every transcript from scratch (fixes a stale or inconsistent index)",
@@ -1777,6 +1783,8 @@ pub static KO: Strings = Strings {
     edit_user_settings: "사용자 설정 편집…",
     must_be_json_object: "설정은 JSON 객체여야 합니다",
     claude_cli_found: "claude CLI: 있음",
+    oc_cli_found: "opencode CLI: 있음",
+    oc_cli_not_found: "opencode CLI: PATH에서 찾을 수 없음",
     search_index_section: "검색 인덱스",
     rebuild_index: "인덱스 재구축",
     rebuild_index_hint: "검색 인덱스를 버리고 모든 세션 기록을 처음부터 다시 읽습니다(오래되었거나 일치하지 않는 인덱스를 수정)",
